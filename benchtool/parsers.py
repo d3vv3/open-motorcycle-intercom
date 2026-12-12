@@ -163,22 +163,6 @@ _SNAPSHOT_GAUGE_KEYS = {
     "vox": {"vox_active"},
     "rx_depth": {"rx_q_min", "rx_q_avg", "rx_q_max", "rx_q_total"},
     "e2e_esp": {"effective_gap"},
-    "atune": {
-        "r",
-        "q",
-        "under_d",
-        "skip_pct",
-        "ws_delta",
-        "ws_corr",
-        "ws_drift",
-        "td_sum",
-        "td_pend",
-        "td_last",
-        "td_cmd",
-        "td_meas",
-        "td_jit",
-        "td_jit_max",
-    },
 }
 
 MESH_RE = re.compile(
@@ -252,46 +236,15 @@ ESP_AUDIO_RX_DEPTH_RE = re.compile(
 ESP_AUDIO_ENCODED_RE = re.compile(r"Encoded:\s*(?P<encoded_frames>\d+)\s*frames")
 ESP_AUDIO_DECODED_RE = re.compile(r"Decoded:\s*(?P<decoded_frames>\d+)\s*frames")
 
-NRF_UFLOW_RE = re.compile(
-    r"\[UFLOW\].*under=(?P<under>\d+).*reason=(?P<reason>[A-Za-z0-9_\-]+)"
-)
-
-NRF_TXSTARVE_RE = re.compile(r"\[TXSTARVE\]\s+total=(?P<total>\d+)\b")
-
-NRF_AUDIO_RX_RE = re.compile(r"uart_bridge: Audio:\s*(?P<rx_pkts>\d+)\s*pkts received")
-
-NRF_ATUNE_RE = re.compile(
-    r"\[ATUNE\]\s+r=(?P<r>\d+)\s+id=(?P<id>\d+)\s+q=(?P<q>\d+)\s+"
-    r"(?:under_d=(?P<under_d>\d+)\s+)?skip=(?P<skip>\d+)/(?P<ticks>\d+)\s+"
-    r"ws_e=(?P<ws_edges>\d+)\s+ws_n=(?P<ws_samples>\d+)\s+"
-    r"ws_ok=(?P<ws_valid>\d+)\s+ws_no=(?P<ws_no_signal>\d+)\s+"
-    r"ws_rej=(?P<ws_rejected>\d+)\s+ws_delta=(?P<ws_delta>\d+)\s+"
-    r"ws_c=(?P<ws_corr>-?\d+)\s+ws_d=(?P<ws_drift>-?\d+)\s+"
-    r"td_req=(?P<td_req>\d+)\s+td_app=(?P<td_app>\d+)\s+"
-    r"td_sum=(?P<td_sum>-?\d+)\s+td_pend=(?P<td_pend>-?\d+)\s+"
-    r"td_last=(?P<td_last>-?\d+)\s+td_cmd=(?P<td_cmd>\d+)\s+"
-    r"td_meas=(?P<td_meas>\d+)\s+td_jit=(?P<td_jit>-?\d+)\s+"
-    r"td_jit_max=(?P<td_jit_max>\d+)"
-)
-
 ESP_E2E_RE = re.compile(
     r"\[E2E_ESP\]\s*tx=(?P<tx>\d+)\s*rx=(?P<rx>\d+)\s*gap_evt=(?P<gap_evt>\d+)\s*"
     r"gap_fr=(?P<gap_fr>\d+)\s*reset_evt=(?P<reset_evt>\d+)"
     r"(?:\s*recovered=(?P<recovered>\d+)\s*effective_gap=(?P<effective_gap>\d+))?"
 )
 
-NRF_E2E_RE = re.compile(
-    r"\[E2E_NRF\]\s*id=(?P<id>\d+)\s*spi_in=(?P<spi_in>\d+)\s*"
-    r"spi_gap=(?P<spi_gap_evt>\d+)/(?P<spi_gap_fr>\d+)\s*"
-    r"spi_reset=(?P<spi_reset_evt>\d+)\s*rf_tx=(?P<rf_tx>\d+)\s*"
-    r"rf_rx=(?P<rf_rx>\d+)\s*rf_gap=(?P<rf_gap_evt>\d+)/(?P<rf_gap_fr>\d+)\s*"
-    r"rf_reset=(?P<rf_reset_evt>\d+)\s*spi_out=(?P<spi_out>\d+)"
-)
-
 # All regex + snapshot-name pairs for simple "first/last int dict" parsing.
 _SIMPLE_PARSERS: list[tuple[re.Pattern, str]] = [
     (MESH_RE, "mesh"),
-    (NRF_TXSTARVE_RE, "txstarve"),
     (SPI_RE, "spi"),
     (ESP_AUDIO_PIPE_RE, "audio_pipe"),
     (ESP_AUDIO_GLITCH_RE, "glitch"),
@@ -304,7 +257,6 @@ _SIMPLE_PARSERS: list[tuple[re.Pattern, str]] = [
     (ESP_AUDIO_RX_PIPE_RE, "rx_pipeline"),
     (ESP_AUDIO_RX_DEPTH_RE, "rx_depth"),
     (ESP_E2E_RE, "e2e_esp"),
-    (NRF_E2E_RE, "e2e_nrf"),
 ]
 
 

@@ -49,11 +49,6 @@ def _health_line(s: PortStats) -> str:
     if effective_gap > 0:
         issues.append(f"e2e_esp_effective_gap+{effective_gap}")
 
-    e2e_nrf_d = s.delta("e2e_nrf")
-    if e2e_nrf_d.get("spi_gap_fr", 0) > 0:
-        issues.append(f"e2e_nrf_spi_gap_fr+{e2e_nrf_d['spi_gap_fr']}")
-    if e2e_nrf_d.get("rf_gap_fr", 0) > 0:
-        issues.append(f"e2e_nrf_rf_gap_fr+{e2e_nrf_d['rf_gap_fr']}")
 
     if not issues:
         return "OK (no error/drops/CRC growth observed)"

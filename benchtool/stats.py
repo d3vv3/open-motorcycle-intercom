@@ -48,12 +48,7 @@ class PortStats:
     vox_samples: int = 0
     rx_depth_samples: int = 0
     frame_counts_samples: int = 0
-    txstarve_samples: int = 0
-    uflow_events: int = 0
-    nrf_audio_samples: int = 0
-    atune_samples: int = 0
     e2e_esp_samples: int = 0
-    e2e_nrf_samples: int = 0
 
     # First / last snapshots (dict[str, int])
     first_mesh: dict = field(default_factory=dict)
@@ -84,14 +79,8 @@ class PortStats:
     last_rx_depth: dict = field(default_factory=dict)
     first_frame_counts: dict = field(default_factory=dict)
     last_frame_counts: dict = field(default_factory=dict)
-    first_txstarve: dict = field(default_factory=dict)
-    last_txstarve: dict = field(default_factory=dict)
     first_e2e_esp: dict = field(default_factory=dict)
     last_e2e_esp: dict = field(default_factory=dict)
-    first_e2e_nrf: dict = field(default_factory=dict)
-    last_e2e_nrf: dict = field(default_factory=dict)
-    first_atune: dict = field(default_factory=dict)
-    last_atune: dict = field(default_factory=dict)
     first_pipe: dict[str, dict] = field(default_factory=dict)
     last_pipe: dict[str, dict] = field(default_factory=dict)
     pipe_samples: dict[str, int] = field(default_factory=dict)
@@ -101,12 +90,6 @@ class PortStats:
 
     # Scalars
     latency_max_peak_ms: int = 0
-    first_uflow_under: int | None = None
-    last_uflow_under: int | None = None
-    first_nrf_audio_rx_pkts: int | None = None
-    last_nrf_audio_rx_pkts: int | None = None
-    uflow_under_history: list[int] = field(default_factory=list)
-    nrf_audio_rx_history: list[int] = field(default_factory=list)
     last_crc_warn: int | None = None
 
     def _record(self, name: str, values: dict) -> None:
@@ -152,25 +135,8 @@ def _cumulative_samples(s: PortStats, name: str, key: str) -> list[dict]:
     ]
 
 
-def _nrf_starvation_source(s: PortStats) -> tuple[list[dict], str] | None:
-    """Select a cumulative series with enough samples to calculate a delta."""
-    mesh_samples = _cumulative_samples(s, "mesh", "starve")
-    if len(mesh_samples) >= 2:
-        return mesh_samples, "starve"
-
-    txstarve_samples = _cumulative_samples(s, "txstarve", "total")
-    if len(txstarve_samples) >= 2:
-        return txstarve_samples, "total"
-
-    return None
-
-
 def _nrf_starvation_delta(s: PortStats) -> int | None:
-    source = _nrf_starvation_source(s)
-    if source is None:
-        return None
-    samples, key = source
-    delta, _ = _u32_cumulative_series_delta([int(sample[key]) for sample in samples])
+    delta, _ = _mesh_starvation_series(s)
     return delta
 
 
@@ -180,15 +146,8 @@ def _mesh_starvation_series(s: PortStats) -> tuple[int | None, int]:
 
 
 def _nrf_starvation_total(s: PortStats) -> int | None:
-    source = _nrf_starvation_source(s)
-    if source is not None:
-        samples, key = source
-        return int(samples[-1][key])
-    if "starve" in s.last_mesh:
-        return s.last_mesh["starve"]
-    if s.last_txstarve:
-        return s.last_txstarve["total"]
-    return None
+    samples = _cumulative_samples(s, "mesh", "starve")
+    return int(samples[-1]["starve"]) if samples else s.last_mesh.get("starve")
 
 
 def compute_hop_pct(s: PortStats) -> dict[str, float | None]:
@@ -196,7 +155,6 @@ def compute_hop_pct(s: PortStats) -> dict[str, float | None]:
     out: dict[str, float | None] = {}
 
     e2e_esp_d = s.delta("e2e_esp")
-    e2e_nrf_d = s.delta("e2e_nrf")
     # These gap counters are local to the same receive stage and denominator.
     if e2e_esp_d:
         raw_gaps = e2e_esp_d.get("gap_fr", 0)
@@ -207,14 +165,6 @@ def compute_hop_pct(s: PortStats) -> dict[str, float | None]:
             effective_gaps, received + effective_gaps
         )
         out["esp_e2e_gap_pct"] = out["esp_e2e_effective_gap_pct"]
-
-    # nRF per-hop
-    if e2e_nrf_d:
-        spi_in = e2e_nrf_d.get("spi_in", 0)
-        spi_gaps = e2e_nrf_d.get("spi_gap_fr", 0)
-        rf_gaps = e2e_nrf_d.get("rf_gap_fr", 0)
-        out["nrf_spi_gap_pct"] = _pct(spi_gaps, spi_in + spi_gaps)
-        out["nrf_rf_gap_pct"] = _pct(rf_gaps, e2e_nrf_d.get("rf_rx", 0) + rf_gaps)
 
     return out
 

@@ -11,7 +11,6 @@ from benchtool.parsers import _IDENTITY_KEYS, _PIPE_GAUGE_KEYS, _SNAPSHOT_GAUGE_
 from benchtool.series import (
     _rate_per_min,
     _reset_aware_delta,
-    _scalar_series_delta,
 )
 from benchtool.stats import (
     PortStats,
@@ -40,10 +39,7 @@ _SNAPSHOT_NAMES = [
     "vox",
     "rx_depth",
     "frame_counts",
-    "txstarve",
     "e2e_esp",
-    "e2e_nrf",
-    "atune",
 ]
 
 
@@ -107,12 +103,7 @@ def _build_port_json(s: PortStats) -> dict[str, Any]:
         "vox_samples": s.vox_samples,
         "rx_depth_samples": s.rx_depth_samples,
         "frame_counts_samples": s.frame_counts_samples,
-        "txstarve_samples": s.txstarve_samples,
-        "uflow_events": s.uflow_events,
-        "nrf_audio_samples": s.nrf_audio_samples,
-        "atune_samples": s.atune_samples,
         "e2e_esp_samples": s.e2e_esp_samples,
-        "e2e_nrf_samples": s.e2e_nrf_samples,
         "pipeline_samples": s.pipe_samples,
         "pipeline": {
             name: {
@@ -132,26 +123,6 @@ def _build_port_json(s: PortStats) -> dict[str, Any]:
     d.update(
         {
             "latency_max_peak_ms": s.latency_max_peak_ms,
-            "first_uflow_under": s.first_uflow_under,
-            "last_uflow_under": s.last_uflow_under,
-            "uflow_under_delta": _scalar_series_delta(
-                s.uflow_under_history
-                or [
-                    value
-                    for value in (s.first_uflow_under, s.last_uflow_under)
-                    if value is not None
-                ]
-            ),
-            "first_nrf_audio_rx_pkts": s.first_nrf_audio_rx_pkts,
-            "last_nrf_audio_rx_pkts": s.last_nrf_audio_rx_pkts,
-            "nrf_audio_rx_delta": _scalar_series_delta(
-                s.nrf_audio_rx_history
-                or [
-                    value
-                    for value in (s.first_nrf_audio_rx_pkts, s.last_nrf_audio_rx_pkts)
-                    if value is not None
-                ]
-            ),
             "hop_pct": compute_hop_pct(s),
             "last_crc_warn": s.last_crc_warn,
         }
@@ -221,10 +192,7 @@ def _header_lines(s: PortStats) -> list[str]:
         f"latency={s.latency_samples} enc={s.encode_samples} "
         f"dec={s.decode_samples} txp={s.tx_pipeline_samples} rxp={s.rx_pipeline_samples} "
         f"vox={s.vox_samples} depth={s.rx_depth_samples} "
-        f"txstarve={s.txstarve_samples} legacy_uflow={s.uflow_events} "
-        f"nrf_audio={s.nrf_audio_samples} "
-        f"atune={s.atune_samples} e2e_esp={s.e2e_esp_samples} "
-        f"e2e_nrf={s.e2e_nrf_samples}"
+        f"e2e_esp={s.e2e_esp_samples} "
     )
     for name in sorted(s.first_pipe):
         delta, resets = _pipe_delta_and_resets(s, name)
@@ -443,30 +411,6 @@ def _nrf_lines(s: PortStats, duration: int) -> list[str]:
             f"delta={starve_delta if starve_delta is not None else 'n/a'} "
             f"(events/min={_rate_per_min(starve_delta, duration)})"
         )
-    if s.last_uflow_under is not None:
-        legacy_delta = _scalar_series_delta(s.uflow_under_history)
-        out.append(
-            f"  nRF legacy UFLOW: total={s.last_uflow_under} "
-            f"delta={legacy_delta if legacy_delta is not None else 'n/a'} (not health)"
-        )
-    if s.last_nrf_audio_rx_pkts is not None:
-        rx_d = _scalar_series_delta(s.nrf_audio_rx_history)
-        out.append(
-            f"  nRF Bridge Audio RX: last_pkts={s.last_nrf_audio_rx_pkts} "
-            f"delta={rx_d if rx_d is not None else 'n/a'} "
-            f"(pkts/min={_rate_per_min(rx_d, duration)})"
-        )
-    if s.last_atune:
-        m, d = s.last_atune, s.delta("atune")
-        out.append(
-            f"  nRF AutoTune: last_q={m.get('q')} "
-            f"skip={m.get('skip', 0)}/{m.get('ticks', 0)} "
-            f"skip_pct={m.get('skip_pct', 'n/a')}% "
-            f"ws_edges={m.get('ws_edges', 'n/a')} "
-            f"ws_corr={m.get('ws_corr', 'n/a')} ws_drift={m.get('ws_drift', 'n/a')}"
-        )
-        if d:
-            out.append(f"  Delta AutoTune: q={d.get('q', 0)} skip={d.get('skip', 0)}")
     return out
 
 
@@ -497,31 +441,6 @@ def _e2e_lines(s: PortStats) -> list[str]:
                 out.append(
                     f"  Stage-local ESP RX gap: raw={raw_pct}% effective={effective_pct}%"
                 )
-    if s.last_e2e_nrf:
-        m, d = s.last_e2e_nrf, s.delta("e2e_nrf")
-        out.append(
-            f"  E2E nRF: id={m['id']} spi_in={m['spi_in']} "
-            f"spi_gap={m['spi_gap_evt']}/{m['spi_gap_fr']} "
-            f"rf_tx={m['rf_tx']} rf_rx={m['rf_rx']} "
-            f"rf_gap={m['rf_gap_evt']}/{m['rf_gap_fr']} spi_out={m['spi_out']}"
-        )
-        if d:
-            out.append(
-                f"  Delta E2E nRF: spi_in={d.get('spi_in', 0)} "
-                f"spi_gap_evt={d.get('spi_gap_evt', 0)} "
-                f"spi_gap_fr={d.get('spi_gap_fr', 0)} "
-                f"rf_tx={d.get('rf_tx', 0)} rf_rx={d.get('rf_rx', 0)} "
-                f"rf_gap_evt={d.get('rf_gap_evt', 0)} "
-                f"rf_gap_fr={d.get('rf_gap_fr', 0)} spi_out={d.get('spi_out', 0)}"
-            )
-            hop = compute_hop_pct(s)
-            gap_parts = []
-            if hop.get("nrf_spi_gap_pct") is not None:
-                gap_parts.append(f"spi_rx_gap={hop['nrf_spi_gap_pct']}%")
-            if hop.get("nrf_rf_gap_pct") is not None:
-                gap_parts.append(f"rf_rx_gap={hop['nrf_rf_gap_pct']}%")
-            if gap_parts:
-                out.append(f"  Stage-local nRF: {' '.join(gap_parts)}")
     return out
 
 
@@ -658,19 +577,6 @@ def print_quick_summary(all_stats: list[PortStats], duration: int) -> None:
                 )
             if lat_parts:
                 print(f"    Latency: {' | '.join(lat_parts)}")
-                printed = True
-
-        # nRF port: stage-local receive gap ratios
-        if hop and ("nrf_spi_gap_pct" in hop or "nrf_rf_gap_pct" in hop):
-            parts = []
-            for label, key in [
-                ("spi_gap", "nrf_spi_gap_pct"),
-                ("rf_gap", "nrf_rf_gap_pct"),
-            ]:
-                if hop.get(key) is not None:
-                    parts.append(f"{label}={hop[key]}%")
-            if parts:
-                print(f"  {s.port} (nRF): {' | '.join(parts)}")
                 printed = True
 
         for row in compute_esp_stage_rows(s):

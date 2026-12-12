@@ -38,12 +38,6 @@ def _reset_aware_delta(
     return out, resets
 
 
-def _scalar_series_delta(values: list[int]) -> int | None:
-    if len(values) < 2:
-        return None
-    return _reset_aware_delta([{"value": value} for value in values])[0]["value"]
-
-
 def _u32_cumulative_series_delta(values: list[int]) -> tuple[int | None, int]:
     """Sum a uint32 cumulative series and return its true reset count."""
     if len(values) < 2:
