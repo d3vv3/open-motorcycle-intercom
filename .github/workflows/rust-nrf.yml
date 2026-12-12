@@ -2,7 +2,8 @@ name: Rust nRF52840 firmware
 
 on:
   push:
-    branches: ['**']
+    # build.yml runs this workflow as the release gate on next.
+    branches: ['**', '!next']
     paths:
       - 'rust/**'
       - 'shared/**'

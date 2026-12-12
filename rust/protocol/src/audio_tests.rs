@@ -181,8 +181,51 @@ fn kernel_pause_resume_uses_actual_owned_boundary_not_reply_snapshot() {
         .any(|e| matches!(e, Effect::LocalAudio(_))));
 }
 #[test]
+fn owned_dispatch_applies_slot_map_reselects_speakers_and_clears_grants() {
+    let mut r = active();
+    let mut backend = Io::default();
+    let mut io = FullAudioPlatform(&mut backend);
+    let map = c::SlotMap {
+        active_speaker_count: 1,
+        active_speaker_ids: [3, 0],
+        relay_masks: [2, 0],
+        ..Default::default()
+    };
+    r.ae(&mut io, AdaptiveEffect::ApplySlotMap(map));
+    assert_eq!(r.session.active_speaker_ids, [3, 0]);
+    assert_eq!(r.session.relay_masks, [2, 0]);
+    r.session.speaker_deadlines_ms[2] = 100;
+    r.ae(&mut io, AdaptiveEffect::UpdateGrants);
+    assert_eq!(r.session.active_speaker_ids, [2, 0]);
+    assert_eq!(r.session.relay_masks, [0, 0]);
+    assert!(
+        CombinedFullTxPlatform(&mut io).dispatch_membership(MembershipEffect::ClearGrants, &mut r)
+    );
+    assert_eq!(r.session.active_speaker_ids, [0, 0]);
+}
+
+#[test]
+fn invalid_relay_packets_and_non_audio_tail_cannot_enter_recovery() {
+    let mut r = active();
+    let mut packet = [0; 9];
+    assert!(!r.enqueue_relay_packet(&packet, 1, 0, 0));
+    packet[1] = 13;
+    assert!(!r.enqueue_relay_packet(&packet, 0, 0, 0));
+    assert!(!r.enqueue_relay_packet(&packet[..8], 1, 0, 0));
+    assert!(r.relay_queue_empty());
+    queue(&mut r, &mut Io::default(), 17, 0);
+    assert_eq!(r.local_tail_is_active_v2(), Some(17));
+    r.audio_state.tx[usize::from(r.audio_state.tx_tail)].packet_type = 0;
+    assert_eq!(r.local_tail_is_active_v2(), None);
+}
+
+#[test]
 fn rf_and_shared_sequences_do_not_rewind() {
     let mut r = active();
+    for id in [0, 9, 255] {
+        r.track_rf_e2e_sequence(id, 65535);
+        assert!(!r.audio_state.rf_seq[usize::from(id)].initialized);
+    }
     for seq in [100, 99, 100, 103] {
         r.track_rf_e2e_sequence(2, seq);
     }

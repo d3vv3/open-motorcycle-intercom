@@ -92,7 +92,6 @@ pub(super) fn run_full(r: &mut Runtime, p: &mut Joint, op: JointOp) -> Option<i3
     let mut platform = CombinedFullTxPlatform(p);
     let h = header(&x);
     let payload = &x[36..36 + usize::from(h.payload_len)];
-    let mut handled = false;
     let ret = match x[0] {
         40 => Some(crate::test_support::finish(r.tx_send_packet_ex_async(
             x[1],
@@ -154,7 +153,7 @@ pub(super) fn run_full(r: &mut Runtime, p: &mut Joint, op: JointOp) -> Option<i3
                 talk_channel: h.talk_channel,
                 payload_len: h.payload_len,
             };
-            handled = a::forward_enqueue(
+            a::forward_enqueue(
                 Some(&mut r.protocol.adaptive),
                 Some(&h),
                 Some(payload),
@@ -172,11 +171,7 @@ pub(super) fn run_full(r: &mut Runtime, p: &mut Joint, op: JointOp) -> Option<i3
         }
         _ => panic!("unknown full TX opcode {}", x[0]),
     };
-    if let Some(ret) = ret {
-        platform.0.inner.e(52);
-        p32(&mut platform.0.inner.bytes, ret as u32);
-    }
-    snapshot_joint(r, platform.0, handled);
+    roundtrip_membership(r);
     ret
 }
 
@@ -231,20 +226,8 @@ fn typed_payload(t: u8) -> Vec<u8> {
     payload
 }
 
-pub(super) fn tx_operations() -> Vec<JointOp> {
-    tx_fixtures().into_iter().map(|op| op.0).collect()
-}
-
 fn tx_fixtures() -> Vec<TxOp> {
-    // This is a separate replay, not a change to the old boundary corpus.
-    let mut ops: Vec<_> = joint_fixtures()
-        .into_iter()
-        .map(|mut op| {
-            op.0[254] = 1;
-            op.0[252..254].copy_from_slice(&123u16.to_le_bytes());
-            TxOp::from(op)
-        })
-        .collect();
+    let mut ops = Vec::new();
     setup_tx(&mut ops, 2, 100);
     for t in 1..=23 {
         let op = tx(40, t, &typed_payload(t), 101)

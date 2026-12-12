@@ -558,63 +558,6 @@ impl AdaptivePlatform for Joint {
     }
 }
 
-pub(super) fn wrapper_snapshot(v: &mut Vec<u8>, r: &Runtime, trackers: &[(u16, bool); 256]) {
-    let s = &r.protocol;
-    for n in s.direct_seq {
-        p32(v, n);
-    }
-    v.extend(s.direct_seq_valid.map(u8::from));
-    v.extend(s.direct_quality);
-    v.extend(s.direct_rssi.map(|x| x as u8));
-    for n in s.direct_seen {
-        p32(v, n);
-    }
-    for n in [
-        s.graph_report_seq,
-        s.air_report_seq,
-        s.local_request_seq,
-        s.last_local_active_ms,
-        s.last_request_ms,
-    ] {
-        p32(v, n);
-    }
-    v.push(s.local_request_active as u8);
-    for n in [
-        s.last_prepare_tx,
-        s.last_commit_tx,
-        s.last_forward_sync,
-        s.last_sync_log,
-        s.convergence_until_ms,
-        s.grant_hold_until_ms,
-        s.last_membership_tx,
-    ] {
-        p32(v, n);
-    }
-    v.push(s.authoritative_members);
-    v.extend(s.join_last_seq);
-    v.extend(s.ack_last_seq);
-    v.extend([s.join_seq_seen, s.ack_seq_seen]);
-    v.extend(r.session.active_speaker_ids);
-    v.extend(r.session.relay_masks);
-    v.extend(s.priority_control.data);
-    v.push(s.priority_control.len);
-    p32(v, s.priority_control.queued_ms);
-    v.extend([s.priority_pending as u8, s.tx_seq, s.control_turn]);
-    for n in [
-        s.stat_control_ring_drop,
-        s.stat_tx_fail,
-        s.stat_topology_tx_ok,
-        s.stat_topology_rx_direct,
-        s.stat_topology_rx_relayed,
-    ] {
-        p32(v, n);
-    }
-    for (last, initialized) in trackers {
-        v.extend(last.to_le_bytes());
-        v.push(*initialized as u8);
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct JointOp(pub(super) [u8; 256], ReviewCheck);
 
@@ -737,9 +680,7 @@ pub(super) fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
     p.grant_count = x[220];
     p.grant_ids.copy_from_slice(&x[221..223]);
     p.grant_masks.copy_from_slice(&x[223..225]);
-    // Harness initialization/projection seeds reuse the standalone seed code,
-    // never its adaptive effect mocks. Remove its observation, then serialize
-    // the joint observation once below.
+    // Reuse the standalone membership seeds without their effect mocks.
     if matches!(x[0], 0..=3 | 18) {
         let start = p.inner.bytes.len();
         run_op(r, &mut p.inner, Op(x[..80].try_into().unwrap()));
@@ -761,7 +702,6 @@ pub(super) fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
                 r.audio_state = crate::protocol_audio::AudioState::default();
             }
         }
-        snapshot_joint(r, p, false);
         return false;
     }
     let mut combined = CombinedMembershipPlatform(p);
@@ -910,21 +850,9 @@ pub(super) fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
             r.session.speaker_deadlines_ms[usize::from(x[5] % 9)] = g64(&x[41..]);
         }
         32 => {
-            if p.0.full_audio {
-                r.audio_state.rf_seq[usize::from(x[1])] = crate::protocol_audio::RfSeq16 {
-                    last: 65530,
-                    initialized: true,
-                };
-            } else {
-                p.0.trackers[usize::from(x[1])] = (65530, true);
-            }
+            p.0.trackers[usize::from(x[1])] = (65530, true);
         }
         33 => {
-            if p.0.full_tx {
-                crate::test_support::finish(r.tx_control_handler_async(p.0.frame, p));
-                snapshot_joint(r, p.0, false);
-                return false;
-            }
             let mut i = r.session.control_tail;
             while i != r.session.control_head {
                 if r.session.control_ring[usize::from(i)].data[1] == 14 {
@@ -993,17 +921,11 @@ pub(super) fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
         }
         _ => panic!("unknown joint operation"),
     }
-    snapshot_joint(r, p.0, result);
+    roundtrip_membership(r);
     result
 }
 
-pub(super) fn snapshot_joint(r: &mut Runtime, p: &mut Joint, result: bool) {
-    p.inner.bytes.extend([b'R', result as u8]);
-    snapshot(&mut p.inner.bytes, r);
-    wrapper_snapshot(&mut p.inner.bytes, r, &p.trackers);
-    if p.full_audio {
-        p.inner.bytes.truncate(p.inner.bytes.len() - 256 * 3);
-    }
+pub(super) fn roundtrip_membership(r: &mut Runtime) {
     let s = r.membership_snapshot();
     r.apply_membership_snapshot(s);
 }
@@ -2025,7 +1947,7 @@ fn review_fixtures(ops: &mut Vec<JointOp>) {
 }
 
 struct ReviewBefore {
-    owned: Vec<u8>,
+    owned: (Runtime, [(u16, bool); 256]),
     effects_start: usize,
     deadlines: [i64; 9],
     active_since: [i64; 9],
@@ -2044,11 +1966,38 @@ impl ReviewBefore {
         }
     }
 }
-fn owned_state(r: &Runtime, p: &Joint) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    snapshot(&mut bytes, r);
-    wrapper_snapshot(&mut bytes, r, &p.trackers);
-    bytes
+fn owned_state(r: &Runtime, p: &Joint) -> (Runtime, [(u16, bool); 256]) {
+    (r.clone(), p.trackers)
+}
+
+fn assert_rejected(op: JointOp, before: &ReviewBefore, r: &Runtime, p: &Joint) {
+    let (mut after, trackers) = owned_state(r, p);
+    if op.0[28] == 22 {
+        // A decoded membership packet can record one rejection before returning.
+        let old = before.owned.0.protocol.membership_rx;
+        let new = &mut after.protocol.membership_rx;
+        if *new != old {
+            let mut expected = old;
+            if new.source != old.source {
+                expected.source += 1;
+            } else if new.term != old.term {
+                expected.term += 1;
+            } else if new.revision != old.revision {
+                expected.revision += 1;
+            } else if new.identity != old.identity {
+                expected.identity += 1;
+            } else {
+                expected.other += 1;
+            }
+            assert_eq!(*new, expected);
+            *new = old;
+        }
+    }
+    assert_eq!(trackers, before.owned.1);
+    assert_eq!(
+        after, before.owned.0,
+        "rejected payload mutated owned state"
+    );
 }
 pub(super) fn queued_payload(r: &Runtime, packet_type: u8) -> &[u8] {
     for offset in 0..32 {
@@ -2087,11 +2036,7 @@ fn check_review(op: JointOp, handled: bool, before: &ReviewBefore, r: &Runtime, 
                 "recognized malformed type {} must return true",
                 op.0[28]
             );
-            assert_eq!(
-                owned_state(r, p),
-                before.owned,
-                "rejected payload mutated owned state"
-            );
+            assert_rejected(op, before, r, p);
             let expected = if frame_query {
                 &[A::FrameCounter][..]
             } else {
@@ -2228,7 +2173,7 @@ fn check_review(op: JointOp, handled: bool, before: &ReviewBefore, r: &Runtime, 
             assert_ne!(context_leader, shared_leader);
             match observation {
                 AuthorityObservation::Unchanged => {
-                    assert_eq!(owned_state(r, p), before.owned);
+                    assert_rejected(op, before, r, p);
                     assert!(effects.is_empty() || effects == [A::FrameCounter]);
                 }
                 AuthorityObservation::Sync => {
@@ -2556,11 +2501,7 @@ fn joint_corpus_owned_state_and_ordered_io_review() {
             }
         );
     }
-    std::eprintln!(
-        "joint inputs={} snapshots={}; TX/audio algorithm mocks",
-        ops.len(),
-        ops.len()
-    );
+    std::eprintln!("joint inputs={}", ops.len());
 }
 
 #[test]

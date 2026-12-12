@@ -371,12 +371,17 @@ class PipelineLogTest(unittest.TestCase):
         self.assertEqual(rx["delta"]["jitter_expired_with_pending_count"], 10)
         self.assertEqual(tx["delta"]["tx_esp_now_send_count"], 10)
         self.assertEqual(tx["delta"]["tx_slot_late_count"], 10)
-        for row, maxima in ((rx, ("rx_dequeue_age_us_max", "jitter_expired_age_us_max")),
-                            (tx, ("tx_esp_now_send_us_max", "tx_depth_high_water"))):
-            for key in maxima:
-                self.assertNotIn(key, row["delta"])
-                self.assertNotIn(key, row["reset_epochs"])
-        self.assertEqual(tx["last"]["tx_depth_high_water"], 4)
+        self.assert_gauges(rx, ("rx_dequeue_age_us_max", "jitter_expired_age_us_max"), 110)
+        self.assert_gauges(tx, ("tx_esp_now_send_us_max",), 110)
+        self.assert_gauges(tx, ("tx_depth_high_water",), 4)
+
+    def assert_gauges(self, row, keys, expected=None):
+        for key in keys:
+            self.assertIn(key, row["last"])
+            if expected is not None:
+                self.assertEqual(row["last"][key], expected, key)
+            self.assertNotIn(key, row["delta"])
+            self.assertNotIn(key, row["reset_epochs"])
 
     def test_espnow_radio_timing_maxima_are_gauges(self):
         stats = PortStats(port="one")
@@ -393,11 +398,8 @@ class PipelineLogTest(unittest.TestCase):
             )
         row = next(value for key, value in _build_port_json(stats)["pipeline"].items()
                    if key.endswith(":part=radio"))
-        for key in ("origin_complete_us_max", "control_complete_us_max",
-                    "tx_busy_age_us_max"):
-            self.assertEqual(row["last"][key], 700)
-            self.assertNotIn(key, row["delta"])
-            self.assertNotIn(key, row["reset_epochs"])
+        self.assert_gauges(row, ("origin_complete_us_max", "control_complete_us_max",
+                                 "tx_busy_age_us_max"), 700)
         for key in ("origin_complete_count", "control_complete_count",
                     "tx_busy_audio_count", "tx_busy_control_count"):
             self.assertEqual(row["delta"][key], 3)
@@ -437,13 +439,10 @@ class PipelineLogTest(unittest.TestCase):
             "notify_write_us_sum", "notify_write_gap_us_sum",
         ):
             self.assertEqual(pipeline["delta"][key], 300)
-        for key in (
+        self.assert_gauges(pipeline, (
             "notify_mix_us_max", "notify_frame_gap_us_max", "notify_work_us_max",
             "notify_write_us_max", "notify_write_gap_us_max",
-        ):
-            self.assertEqual(pipeline["last"][key], 80)
-            self.assertNotIn(key, pipeline["delta"])
-            self.assertNotIn(key, pipeline["reset_epochs"])
+        ), 80)
 
     def test_send_errors_distinguish_counters_from_heap_and_last_error_gauges(self):
         stats = PortStats(port="one")
@@ -479,13 +478,11 @@ class PipelineLogTest(unittest.TestCase):
         self.assertEqual(row["delta"]["send_err_nomem"], 2)
         self.assertEqual(row["delta"]["send_err_other"], 1)
         self.assertEqual(row["last"]["send_heap_snapshot_uptime_ms"], 2990)
-        for key in ("send_last_error", "send_last_error_uptime_ms",
+        self.assert_gauges(row, ("send_last_error", "send_last_error_uptime_ms",
                     "send_heap_snapshot_uptime_ms", "send_heap_snapshot_error",
                     "send_heap_snapshot_valid", "internal_8bit_free",
                     "internal_8bit_largest", "internal_8bit_min", "send_error_internal_free",
-                    "send_error_internal_largest", "send_error_internal_min"):
-            self.assertNotIn(key, row["delta"])
-            self.assertNotIn(key, row["reset_epochs"])
+                    "send_error_internal_largest", "send_error_internal_min"))
 
     def test_music_timing_maxima_and_format_are_gauges(self):
         stats = PortStats(port="one")
@@ -508,11 +505,9 @@ class PipelineLogTest(unittest.TestCase):
                    if key.endswith(":part=music"))
         self.assertEqual(row["delta"]["music_convert_us_sum"], 350)
         self.assertEqual(row["delta"]["music_chunks_count"], 3)
-        for key in ("music_mutex_wait_us_max", "music_route_read_us_max",
+        self.assert_gauges(row, ("music_mutex_wait_us_max", "music_route_read_us_max",
                     "music_convert_us_max", "music_mix_us_max", "music_rate_hz",
-                    "music_channels", "music_format_valid"):
-            self.assertNotIn(key, row["delta"])
-            self.assertNotIn(key, row["reset_epochs"])
+                    "music_channels", "music_format_valid"))
 
     def test_esp_epochs_are_separate_even_if_new_boot_counters_increase(self):
         stats = PortStats(port="one")

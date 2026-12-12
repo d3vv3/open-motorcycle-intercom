@@ -90,7 +90,7 @@ jobs:
       - name: Run C suites under ASan and UBSan
         run: make -C tests/c sanitize
 
-  # rust-nrf.yml only runs on Rust-path changes; rerun all of it as a release gate.
+  # Every release needs the Rust checks, including pushes with no Rust changes.
   rust-nrf:
     name: Rust nRF52840 release gate
     if: >-

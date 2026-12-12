@@ -29,6 +29,7 @@ impl Default for RfRecord {
     }
 }
 #[derive(Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone, Debug))]
 pub struct RxState {
     pub(crate) slots: [RfRecord; RX_RING_SIZE],
     pub(crate) head: u8,

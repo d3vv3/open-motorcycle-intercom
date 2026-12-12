@@ -1,93 +1,8 @@
-//! Separate full-audio replay. Historical mock corpora remain separate tests.
+//! Audio ingress, recovery and relay slot admission.
 use super::*;
 pub(super) use crate::protocol_audio::{AudioEntry, IngressToken};
 pub(super) use openhelmet_wire::audio_bundle as b;
 
-pub(super) fn audio_snapshot(v: &mut Vec<u8>, r: &Runtime) {
-    let s = &r.audio_state;
-    v.push(s.boundary.enabled as u8);
-    p32(v, s.boundary.epoch);
-    p64(v, s.boundary.receipt_cutoff_us as u64);
-    v.extend([
-        s.ingress_enabled as u8,
-        s.ingress_read,
-        s.ingress_write,
-        s.ingress_used,
-        s.work_pending as u8,
-    ]);
-    for entry in s.ingress.iter().chain(s.tx.iter()) {
-        v.extend(entry.data);
-        v.extend([entry.len, entry.audio_flags, entry.packet_type]);
-    }
-    v.extend([
-        s.tx_head,
-        s.tx_tail,
-        s.relay_contention_turn as u8,
-        s.deferred_pending as u8,
-    ]);
-    v.extend(s.deferred_seq.to_le_bytes());
-    for seq in s.spi_seq {
-        v.extend(seq.last.to_le_bytes());
-        v.push(seq.initialized as u8);
-    }
-    for seq in s.rf_seq {
-        v.extend(seq.last.to_le_bytes());
-        v.push(seq.initialized as u8);
-    }
-    let c = s.counters;
-    for n in [
-        c.ingress_purge_drop,
-        c.tx_purge_drop,
-        c.tx_count,
-        c.tx_starvation,
-        c.tx_queue_drain,
-        c.audio_fwd,
-        c.tx_overwrite,
-        c.spi_audio_in,
-        c.ingress_inactive_drop,
-        c.ingress_msgq_drop,
-        c.tx_ring_drop,
-        c.relay_ring_drop,
-        c.rf_audio_try,
-        c.rf_audio_ok,
-        c.rf_audio_fail,
-        c.rf_rx_audio_ok,
-        c.rf_rx_malformed,
-        c.rf_rx_version_drop,
-        c.rf_rx_self_drop,
-        c.rf_rx_duplicate_drop,
-        c.rf_rx_inactive_drop,
-        c.spi_out_ok,
-        c.spi_out_drop,
-        c.bundle_tx,
-        c.bundle_rx,
-        c.bundle_bad,
-        c.prev1_forwarded,
-        c.prev2_forwarded,
-        c.prev1_stripped,
-        c.prev2_stripped,
-        c.bundle_late_drop,
-        c.bundle_max_bytes,
-        c.local_deferred_recovery,
-        c.spi_in_frames,
-        c.spi_in_gap_evt,
-        c.spi_in_gap_fr,
-        c.spi_in_reset_evt,
-        c.rf_tx_frames,
-        c.rf_rx_frames,
-        c.rf_rx_gap_evt,
-        c.rf_rx_gap_fr,
-        c.rf_rx_reset_evt,
-        c.spi_out_frames,
-    ] {
-        p32(v, n);
-    }
-    p32(v, s.last_audio_in_time);
-    for n in s.phase_hist {
-        p32(v, n);
-    }
-    v.push(s.tx_depth_dbg);
-}
 pub(super) fn configure(p: &mut Joint, x: &[u8; 256]) {
     p.inner.now = g64(&x[8..]);
     p.inner.logs = x[255] != 0;
@@ -109,16 +24,13 @@ pub(super) fn run_audio(
     let x = op.0;
     configure(p, &x);
     if x[0] < 60 {
-        let ret = run_full(r, p, op);
-        audio_snapshot(&mut p.inner.bytes, r);
-        return ret;
+        return run_full(r, p, op);
     }
     let data = if x[0] == 86 {
         &[][..]
     } else {
         &x[36..36 + usize::from(x[7])]
     };
-    let mut handled = false;
     let mut io = CombinedFullTxPlatform(p);
     let ret = match x[0] {
         60 => {
@@ -162,7 +74,7 @@ pub(super) fn run_audio(
             // untouched, including legacy/unknown types and declared lengths.
             packet[..9].copy_from_slice(&x[27..36]);
             packet[9..9 + len].copy_from_slice(&x[36..36 + len]);
-            handled = crate::test_support::finish(r.audio_process_rx_packet_async(
+            crate::test_support::finish(r.audio_process_rx_packet_async(
                 &packet[..9 + len],
                 x[2] as i8,
                 g64(&x[232..]),
@@ -240,10 +152,6 @@ pub(super) fn run_audio(
             r.audio_drain_ingress(&mut io);
             None
         }
-        85 => {
-            r.audio_test_helpers(data, x[1], g32(&x[4..]) as u16, &mut io);
-            None
-        }
         86 => {
             r.audio_state.boundary.epoch = g32(&x[4..]);
             None
@@ -263,12 +171,7 @@ pub(super) fn run_audio(
         }
         _ => panic!("unknown audio operation {}", x[0]),
     };
-    if let Some(ret) = ret {
-        io.0.inner.e(52);
-        p32(&mut io.0.inner.bytes, ret as u32);
-    }
-    snapshot_joint(r, io.0, handled);
-    audio_snapshot(&mut io.0.inner.bytes, r);
+    roundtrip_membership(r);
     ret
 }
 pub(super) fn bundle(seq: u16, history: usize, active: bool) -> Vec<u8> {
@@ -456,10 +359,8 @@ struct RuntimeRelayCheck {
     bitmap: u8,
 }
 
-pub(super) fn audio_fixtures() -> Vec<JointOp> {
-    // Retain all 52 earlier original function entry targets in this separate
-    // real-audio replay. Legacy checks of scripted grant replies are not reused.
-    let mut ops = tx_operations();
+fn audio_fixtures() -> Vec<JointOp> {
+    let mut ops = Vec::new();
     audio_setup(&mut ops, 2, 100);
     for invalid in [&[][..], &[0; 8][..], &[0; 200][..]] {
         ops.push(audio_op(64, invalid, 100));
@@ -580,12 +481,6 @@ pub(super) fn audio_fixtures() -> Vec<JointOp> {
     let mut raw = [0; wire::SlotMap::SIZE];
     map.encode(&mut raw).unwrap();
     ops.push(audio_op(77, &raw, 523));
-    ops.push(
-        audio_op(85, &bundle(0, 0, true), 524)
-            .arg(1, 3)
-            .scalar(4, 65535),
-    );
-    ops.push(audio_op(85, &[], 524).arg(1, 255));
     // Actual coordinator selection/release/grace routing is not a grant mock.
     audio_setup(&mut ops, 1, 600);
     ops.push(receive(3, 1, 1, 0, 600));

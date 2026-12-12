@@ -23,152 +23,6 @@ pub(super) fn slots(v: &mut Vec<u8>, s: c::SlotMap) {
     v.extend(s.active_speaker_ids);
     v.extend(s.relay_masks);
 }
-pub(super) fn adaptive(v: &mut Vec<u8>, s: a::Snapshot) {
-    v.extend([s.local_id, s.leader_id, s.members]);
-    p32(v, s.term);
-    p32(v, s.leader_since_ms);
-    p32(v, s.better_since_ms);
-    v.push(s.better_id);
-    for n in s.nodes {
-        v.extend([n.present as u8, n.report_seen as u8, n.seq_seen as u8]);
-        ident(v, n.identity);
-        p32(v, n.last_seen_ms);
-        p32(v, n.report_ms);
-        p32(v, n.report_seq);
-        v.extend([n.loss_quality, n.direct_mask]);
-        v.extend(n.rssi.map(|x| x as u8));
-        v.extend(n.quality);
-        v.push(n.leader_id);
-        p32(v, n.term);
-    }
-    v.extend(s.edge_live);
-    let h = s.pending;
-    v.extend([h.old_leader_id, h.candidate_id]);
-    p32(v, h.next_term);
-    p32(v, h.switch_frame);
-    v.push(h.members);
-    slots(v, h.slot_map);
-    v.push(s.ack_mask);
-    p32(v, s.deadline_ms);
-    p32(v, s.recovery_deadline_ms);
-    p32(v, s.membership_revision);
-    p32(v, s.publish_revision);
-    v.push(s.membership_revision_seen as u8);
-    for n in s.request_seq {
-        p32(v, n);
-    }
-    for n in s.request_deadline_ms {
-        p32(v, n);
-    }
-    v.extend(s.request_seq_seen.map(u8::from));
-    v.extend(s.request_active.map(u8::from));
-    v.extend([s.prepared as u8, s.committed as u8, s.transition_done as u8]);
-    for k in s.cache {
-        v.extend([k.packet_type, k.src_id, k.seq]);
-        p32(v, k.term);
-        p32(v, k.seen_ms);
-        ident(v, k.origin);
-        v.push(k.used as u8);
-    }
-    for q in s.queue {
-        let h = q.header;
-        v.extend([
-            h.version,
-            h.packet_type,
-            h.src_id,
-            h.seq,
-            h.ttl,
-            h.flags,
-            h.talk_channel,
-        ]);
-        v.extend(h.payload_len.to_le_bytes());
-        v.extend(q.payload);
-        v.extend(q.payload_len.to_le_bytes());
-        p32(v, q.enqueued_ms);
-    }
-    v.extend([s.queue_head, s.queue_count]);
-}
-pub(super) fn dedupe(v: &mut Vec<u8>, d: &Dedupe) {
-    let s = d.snapshot();
-    for k in s.entries {
-        v.extend([k.packet_type, k.src_id, k.seq, k.valid as u8]);
-    }
-    v.push(s.next);
-}
-pub(super) fn snapshot(v: &mut Vec<u8>, r: &Runtime) {
-    let m = r.membership;
-    v.extend([
-        b'S',
-        m.state as u8,
-        m.role as u8,
-        m.peer_count,
-        m.membership_known as u8,
-        m.node_id,
-        m.slot_index as u8,
-        m.coordinator_id,
-    ]);
-    v.extend(r.address);
-    p32(v, r.protocol.term);
-    ident(v, r.protocol.leader_identity);
-    p32(v, r.protocol.join_attempts as u32);
-    p32(v, r.protocol.last_sync_time);
-    for p in r.session.peers {
-        v.push(p.node_id);
-        v.extend(p.address);
-        v.push(p.slot_index as u8);
-        p64(v, p.last_seen_ms as u64);
-        v.extend([
-            p.battery_pct,
-            p.rssi_dbm as u8,
-            p.peer_count,
-            p.fw_version,
-            p.temperature_c as u8,
-            p.heard_bitmap,
-            p.relay_bitmap,
-            p.active as u8,
-            p.announced as u8,
-        ]);
-    }
-    for e in r
-        .session
-        .relay_ring
-        .iter()
-        .chain(r.session.control_ring.iter())
-    {
-        v.extend(e.data);
-        v.push(e.len);
-        p32(v, e.queued_ms);
-    }
-    for n in r.session.speaker_deadlines_ms {
-        p64(v, n as u64);
-    }
-    for n in r.session.speaker_active_since_ms {
-        p64(v, n as u64);
-    }
-    v.extend([
-        r.session.relay_head,
-        r.session.relay_tail,
-        r.session.control_head,
-        r.session.control_tail,
-        r.session.heard_bitmap,
-        r.session.relay_bitmap,
-    ]);
-    p32(v, r.session.skip_count);
-    dedupe(v, &r.dedupe);
-    dedupe(v, &r.protocol.control_presence_dedupe);
-    adaptive(v, r.protocol.adaptive.snapshot());
-    for i in 0..3 {
-        v.push(r.timers[i].is_some() as u8);
-        p64(v, r.generations[i]);
-        p64(v, r.timers[i].map(|t| t.deadline_us as u64).unwrap_or(0));
-    }
-    v.push(r.talk_channel);
-    p32(v, r.auto_ticks);
-    p32(v, r.status_log_decim);
-    p32(v, r.membership_scan_timeout_ms());
-    v.push(r.membership_bridge_peer_count());
-}
-
 pub(super) struct Simulation {
     pub(super) bytes: Vec<u8>,
     pub(super) now: i64,
@@ -563,10 +417,9 @@ pub(super) fn run_op(r: &mut Runtime, p: &mut Simulation, op: Op) {
         }
         _ => panic!("unknown fixture"),
     };
-    let result = input
-        .is_some_and(|i| crate::test_support::finish(r.membership_handle_async(i, p)).unwrap());
-    p.bytes.extend([b'R', result as u8]);
-    snapshot(&mut p.bytes, r);
+    if let Some(i) = input {
+        crate::test_support::finish(r.membership_handle_async(i, p)).unwrap();
+    }
     let s = r.membership_snapshot();
     r.apply_membership_snapshot(s);
 }
