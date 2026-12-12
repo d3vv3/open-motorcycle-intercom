@@ -42,6 +42,17 @@ def test_combined_send_accounts_for_two_frames():
     assert link["counters"]["local_deferred_recovery"] == 1
 
 
+def test_spi_shortfall_is_visible_even_when_recovered():
+    ports = captured_burst()
+    sink = ports[2].trace.samples
+    sink["spi_rx"][-1] = (41, 936)
+    sink["play_q_ok"][-1] = (41, 934)
+    sink["prev1_accept"][-1] = (41, 7)
+    link, = compute_correlated_delivery(ports)["links"]
+    assert link["delivery_pct"] == 99.37
+    assert link["counters"]["spi_rx_shortfall"] == 1
+
+
 def test_no_estimate_across_missing_boundary_or_restart():
     ports = captured_burst()
     ports[2].trace.samples["decode_ok"].pop()

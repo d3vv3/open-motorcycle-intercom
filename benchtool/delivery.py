@@ -129,6 +129,7 @@ def compute_correlated_delivery(all_stats):
                     or decoded > counts["rx_store_pop"]
                     or counts["rx_store_pop"] > counts["play_q_ok"] + counts["prev1_accept"]):
                 continue
+            counts["spi_rx_shortfall"] = counts["tx_audio"] - counts["spi_rx"]
             links.append(dict(sender_node=a, receiver_node=b, start=start, end=end,
                               counters=counts, delivery_pct=round(100 * decoded / sent, 2)))
     return {"status": "estimated", "links": links} if links else unknown
