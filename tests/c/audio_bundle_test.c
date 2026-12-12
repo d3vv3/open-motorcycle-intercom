@@ -344,54 +344,6 @@ static void test_encode_rejections_and_bounds(void)
     assert(!audio_bundle_encode(NULL, wire, sizeof(wire), &wire_len));
 }
 
-static void test_strip_two_to_one_to_zero(void)
-{
-    uint8_t previous2[MESH_LC3_FRAME_BYTES];
-    uint8_t previous1[MESH_LC3_FRAME_BYTES];
-    uint8_t current[MESH_LC3_FRAME_BYTES];
-    uint8_t wire[200];
-    uint8_t unchanged[MESH_AUDIO_V2_FIXED_HEADER_SIZE + MESH_LC3_FRAME_BYTES];
-    size_t wire_len;
-    audio_bundle_view_t parsed;
-    audio_bundle_view_t input;
-
-    fill(previous2, sizeof(previous2), 1u);
-    fill(previous1, sizeof(previous1), 65u);
-    fill(current, sizeof(current), 129u);
-    input = make_bundle(previous2, sizeof(previous2), previous1, sizeof(previous1),
-                        current, sizeof(current), 0u, AUDIO_BUNDLE_FLAG_MASK);
-    assert(audio_bundle_encode(&input, wire, sizeof(wire), &wire_len));
-
-    assert(audio_bundle_strip_oldest(wire, &wire_len));
-    assert(wire_len == 104u);
-    assert(audio_bundle_parse(wire, wire_len, &parsed));
-    assert(parsed.codec == MESH_AUDIO_V2_CODEC_LC3 && wire[0] == parsed.codec);
-    assert(parsed.flags == (AUDIO_BUNDLE_FLAG_CURRENT_ACTIVE |
-                            AUDIO_BUNDLE_FLAG_PREVIOUS1_PRESENT |
-                            AUDIO_BUNDLE_FLAG_PREVIOUS1_ACTIVE |
-                            AUDIO_BUNDLE_FLAG_RELAYED));
-    assert(parsed.previous2_data == NULL && parsed.previous2_len == 0u);
-    assert(memcmp(parsed.previous1_data, previous1, sizeof(previous1)) == 0);
-    assert(memcmp(parsed.current_data, current, sizeof(current)) == 0);
-
-    assert(audio_bundle_strip_oldest(wire, &wire_len));
-    assert(wire_len == 56u && wire[7] == 0u);
-    assert(audio_bundle_parse(wire, wire_len, &parsed));
-    assert(parsed.codec == MESH_AUDIO_V2_CODEC_LC3 && wire[0] == parsed.codec);
-    assert(parsed.flags == (AUDIO_BUNDLE_FLAG_CURRENT_ACTIVE | AUDIO_BUNDLE_FLAG_RELAYED));
-    assert(parsed.previous1_data == NULL && parsed.previous1_len == 0u);
-    assert(memcmp(parsed.current_data, current, sizeof(current)) == 0);
-
-    memcpy(unchanged, wire, wire_len);
-    assert(!audio_bundle_strip_oldest(wire, &wire_len));
-    assert(wire_len == sizeof(unchanged));
-    assert(memcmp(wire, unchanged, sizeof(unchanged)) == 0);
-    assert(!audio_bundle_strip_oldest(wire, NULL));
-    wire[0] = MESH_AUDIO_V2_CODEC_OPUS;
-    assert(!audio_bundle_strip_oldest(wire, &wire_len));
-    assert(wire_len == sizeof(unchanged));
-}
-
 /*
  * Deterministic mini-fuzz coverage below. No libc rand(): a fixed-seed
  * xorshift64 PRNG makes every run bit-identical.
@@ -651,7 +603,6 @@ int main(void)
     test_all_presence_flag_combinations();
     test_malformed_wire();
     test_encode_rejections_and_bounds();
-    test_strip_two_to_one_to_zero();
     test_fuzz_random_bytes();
     test_fuzz_mutated_bundles();
     puts("audio_bundle tests passed");

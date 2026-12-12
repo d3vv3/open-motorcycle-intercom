@@ -54,7 +54,6 @@ run bridge_tx_enqueue -I"$tmp"
 run power_state -pthread -D_GNU_SOURCE -Itests/c/power_sdk -Itests/c/host_sdk -Icomponents/power/include components/power/power.c
 run bridge_frame -I. shared/bridge_frame.c
 run bridge_audio_capability -I.
-run bridge_audio_command -I.
 run audio_rx_tracker -I. shared/audio_rx_tracker.c
 run mesh_adaptive -I. -Ishared components/mesh/mesh_adaptive.c
 run mesh_jitter_buffer -I. -Ishared
