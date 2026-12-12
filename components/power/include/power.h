@@ -165,12 +165,6 @@ void power_radio_slot_start(void);
  */
 void power_radio_slot_end(void);
 
-/**
- * @brief Check if radio is currently enabled
- * @return true if radio is active
- */
-bool power_is_radio_active(void);
-
 /* ============================================================================
  * Activity Tracking
  * ============================================================================ */
@@ -183,28 +177,9 @@ bool power_is_radio_active(void);
  */
 void power_activity_ping(void);
 
-/**
- * @brief Get time since last activity in milliseconds
- * @return Milliseconds since last activity
- */
-uint32_t power_get_idle_time_ms(void);
-
 /* ============================================================================
  * Statistics
  * ============================================================================ */
-
-/**
- * @brief Get power statistics
- * @param stats Output statistics structure
- * @return ESP_OK on success
- */
-esp_err_t power_get_stats(power_stats_t *stats);
-
-/**
- * @brief Reset power statistics
- * @return ESP_OK on success
- */
-esp_err_t power_reset_stats(void);
 
 /* ============================================================================
  * Deep Sleep Control
@@ -219,12 +194,6 @@ esp_err_t power_reset_stats(void);
  * @param wake_after_sec Seconds to sleep before RTC wake (0 = indefinite)
  */
 void power_enter_deep_sleep(uint32_t wake_after_sec);
-
-/**
- * @brief Check if waking from deep sleep
- * @return true if this boot was a deep sleep wake
- */
-bool power_is_deep_sleep_wake(void);
 
 #ifdef __cplusplus
 }

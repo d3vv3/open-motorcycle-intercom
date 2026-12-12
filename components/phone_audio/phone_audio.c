@@ -2160,92 +2160,6 @@ done:
     return ret;
 }
 
-esp_err_t phone_audio_redial(void)
-{
-    return phone_audio_dial(NULL);
-}
-
-esp_err_t phone_audio_connect_audio(void)
-{
-    if (s_phone.lifecycle_mutex == NULL || xSemaphoreTake(s_phone.lifecycle_mutex, portMAX_DELAY) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
-    uint8_t peer[ESP_BD_ADDR_LEN];
-    esp_err_t ret = ESP_ERR_INVALID_STATE;
-    if (atomic_load_explicit(&s_phone.hf_slc_connected, memory_order_acquire) && selected_peer_copy(peer)) {
-        ret = esp_hf_client_connect_audio(peer);
-    }
-    xSemaphoreGive(s_phone.lifecycle_mutex);
-    return ret;
-}
-
-esp_err_t phone_audio_disconnect_audio(void)
-{
-    if (s_phone.lifecycle_mutex == NULL || xSemaphoreTake(s_phone.lifecycle_mutex, portMAX_DELAY) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
-    uint8_t peer[ESP_BD_ADDR_LEN];
-    esp_err_t ret = ESP_ERR_INVALID_STATE;
-    if (atomic_load_explicit(&s_phone.hf_slc_connected, memory_order_acquire) && selected_peer_copy(peer)) {
-        /* The HFP audio callback owns route convergence; do not pre-clear local state. */
-        ret = esp_hf_client_disconnect_audio(peer);
-    }
-    xSemaphoreGive(s_phone.lifecycle_mutex);
-    return ret;
-}
-
-esp_err_t phone_audio_forget_all_bonds(void)
-{
-    if (s_phone.lifecycle_mutex == NULL ||
-        xSemaphoreTake(s_phone.lifecycle_mutex, portMAX_DELAY) != pdTRUE) return ESP_ERR_TIMEOUT;
-
-    esp_err_t ret = ESP_OK;
-    if (!atomic_load_explicit(&s_phone.initialized, memory_order_acquire) ||
-        atomic_load_explicit(&s_phone.terminal, memory_order_acquire) ||
-        !s_phone.bluedroid_enabled) {
-        ret = ESP_ERR_INVALID_STATE;
-        goto done;
-    }
-    if (atomic_load_explicit(&s_phone.a2dp_connected, memory_order_acquire)) {
-        ret = ESP_ERR_INVALID_STATE;
-        ESP_LOGW(TAG, "Forget all bonds rejected while a phone is connected");
-        goto done;
-    }
-
-    int bond_count = esp_bt_gap_get_bond_device_num();
-    if (bond_count < 0 || bond_count > MAX_CLASSIC_BONDS) {
-        ret = ESP_FAIL;
-        ESP_LOGW(TAG, "Forget all bonds failed: invalid bond count");
-        goto done;
-    }
-    esp_bd_addr_t bonds[MAX_CLASSIC_BONDS];
-    int listed = bond_count;
-    if (bond_count != 0) {
-        ret = esp_bt_gap_get_bond_device_list(&listed, bonds);
-        if (ret != ESP_OK || listed < 0 || listed > MAX_CLASSIC_BONDS) {
-            ESP_LOGW(TAG, "Forget all bonds failed while listing %d bonds: %s", bond_count,
-                     ret == ESP_OK ? "invalid bond count" : esp_err_to_name(ret));
-            goto done;
-        }
-    }
-    for (int i = 0; i < listed; ++i) {
-        ret = esp_bt_gap_remove_bond_device(bonds[i]);
-        if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Forget all bonds failed after removing %d of %d bonds: %s", i,
-                     listed, esp_err_to_name(ret));
-            goto done;
-        }
-    }
-    ESP_LOGI(TAG, "Forgot all Bluetooth bonds: removed %d", listed);
-    ret = open_pairing_window_locked();
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Replacement-phone pairing window failed to open: %s", esp_err_to_name(ret));
-    }
-done:
-    xSemaphoreGive(s_phone.lifecycle_mutex);
-    return ret;
-}
-
 esp_err_t phone_audio_set_discoverable(bool discoverable)
 {
     if (s_phone.lifecycle_mutex == NULL ||
@@ -2439,11 +2353,6 @@ esp_err_t phone_audio_play(void)
 esp_err_t phone_audio_pause(void)
 {
     return send_media_command(ESP_AVRC_PT_CMD_PAUSE);
-}
-
-esp_err_t phone_audio_stop(void)
-{
-    return send_media_command(ESP_AVRC_PT_CMD_STOP);
 }
 
 esp_err_t phone_audio_next(void)

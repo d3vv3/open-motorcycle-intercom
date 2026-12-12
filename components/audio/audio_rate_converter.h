@@ -40,8 +40,6 @@ int audio_rate_converter_process(audio_rate_converter_t *converter,
 
 void audio_rate_converter_timing_snapshot(audio_rate_converter_t *converter,
                                           audio_rate_converter_timing_t *snapshot);
-void audio_rate_converter_timing_reset(audio_rate_converter_t *converter);
-
 int audio_rate_converter_reset(audio_rate_converter_t *converter);
 void audio_rate_converter_close(audio_rate_converter_t **converter);
 

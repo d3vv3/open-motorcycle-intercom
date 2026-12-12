@@ -416,7 +416,6 @@ esp_err_t send_packet_immediate(mesh_pkt_type_t type, const void *payload, uint1
 esp_err_t tracked_esp_now_send(const tracked_esp_now_send_request_t *request);
 bool wait_for_tx_idle(TickType_t timeout_ticks);
 bool wait_for_rx_quiesced(TickType_t timeout_ticks);
-void force_cleanup_esp_now_transport(void);
 esp_err_t send_join_request(void);
 esp_err_t send_join_ack(uint8_t node_id, uint8_t slot, const uint8_t *dest_mac);
 esp_err_t send_sync(void);
