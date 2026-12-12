@@ -41,6 +41,12 @@ PIPE_BRIDGE v=1 spi_poll_id=5000 spi_clock_us=10000000 ingress_ok=98 tx_audio=96
 | `PIPE_AUDIO_TX` | Local and relay TX queues, ESB audio attempts, and bundles |
 | `PIPE_AUDIO_RX` | ESB audio receive, drops, and SPI egress |
 | `PIPE_BRIDGE` | Bridge queues, sequence and CRC checks, and ACK pulses |
+| `PIPE_RADIO` | ESB receive counters: `bad_crc`, `duplicates`, `starved`, `queue_rejects` |
+
+Radio counters wrap at 32 bits and reset on boot. `starved` counts failed
+attempts to start or resume RX because no DMA buffer was free. `queue_rejects`
+counts packets dropped when the receive queue refused publication. Compare
+deltas within one boot, using fresh actor snapshots.
 
 `PIPE_RESET` reports reset and fault information on the same USB console.
 

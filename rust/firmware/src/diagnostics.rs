@@ -34,10 +34,17 @@ pub enum PipelineRow {
     AudioTx,
     AudioRx,
     Bridge,
+    Radio,
 }
 
 impl PipelineRow {
-    pub const ALL: [Self; 4] = [Self::AudioIn, Self::AudioTx, Self::AudioRx, Self::Bridge];
+    pub const ALL: [Self; 5] = [
+        Self::AudioIn,
+        Self::AudioTx,
+        Self::AudioRx,
+        Self::Bridge,
+        Self::Radio,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -45,6 +52,7 @@ impl PipelineRow {
             Self::AudioTx => "PIPE_AUDIO_TX",
             Self::AudioRx => "PIPE_AUDIO_RX",
             Self::Bridge => "PIPE_BRIDGE",
+            Self::Radio => "PIPE_RADIO",
         }
     }
 }
@@ -56,6 +64,7 @@ pub struct RadioSnapshot {
     pub current_session: Option<u64>,
     pub channel: u8,
     pub tx: crate::actor_policy::TxCounters,
+    pub rx: embassy_nrf_esb::payload::RxCounters,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -338,6 +347,14 @@ impl DiagnosticLine {
                 c.rf_rx_reset_evt,
                 c.spi_out_frames
             )?,
+            PipelineRow::Radio => {
+                let rx = a.radio.rx;
+                writeln!(
+                    line,
+                    " bad_crc={} duplicates={} starved={} queue_rejects={}",
+                    rx.bad_crc, rx.duplicates, rx.starved, rx.queue_rejects
+                )?
+            }
             PipelineRow::Bridge => unreachable!(),
         }
         Ok(line)
@@ -571,6 +588,12 @@ mod tests {
                 current_session: None,
                 channel: 0,
                 tx: crate::actor_policy::TxCounters::default(),
+                rx: embassy_nrf_esb::payload::RxCounters {
+                    bad_crc: u32::MAX,
+                    duplicates: u32::MAX,
+                    starved: u32::MAX,
+                    queue_rejects: u32::MAX,
+                },
             },
             audio_diagnostic: AudioDiagnostic {
                 counters,
@@ -804,6 +827,7 @@ mod tests {
                     let expected_maxima = match row {
                         PipelineRow::AudioIn => 12, // 8 counters + poll/actor IDs + 2 epochs.
                         PipelineRow::AudioTx => 23,
+                        PipelineRow::Radio => 6,
                         PipelineRow::AudioRx => 19, // 17 counters + poll/actor IDs.
                         PipelineRow::Bridge => unreachable!(),
                     };
@@ -832,6 +856,7 @@ mod tests {
         );
         snapshot.actor = None;
         for row in [
+            PipelineRow::Radio,
             PipelineRow::AudioIn,
             PipelineRow::AudioTx,
             PipelineRow::AudioRx,
@@ -929,6 +954,7 @@ mod tests {
                 min_epoch: u64::MAX,
                 current_session: Some(u64::MAX),
                 channel: u8::MAX,
+                rx: Default::default(),
                 tx: crate::actor_policy::TxCounters {
                     attempted: u32::MAX,
                     physical_complete: u32::MAX,

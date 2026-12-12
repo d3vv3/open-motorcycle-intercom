@@ -174,6 +174,7 @@ impl RadioOwner {
                 .map(|epoch| epoch.value()),
             channel: self.channel,
             tx: self.tx,
+            rx: POOL.rx_counters(),
         }
     }
     pub(crate) fn identity(&self) -> [u8; 5] {
