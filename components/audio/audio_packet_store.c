@@ -107,7 +107,7 @@ audio_packet_store_push(audio_packet_store_t *store, const audio_packet_t *packe
                 if (distance >= UINT16_C(0x8000) && store->depth == 0u &&
                     speculative_age <= store->consecutive_empty_missing) {
                     store->expected_sequence = packet->sequence;
-                    store->delivered_history = 0u;
+                    store->delivered_history >>= speculative_age;
                     store->sequence_uncertain = false;
                     distance = 0u;
                 } else if (distance < UINT16_C(0x8000)) {
@@ -204,7 +204,10 @@ static audio_packet_store_pop_result_t audio_packet_store_pop_sequenced(audio_pa
     }
 
     if (store->depth == 0u) {
+        /* Until a successor arrives, only the empty interval is speculative,
+         * including when the decoder is still filling its startup reserve. */
         ++store->consecutive_empty_missing;
+        store->sequence_uncertain = true;
     } else {
         store->consecutive_empty_missing = 0u;
         store->sequence_uncertain = false;
@@ -212,13 +215,12 @@ static audio_packet_store_pop_result_t audio_packet_store_pop_sequenced(audio_pa
     audio_packet_store_advance_sequence(store, 1u, false);
     if (store->consecutive_empty_missing >= AUDIO_PACKET_STORE_EMPTY_MISSING_LIMIT) {
         store->dtx_idle = true;
-        store->sequence_uncertain = true;
     }
     return AUDIO_PACKET_STORE_POP_MISSING;
 }
 
 audio_packet_store_pop_result_t audio_packet_store_pop(audio_packet_store_t *store, uint64_t now_ms,
-                                                       audio_packet_t *packet)
+                                                       audio_packet_t *packet, audio_gap_policy_t gap)
 {
     bool packet_ready;
     audio_packet_store_pop_result_t result;
@@ -246,8 +248,14 @@ audio_packet_store_pop_result_t audio_packet_store_pop(audio_packet_store_t *sto
     }
     uint64_t late_grace_ms = store->policy_hop_count != 0u
         ? AUDIO_PACKET_STORE_RELAY_LATE_GRACE_MS : AUDIO_PACKET_STORE_DIRECT_LATE_GRACE_MS;
-    if (!packet_ready && now_ms < store->next_deadline_ms + late_grace_ms) {
-        return AUDIO_PACKET_STORE_POP_NOT_DUE;
+    if (!packet_ready) {
+        if (gap == AUDIO_GAP_STARTUP || store->mode == AUDIO_PACKET_MODE_ARRIVAL_ORDER) {
+            if (now_ms < store->next_deadline_ms + late_grace_ms) {
+                return AUDIO_PACKET_STORE_POP_NOT_DUE;
+            }
+        } else if (gap == AUDIO_GAP_CAN_WAIT && !(store->dtx_idle && store->depth == 0u)) {
+            return AUDIO_PACKET_STORE_POP_NOT_DUE;
+        }
     }
 
     store->next_deadline_ms += AUDIO_PACKET_STORE_FRAME_MS;
