@@ -50,6 +50,21 @@ deltas within one boot, using fresh actor snapshots.
 
 `PIPE_RESET` reports reset and fault information on the same USB console.
 
+### Two-board firmware comparison
+
+1. Follow the [USB power and flashing procedure](wiring.md#usb-flashing-or-nrf-serial-capture).
+   Run both nodes on the baseline first, then both on the candidate. Keep the S31
+   firmware, channel and board positions the same.
+2. Capture both USB consoles in a separate directory for each run. Record each
+   source SHA and the time from startup to joining the same group.
+3. Check audio in each direction and with both people speaking. Note dropouts
+   and check that the audio TX and RX counts advance on the expected boards.
+4. Restart one node. Verify that it rejoins without intervention and repeat
+   the audio check. Look for unexpected resets on either board.
+5. On the candidate, compare `PIPE_RADIO` before and after each audio check.
+   Investigate any increase in `starved` or `queue_rejects`. Note CRC and
+   duplicate counts alongside dropouts. The baseline has no `PIPE_RADIO` row.
+
 ## Useful Counters
 
 - **Capture and encoding:** `capture_ok`, `encode_ok`, and `tx_handoff` track successive audio boundaries.

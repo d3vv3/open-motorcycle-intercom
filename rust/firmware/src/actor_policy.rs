@@ -2,10 +2,10 @@
 
 use crate::bridge_rpc::Request;
 use crate::timing_clock::{ClockError, ClockMapping, PhysicalTime, TimingTime};
-use nrf_embassy::platform::Effect;
-use nrf_embassy::protocol_audio::IngressAdmissionGate;
-use nrf_embassy::protocol_tx::{RadioSendResult, SubmissionDisposition};
-use nrf_embassy::tdma::{Snapshot, WorkMetadata};
+use openhelmet_protocol::platform::Effect;
+use openhelmet_protocol::protocol_audio::IngressAdmissionGate;
+use openhelmet_protocol::protocol_tx::{RadioSendResult, SubmissionDisposition};
+use openhelmet_protocol::tdma::{Snapshot, WorkMetadata};
 
 /// A due alarm is serviced at the next phase boundary instead of waiting for the
 /// rest of the pass. Command events only enqueue work; finish that work first.
@@ -448,9 +448,9 @@ impl CallbackBuffer {
 }
 
 pub fn status_tx(
-    input: &[u8; nrf_embassy::bridge::TRANSFER_SIZE],
+    input: &[u8; openhelmet_protocol::bridge::TRANSFER_SIZE],
     capable: bool,
-) -> [u8; nrf_embassy::bridge::TRANSFER_SIZE] {
+) -> [u8; openhelmet_protocol::bridge::TRANSFER_SIZE] {
     if capable {
         *input
     } else {
@@ -614,7 +614,7 @@ mod tests {
     }
 
     fn audio_slot(start: i64, deadline: i64) -> Snapshot {
-        let mut snapshot = nrf_embassy::tdma::Tdma::new().snapshot();
+        let mut snapshot = openhelmet_protocol::tdma::Tdma::new().snapshot();
         snapshot.running = true;
         snapshot.slot_index = 0;
         snapshot.slot.start_us = start;
@@ -1391,7 +1391,7 @@ mod tests {
     }
 
     struct Timing(i64);
-    impl nrf_embassy::tdma::Clock for Timing {
+    impl openhelmet_protocol::tdma::Clock for Timing {
         fn now_us(&mut self) -> i64 {
             self.0
         }
@@ -1399,19 +1399,19 @@ mod tests {
             (self.0 / 1000) as u32
         }
     }
-    impl nrf_embassy::tdma::Timers for Timing {
-        fn init_timer(&mut self, _: nrf_embassy::tdma::TimerKind) {}
-        fn arm_timer(&mut self, _: nrf_embassy::tdma::TimerKind, _: i64) {}
-        fn cancel_timer(&mut self, _: nrf_embassy::tdma::TimerKind) {}
+    impl openhelmet_protocol::tdma::Timers for Timing {
+        fn init_timer(&mut self, _: openhelmet_protocol::tdma::TimerKind) {}
+        fn arm_timer(&mut self, _: openhelmet_protocol::tdma::TimerKind, _: i64) {}
+        fn cancel_timer(&mut self, _: openhelmet_protocol::tdma::TimerKind) {}
     }
-    impl nrf_embassy::tdma::WorkQueue for Timing {
-        fn init_work(&mut self, _: nrf_embassy::tdma::WorkKind) {}
-        fn submit_work(&mut self, _: nrf_embassy::tdma::WorkKind) -> i32 {
+    impl openhelmet_protocol::tdma::WorkQueue for Timing {
+        fn init_work(&mut self, _: openhelmet_protocol::tdma::WorkKind) {}
+        fn submit_work(&mut self, _: openhelmet_protocol::tdma::WorkKind) -> i32 {
             1
         }
-        fn cancel_work(&mut self, _: nrf_embassy::tdma::WorkKind) {}
+        fn cancel_work(&mut self, _: openhelmet_protocol::tdma::WorkKind) {}
     }
-    impl nrf_embassy::tdma::WsCapture for Timing {
+    impl openhelmet_protocol::tdma::WsCapture for Timing {
         fn capture_ws(&mut self) -> Option<u32> {
             None
         }
@@ -1419,24 +1419,27 @@ mod tests {
             None
         }
     }
-    impl nrf_embassy::tdma::Callbacks for Timing {
+    impl openhelmet_protocol::tdma::Callbacks for Timing {
         fn slot_callback(&mut self, _: u8, _: u32) {}
         fn control_callback(&mut self, _: u32) {}
     }
     fn control_snapshot() -> Snapshot {
-        let mut tdma = nrf_embassy::tdma::Tdma::new();
+        let mut tdma = openhelmet_protocol::tdma::Tdma::new();
         tdma.start(0, true, &mut Timing(0)).unwrap();
-        tdma.timer_expired(nrf_embassy::tdma::TimerKind::Frame, &mut Timing(20_000))
-            .unwrap();
+        tdma.timer_expired(
+            openhelmet_protocol::tdma::TimerKind::Frame,
+            &mut Timing(20_000),
+        )
+        .unwrap();
         tdma.snapshot()
     }
 
     fn snapshot_at_frame_start(frame_start: i64) -> Snapshot {
-        let mut tdma = nrf_embassy::tdma::Tdma::new();
+        let mut tdma = openhelmet_protocol::tdma::Tdma::new();
         tdma.start(0, true, &mut Timing(frame_start - 20_000))
             .unwrap();
         tdma.timer_expired(
-            nrf_embassy::tdma::TimerKind::Frame,
+            openhelmet_protocol::tdma::TimerKind::Frame,
             &mut Timing(frame_start),
         )
         .unwrap();
@@ -1911,7 +1914,9 @@ mod tests {
         let mut rpc = State::inactive();
         rpc.initialize().unwrap();
         let ticket = rpc
-            .reserve(Request::Status(nrf_embassy::runtime::Membership::default()))
+            .reserve(Request::Status(
+                openhelmet_protocol::runtime::Membership::default(),
+            ))
             .unwrap();
         let mut now = 36_000;
         let mut physical_attempts = 0;
@@ -1925,7 +1930,7 @@ mod tests {
                         Poll::Pending
                     } else {
                         let (claimed, request) = rpc.claim().unwrap();
-                        let result = request.apply(&mut nrf_embassy::bridge::Bridge::new());
+                        let result = request.apply(&mut openhelmet_protocol::bridge::Bridge::new());
                         rpc.complete(claimed, result).unwrap();
                         assert_eq!(rpc.take_result(ticket).unwrap(), Some(result));
                         Poll::Ready(())
@@ -1946,7 +1951,7 @@ mod tests {
     #[test]
     fn capability_requires_all_three_software_boundaries() {
         let mut capability = Capability::default();
-        let mut bridge = nrf_embassy::bridge::Bridge::new();
+        let mut bridge = openhelmet_protocol::bridge::Bridge::new();
         let input = *bridge.prepare().bytes();
         assert!(!capability.ready());
         capability.gate_published();
@@ -1954,7 +1959,7 @@ mod tests {
         assert!(!capability.ready());
         let masked = status_tx(&input, capability.ready());
         assert_eq!(
-            &openhelmet_wire::bridge::decode(&masked, nrf_embassy::bridge::MAX_PAYLOAD)
+            &openhelmet_wire::bridge::decode(&masked, openhelmet_protocol::bridge::MAX_PAYLOAD)
                 .unwrap()
                 .payload[7..10],
             &[0, 0, 0]
@@ -1963,7 +1968,7 @@ mod tests {
         assert!(capability.ready());
         let ready = status_tx(&input, capability.ready());
         assert_eq!(
-            &openhelmet_wire::bridge::decode(&ready, nrf_embassy::bridge::MAX_PAYLOAD)
+            &openhelmet_wire::bridge::decode(&ready, openhelmet_protocol::bridge::MAX_PAYLOAD)
                 .unwrap()
                 .payload[7..10],
             &[0xa5, 2, 20]
@@ -1992,7 +1997,7 @@ mod tests {
     #[test]
     fn actual_output_requests_preserve_results_and_bridge_mutations() {
         use crate::bridge_rpc::State;
-        use nrf_embassy::{
+        use openhelmet_protocol::{
             bridge::Bridge,
             runtime::{Command, CommandKind, Membership},
         };

@@ -2,7 +2,7 @@
 
 use crate::receiver::ReceiverSnapshot;
 use core::fmt::{self, Write};
-use nrf_embassy::ws::{SampleResult, WsSampler, WsStats};
+use openhelmet_protocol::ws::{SampleResult, WsSampler, WsStats};
 
 pub const PACKET_SIZE: usize = 64;
 // RF counters and optional 64-bit records exceed the previous 512-byte bound.
@@ -12,13 +12,13 @@ pub const ACTOR_PERIOD_US: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AudioDiagnostic {
-    pub counters: nrf_embassy::protocol_audio::AudioCounters,
+    pub counters: openhelmet_protocol::protocol_audio::AudioCounters,
     pub local_tx_depth: u8,
     pub ingress_depth: u8,
 }
 
 impl AudioDiagnostic {
-    pub fn capture(runtime: &nrf_embassy::runtime::Runtime) -> Self {
+    pub fn capture(runtime: &openhelmet_protocol::runtime::Runtime) -> Self {
         let audio = runtime.audio_state();
         Self {
             counters: audio.counters(),
@@ -64,17 +64,17 @@ pub struct RadioSnapshot {
     pub current_session: Option<u64>,
     pub channel: u8,
     pub tx: crate::actor_policy::TxCounters,
-    pub rx: embassy_nrf_esb::payload::RxCounters,
+    pub rx: openhelmet_radio::payload::RxCounters,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ActorSnapshot {
     pub sequence: u32,
     pub clock_us: u64,
-    pub runtime: nrf_embassy::runtime::Snapshot,
+    pub runtime: openhelmet_protocol::runtime::Snapshot,
     pub reported_peers: u8,
     pub capability: (bool, bool, bool),
-    pub admission: nrf_embassy::protocol_audio::IngressAdmissionGate,
+    pub admission: openhelmet_protocol::protocol_audio::IngressAdmissionGate,
     pub radio: RadioSnapshot,
 
     pub audio_diagnostic: AudioDiagnostic,
@@ -163,7 +163,7 @@ pub struct DiagnosticSnapshot {
     pub ingress: Option<crate::transport::SharedInboxSnapshot>,
     pub rpc: Option<crate::bridge_rpc::Snapshot>,
 
-    pub bridge: nrf_embassy::bridge::Snapshot,
+    pub bridge: openhelmet_protocol::bridge::Snapshot,
 
     pub bridge_clock_us: u64,
 }
@@ -518,7 +518,7 @@ mod tests {
     use super::*;
 
     fn pipeline_fixture(maximum: bool) -> DiagnosticSnapshot {
-        use nrf_embassy::protocol_audio::AudioCounters;
+        use openhelmet_protocol::protocol_audio::AudioCounters;
         let value = |n| if maximum { u32::MAX } else { n };
         let counters = AudioCounters {
             ingress_purge_drop: value(1),
@@ -568,9 +568,9 @@ mod tests {
             local_prefit_consumed: value(47),
             local_entries_consumed: value(48),
         };
-        let mut runtime = nrf_embassy::runtime::Runtime::default().snapshot();
+        let mut runtime = openhelmet_protocol::runtime::Runtime::default().snapshot();
         runtime.audio.epoch = u32::MAX;
-        runtime.membership.role = nrf_embassy::runtime::Role::Participant;
+        runtime.membership.role = openhelmet_protocol::runtime::Role::Participant;
         runtime.membership.peer_count = u8::MAX;
         let actor = ActorSnapshot {
             sequence: u32::MAX,
@@ -578,7 +578,7 @@ mod tests {
             runtime,
             reported_peers: u8::MAX,
             capability: (false, false, false),
-            admission: nrf_embassy::protocol_audio::IngressAdmissionGate {
+            admission: openhelmet_protocol::protocol_audio::IngressAdmissionGate {
                 enabled: true,
                 epoch: u32::MAX,
             },
@@ -588,7 +588,7 @@ mod tests {
                 current_session: None,
                 channel: 0,
                 tx: crate::actor_policy::TxCounters::default(),
-                rx: embassy_nrf_esb::payload::RxCounters {
+                rx: openhelmet_radio::payload::RxCounters {
                     bad_crc: u32::MAX,
                     duplicates: u32::MAX,
                     starved: u32::MAX,
@@ -606,7 +606,7 @@ mod tests {
             polls: u32::MAX,
             actor: Some(actor),
             bridge_clock_us: u64::MAX,
-            bridge: nrf_embassy::bridge::Snapshot {
+            bridge: openhelmet_protocol::bridge::Snapshot {
                 audio_head: u8::MAX,
                 audio_tail: u8::MAX,
                 control_head: u8::MAX,
@@ -877,7 +877,7 @@ mod tests {
 
     #[test]
     fn pipeline_capture_owns_existing_getters_and_ascii_rejection_preserves_row() {
-        let mut runtime = nrf_embassy::runtime::Runtime::default();
+        let mut runtime = openhelmet_protocol::runtime::Runtime::default();
         runtime.use_external_ingress().unwrap();
         runtime.account_external_ingress_validation(37).unwrap();
         let captured = AudioDiagnostic::capture(&runtime);
@@ -917,8 +917,8 @@ mod tests {
 
     #[test]
     fn owned_status_rows_fit_maxima_and_age_marks_await_stalls() {
-        use nrf_embassy::runtime::{Membership, Role, State};
-        let mut runtime = nrf_embassy::runtime::Runtime::default().snapshot();
+        use openhelmet_protocol::runtime::{Membership, Role, State};
+        let mut runtime = openhelmet_protocol::runtime::Runtime::default().snapshot();
         runtime.membership = Membership {
             state: State::Active,
             role: Role::Participant,
@@ -930,7 +930,7 @@ mod tests {
         };
         runtime.talk_channel = u8::MAX;
         runtime.audio.epoch = u32::MAX;
-        runtime.membership_rx = nrf_embassy::protocol_membership::MembershipRx {
+        runtime.membership_rx = openhelmet_protocol::protocol_membership::MembershipRx {
             applied: u32::MAX,
             removed_local: u32::MAX,
             source: u32::MAX,
@@ -945,7 +945,7 @@ mod tests {
             runtime,
             reported_peers: u8::MAX,
             capability: (false, false, false),
-            admission: nrf_embassy::protocol_audio::IngressAdmissionGate {
+            admission: openhelmet_protocol::protocol_audio::IngressAdmissionGate {
                 enabled: false,
                 epoch: u32::MAX,
             },

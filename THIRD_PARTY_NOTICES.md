@@ -96,7 +96,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## embassy-nrf-esb 0.1.0 (vendored, nRF52840 firmware)
 
-Vendored in `rust/radio`, under MIT OR Apache-2.0
+Maintained as `openhelmet-radio` in `rust/radio`, under MIT OR Apache-2.0
 (`LICENSE-MIT`, `LICENSE-APACHE-2.0`). Portions are adapted from
 [esb-ng](https://github.com/jamesmunns/esb), Copyright (c) James Munns and
 esb-ng contributors, licensed under MIT OR Apache-2.0.

@@ -2,8 +2,8 @@
 //! Completion means actual Bridge mutation, never physical transfer or ACK.
 #![forbid(unsafe_code)]
 
-use nrf_embassy::bridge::{Bridge, EINVAL, EMSGSIZE, MAX_PAYLOAD};
-use nrf_embassy::runtime::Membership;
+use openhelmet_protocol::bridge::{Bridge, EINVAL, EMSGSIZE, MAX_PAYLOAD};
+use openhelmet_protocol::runtime::Membership;
 use openhelmet_wire::audio_bundle::audio_bundle_parse;
 
 /// Private length and storage prevent construction of unchecked payload slices.

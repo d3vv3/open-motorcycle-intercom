@@ -7,7 +7,7 @@
 // 8319725733784f50b073ecec4008895887ef92b50bb4c52c7ca4cf7f78394c92
 use crate::actor_policy::ActorCallback;
 use crate::timing_clock::{ClockMapping, PhysicalTime, TimingTime};
-use nrf_embassy::tdma::{Snapshot, WorkMetadata};
+use openhelmet_protocol::tdma::{Snapshot, WorkMetadata};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxWindow {

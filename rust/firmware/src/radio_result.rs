@@ -1,7 +1,7 @@
 use crate::actor_policy::{TxCounters, TxTerminal};
-use embassy_nrf_esb::{TxFault, TxOutcome, error::Error};
-use nrf_embassy::protocol_tx::{RadioSendResult, SubmissionDisposition};
-use nrf_embassy::runtime::{EBUSY, EINVAL, ENOTSUP};
+use openhelmet_protocol::protocol_tx::{RadioSendResult, SubmissionDisposition};
+use openhelmet_protocol::runtime::{EBUSY, EINVAL, ENOTSUP};
+use openhelmet_radio::{TxFault, TxOutcome, error::Error};
 
 pub fn error_errno(error: Error) -> i32 {
     match error {

@@ -604,7 +604,7 @@ def test_cargo_nrf_builds_archived_crate_with_release_identity_and_records_prove
         if argv[0] == "cargo":
             out = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / build.NRF_TARGET / "release"
             out.mkdir(parents=True)
-            (out / "nrf-embassy-firmware").write_bytes(b"ELF\0" + NRF_IDENTITY)
+            (out / "openhelmet-firmware").write_bytes(b"ELF\0" + NRF_IDENTITY)
             return None
         return subprocess.CompletedProcess(argv, 0, stdout="rustc 1.95.0\n")
 

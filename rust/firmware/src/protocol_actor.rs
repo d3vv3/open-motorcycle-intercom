@@ -8,11 +8,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::Poll;
 use critical_section::Mutex;
 use embassy_time::{Duration, with_timeout};
-use nrf_embassy::platform::Platform;
-use nrf_embassy::protocol_runtime::FullProtocolPlatform;
-use nrf_embassy::runtime::{Event, Runtime, Timer};
-use nrf_embassy_firmware::actor_policy::{Capability, TxWindow, due_timing_allowed};
-use nrf_embassy_firmware::diagnostics::{ACTOR_PERIOD_US, ActorSnapshot};
+use openhelmet_firmware::actor_policy::{Capability, TxWindow, due_timing_allowed};
+use openhelmet_firmware::diagnostics::{ACTOR_PERIOD_US, ActorSnapshot};
+use openhelmet_protocol::platform::Platform;
+use openhelmet_protocol::protocol_runtime::FullProtocolPlatform;
+use openhelmet_protocol::runtime::{Event, Runtime, Timer};
 
 use crate::{
     protocol_backend::Backend,
@@ -43,7 +43,7 @@ fn publish(
         admission: runtime.ingress_admission_gate(),
         radio: backend.radio.snapshot(),
 
-        audio_diagnostic: nrf_embassy_firmware::diagnostics::AudioDiagnostic::capture(runtime),
+        audio_diagnostic: openhelmet_firmware::diagnostics::AudioDiagnostic::capture(runtime),
     };
     critical_section::with(|cs| *LATEST.borrow(cs).borrow_mut() = Some(snapshot));
     // No notification is needed: the independent SPI publisher samples at 1 Hz.

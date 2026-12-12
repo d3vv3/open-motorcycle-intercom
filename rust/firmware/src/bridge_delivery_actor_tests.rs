@@ -9,7 +9,7 @@ use core::{
     pin::pin,
     task::{Context, Waker},
 };
-use nrf_embassy::{
+use openhelmet_protocol::{
     platform::{Effect, Integration, Platform, Reply},
     protocol_adaptive::{AdaptiveEffect, AdaptiveIo, AdaptivePlatform, AdaptiveReply},
     protocol_audio::{AudioEffect, AudioPlatform},
@@ -73,7 +73,7 @@ impl MembershipPlatform for Io {
 impl AdaptivePlatform for Io {
     async fn adaptive_status_async(
         &mut self,
-        status: nrf_embassy::runtime::Membership,
+        status: openhelmet_protocol::runtime::Membership,
     ) -> AdaptiveReply {
         let request = Ok(Request::Status(status));
         if crate::bridge_delivery::direct_rx(self.rx_outputs, &request) && !self.blocking {
