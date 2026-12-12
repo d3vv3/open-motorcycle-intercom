@@ -1,6 +1,7 @@
-use core::future::{poll_fn, Future};
-use core::pin::{pin, Pin};
-use core::task::{Context, Poll, Waker};
+use super::async_support::{finish, poll};
+use core::future::poll_fn;
+use core::pin::pin;
+use core::task::Poll;
 use std::{
     cell::{Cell, RefCell},
     format,
@@ -248,23 +249,6 @@ impl RxPlatform for Io {
     fn rx_io(&mut self, _: RxEffect) -> i32 {
         0
     }
-}
-fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
-    future.poll(&mut Context::from_waker(Waker::noop()))
-}
-fn finish<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    for _ in 0..128 {
-        if let Poll::Ready(result) = poll(future.as_mut()) {
-            return result;
-        }
-    }
-    panic!("bounded outputs did not finish");
-}
-fn outputs_sync(trace: &[Call]) -> bool {
-    trace
-        .iter()
-        .all(|call| !matches!(call, Call::Start(_) | Call::Done(_)))
 }
 
 #[test]
@@ -590,37 +574,11 @@ fn legacy_loss_awaits_sync_lost_then_status_before_scan_schedule() {
 }
 
 #[test]
-fn sync_false_bypasses_all_owned_output_overrides() {
-    macro_rules! check {
-        ($wrapper:ident) => {
-            let mut r = Runtime::default();
-            let mut io = Io::default();
-            r.membership.state = State::Scanning;
-            r.membership_handle(Input::ScanWork, &mut $wrapper(&mut io))
-                .unwrap();
-            r.request_audio_resume(1, &mut io);
-            r.command_work_handler(&mut $wrapper(&mut io));
-            assert!(outputs_sync(&io.trace.borrow()));
-            assert!(io
-                .trace
-                .borrow()
-                .iter()
-                .any(|call| matches!(call, Call::Member(MembershipEffect::Status(_)))));
-        };
-    }
-    check!(CombinedMembershipPlatform);
-    check!(CombinedFullTxPlatform);
-    check!(FullAudioPlatform);
-    check!(FullRxPlatform);
-    check!(FullProtocolPlatform);
-}
-
-#[test]
 fn log_format_and_initialized_query_precede_owned_127_byte_await() {
     let mut r = Runtime::default();
     let mut io = Io::async_only();
     let text = "x".repeat(200);
-    finish(r.mesh_log_impl::<true>(format_args!("{text}"), &mut io));
+    finish(r.mesh_log_impl(format_args!("{text}"), &mut io));
     let trace = io.trace.borrow();
     assert_eq!(trace[0], Call::Member(MembershipEffect::LogInitialized));
     let Call::Start(Output::Membership(MembershipOutput::Log { bytes, len })) = &trace[1] else {
@@ -1301,17 +1259,6 @@ fn nonactive_sync_discovery_and_join_paths_do_not_convert() {
     }
 }
 
-#[test]
-fn synchronous_handover_bypasses_adaptive_status_override() {
-    let mut r = handover_fixture(3);
-    let mut io = Io::default();
-    r.adaptive_frame_tick(31, &mut CombinedFullTxPlatform(&mut io));
-    assert!(outputs_sync(&io.trace.borrow()));
-    assert!(io.trace.borrow().iter().any(
-        |call| matches!(call, Call::Adaptive(AdaptiveEffect::Status(m)) if m.coordinator_id == 3)
-    ));
-}
-
 fn member_packet(t: u8, src: u8, len: usize, channel: u8) -> w::Header {
     w::Header {
         version: w::VERSION,
@@ -1518,14 +1465,14 @@ fn default_owned_output_hooks_forward_legacy_sync_callbacks() {
     }
     let mut p = Legacy(Io::default(), status);
     assert_eq!(
-        crate::corefuture::ready(p.apply_async(Effect::MeshStopped)),
+        crate::test_support::finish(p.apply_async(Effect::MeshStopped)),
         Reply::Value(0)
     );
-    assert!(crate::corefuture::ready(
+    assert!(crate::test_support::finish(
         p.membership_output_async(MembershipOutput::Status(status))
     ));
     assert_eq!(
-        crate::corefuture::ready(p.adaptive_status_async(status)),
+        crate::test_support::finish(p.adaptive_status_async(status)),
         AdaptiveReply::Applied
     );
     assert_eq!(
@@ -1540,7 +1487,7 @@ fn default_owned_output_hooks_forward_legacy_sync_callbacks() {
     let mut r = Runtime::default();
     r.membership = stored;
     r.request_status(&mut p);
-    crate::corefuture::ready(r.command_work_handler_async(&mut p));
+    crate::test_support::finish(r.command_work_handler_async(&mut p));
     assert_eq!(r.membership, stored);
     assert_eq!(
         &p.0.trace.borrow()[..],

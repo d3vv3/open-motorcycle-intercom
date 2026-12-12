@@ -1,3 +1,5 @@
+#[path = "../../test_support.rs"]
+mod test_support;
 use openhelmet_protocol::platform::{
     AudioBoundary, Effect, Integration, NotIntegrated, Platform, Reply,
 };
@@ -6,6 +8,7 @@ use openhelmet_protocol::runtime::{
     TimerDirective, ENOTSUP,
 };
 use std::fmt::Write as _;
+use test_support::finish;
 
 struct Simulation {
     trace: String,
@@ -233,13 +236,13 @@ fn replay(script: &str) -> String {
                 _ => panic!("command"),
             },
             "H" => runtime.request_status(&mut p),
-            "D" => runtime.command_work_handler(&mut p),
+            "D" => finish(runtime.command_work_handler_async(&mut p)),
             "S" => {
                 let r = runtime.start(&mut p);
                 writeln!(p.trace, "R {r}").unwrap();
             }
-            "X" => runtime.stop(&mut p),
-            "T" => runtime.status_work_handler(&mut p),
+            "X" => finish(runtime.stop_async(&mut p)),
+            "T" => finish(runtime.status_work_handler_async(&mut p)),
             "M" | "A" => {
                 p.peers = args[2] as u8;
                 let membership = Membership {
@@ -252,21 +255,21 @@ fn replay(script: &str) -> String {
                     coordinator_id: args[5] as u8,
                 };
                 assert_eq!(
-                    runtime.handle(
+                    finish(runtime.handle_async(
                         if op == "A" {
                             Event::Membership(membership)
                         } else {
                             Event::InjectMembership(membership)
                         },
                         &mut p
-                    ),
+                    )),
                     0
                 );
             }
             "N" => {
                 let mut membership = runtime.snapshot().membership;
                 membership.membership_known = args[0] != 0;
-                runtime.handle(Event::InjectMembership(membership), &mut p);
+                finish(runtime.handle_async(Event::InjectMembership(membership), &mut p));
             }
             "K" => {
                 p.now = args[0];
@@ -279,7 +282,7 @@ fn replay(script: &str) -> String {
                 p.now = args[2];
                 if let Some(mut token) = runtime.timer(timer(args[0])) {
                     token.generation = args[1] as u64;
-                    runtime.handle(Event::Timer(token), &mut p);
+                    finish(runtime.handle_async(Event::Timer(token), &mut p));
                 }
             }
             _ => panic!("operation {op}"),
@@ -361,27 +364,27 @@ fn unsupported_backend_cannot_start_or_become_active() {
     assert_eq!(runtime.init(&mut p), ENOTSUP);
     assert_eq!(runtime.start(&mut p), ENOTSUP);
     runtime.request_start(255, 1, &mut p);
-    runtime.command_work_handler(&mut p);
+    finish(runtime.command_work_handler_async(&mut p));
     assert_eq!(runtime.snapshot().membership.state, State::Idle);
     assert_eq!(
-        runtime.handle(
+        finish(runtime.handle_async(
             Event::Membership(Membership {
                 state: State::Active,
                 ..Membership::default()
             }),
             &mut p
-        ),
+        )),
         ENOTSUP
     );
     assert_eq!(runtime.snapshot().membership.state, State::Idle);
     assert_eq!(
-        runtime.handle(
+        finish(runtime.handle_async(
             Event::InjectMembership(Membership {
                 state: State::Active,
                 ..Membership::default()
             }),
             &mut p
-        ),
+        )),
         ENOTSUP
     );
     assert_eq!(runtime.snapshot().membership.state, State::Idle);
@@ -394,15 +397,15 @@ fn stale_actor_token_is_rejected_after_restart() {
     runtime.init(&mut p);
     assert_eq!(runtime.start(&mut p), 0);
     let old = runtime.timer(Timer::Scan).unwrap();
-    runtime.stop(&mut p);
+    finish(runtime.stop_async(&mut p));
     assert_eq!(runtime.start(&mut p), 0);
     p.now = 4_000_000;
     p.trace.clear();
-    runtime.handle(Event::Timer(old), &mut p);
+    finish(runtime.handle_async(Event::Timer(old), &mut p));
     assert!(p.trace.is_empty());
     let new = runtime.timer(Timer::Scan).unwrap();
     assert_ne!(new.generation, old.generation);
-    runtime.handle(Event::Timer(new), &mut p);
+    finish(runtime.handle_async(Event::Timer(new), &mut p));
     assert_eq!(p.trace, "E 41 0\n");
 }
 
@@ -420,7 +423,7 @@ fn membership_activation_cancels_join_and_starts_event_driven_status() {
         timers: [Some(TimerDirective::Schedule(Timer::Join, 500)), None, None],
     };
     p.now = 3_000_000;
-    runtime.handle(Event::Timer(runtime.timer(Timer::Scan).unwrap()), &mut p);
+    finish(runtime.handle_async(Event::Timer(runtime.timer(Timer::Scan).unwrap()), &mut p));
     assert_eq!(runtime.snapshot().membership.state, State::Joining);
     let join = runtime.timer(Timer::Join).unwrap();
     let active = Membership {
@@ -433,15 +436,15 @@ fn membership_activation_cancels_join_and_starts_event_driven_status() {
         membership_known: false,
     };
     p.trace.clear();
-    runtime.handle(Event::Membership(active), &mut p);
+    finish(runtime.handle_async(Event::Membership(active), &mut p));
     assert_eq!(runtime.timer(Timer::Join), None);
     let first = runtime.timer(Timer::Status).unwrap();
     assert_eq!(first.deadline_us, p.now + 1_000_000);
     assert_eq!(p.trace, "E 18 1\nE 17 2 1000\n");
     p.now = first.deadline_us;
-    runtime.handle(Event::Timer(join), &mut p);
+    finish(runtime.handle_async(Event::Timer(join), &mut p));
     assert_eq!(runtime.snapshot().auto_ticks, 0);
-    runtime.handle(Event::Timer(first), &mut p);
+    finish(runtime.handle_async(Event::Timer(first), &mut p));
     assert_eq!(runtime.snapshot().auto_ticks, 1);
     assert_eq!(
         runtime.timer(Timer::Status).unwrap().deadline_us,
@@ -472,14 +475,14 @@ fn membership_timer_reply_applies_owned_state_and_timer_directives() {
         ],
     };
     p.now = 3_000_000;
-    runtime.handle(Event::Timer(runtime.timer(Timer::Scan).unwrap()), &mut p);
+    finish(runtime.handle_async(Event::Timer(runtime.timer(Timer::Scan).unwrap()), &mut p));
     assert_eq!(runtime.snapshot().membership, active);
     assert_eq!(runtime.timer(Timer::Join), None);
     let status = runtime.timer(Timer::Status).unwrap();
     assert_eq!(status.deadline_us, 4_000_000);
-    runtime.status_work_handler(&mut p);
+    finish(runtime.status_work_handler_async(&mut p));
     p.now += 100_000;
-    runtime.status_work_handler(&mut p);
+    finish(runtime.status_work_handler_async(&mut p));
     assert_eq!(runtime.timer(Timer::Status), Some(status));
 }
 
@@ -491,7 +494,7 @@ fn response_preserves_exact_result_and_wire_generation() {
     p.channel_result = -5;
     p.trace.clear();
     runtime.request_start(0, 2, &mut p);
-    runtime.command_work_handler(&mut p);
+    finish(runtime.command_work_handler_async(&mut p));
     assert!(p.trace.contains("E 13 20\nE 32 1 0 -5 -1\n"));
     let command = openhelmet_protocol::runtime::Command {
         kind: CommandKind::Start,
@@ -535,7 +538,7 @@ fn audio_boundary_is_an_external_owned_response() {
     runtime.init(&mut p);
     p.simulation.now = 100;
     runtime.request_audio_pause(1, &mut p);
-    runtime.command_work_handler(&mut p);
+    finish(runtime.command_work_handler_async(&mut p));
     assert_eq!(runtime.snapshot().audio, p.response);
     p.response = AudioBoundary {
         enabled: true,
@@ -544,7 +547,7 @@ fn audio_boundary_is_an_external_owned_response() {
     };
     p.simulation.now = 200;
     runtime.request_audio_resume(2, &mut p);
-    runtime.command_work_handler(&mut p);
+    finish(runtime.command_work_handler_async(&mut p));
     assert_eq!(runtime.snapshot().audio, p.response);
     // Deliberately unrelated to the actor clock/previous epoch: the kernel
     // must not invent audio-module admission or receipt-cutoff algorithms.
@@ -569,7 +572,7 @@ fn unsupported_start_ack_is_failure_without_rf_effects() {
     assert_eq!(runtime.init(&mut p), ENOTSUP);
     p.0.trace.clear();
     runtime.request_start(255, 3, &mut p);
-    runtime.command_work_handler(&mut p);
+    finish(runtime.command_work_handler_async(&mut p));
     assert!(p.0.trace.contains("E 32 1 255 -95 -1\n"));
     assert!(!p.0.trace.contains("E 13"));
     assert!(!p.0.trace.contains("E 14"));

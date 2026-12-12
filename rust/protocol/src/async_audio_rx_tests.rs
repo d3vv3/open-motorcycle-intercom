@@ -1,6 +1,7 @@
-use core::future::{poll_fn, Future};
-use core::pin::{pin, Pin};
-use core::task::{Context, Poll, Waker};
+use super::async_support::{finish_after_two_pending as finish, poll};
+use core::future::poll_fn;
+use core::pin::pin;
+use core::task::Poll;
 use std::{cell::RefCell, rc::Rc, vec::Vec};
 
 use crate::platform::{Effect, Integration, Platform, Reply};
@@ -155,63 +156,70 @@ fn replay_admission_blocks_evicted_audio_and_accepts_relay_first_and_restart() {
     let mut io = Io::new(0, 100);
     // Three hops: origin -> relay receiver -> destination. The destination
     // first hears the relayed envelope, then a direct duplicate.
-    r.audio_process_rx_packet(&packet, -40, 100_000, &mut io)
+    crate::test_support::finish(r.audio_process_rx_packet_async(&packet, -40, 100_000, &mut io))
         .unwrap();
     assert_eq!(r.session.relay_head, 1);
     let (mut destination, _) = fixture();
     packet[4] = 1;
     packet[5] |= 2;
-    destination
-        .audio_process_rx_packet(&packet, -40, 100_000, &mut io)
-        .unwrap();
+    crate::test_support::finish(
+        destination.audio_process_rx_packet_async(&packet, -40, 100_000, &mut io),
+    )
+    .unwrap();
     assert_eq!(destination.audio_state.counters().audio_fwd, 1);
     packet[4] = 2;
     packet[5] &= !2;
-    destination
-        .audio_process_rx_packet(&packet, -40, 100_000, &mut io)
-        .unwrap();
+    crate::test_support::finish(
+        destination.audio_process_rx_packet_async(&packet, -40, 100_000, &mut io),
+    )
+    .unwrap();
     assert_eq!(destination.audio_state.counters().audio_fwd, 1);
     for seq in 8u16..=1000 {
         packet[3] = seq as u8;
         packet[13..15].copy_from_slice(&seq.to_be_bytes());
-        r.audio_process_rx_packet(&packet, -40, 100_000, &mut io)
-            .unwrap();
+        crate::test_support::finish(
+            r.audio_process_rx_packet_async(&packet, -40, 100_000, &mut io),
+        )
+        .unwrap();
     }
     let before = r.audio_state.counters().audio_fwd;
     packet[3] = 9;
     packet[13..15].copy_from_slice(&7u16.to_be_bytes());
-    r.audio_process_rx_packet(&packet, -40, 100_000, &mut io)
+    crate::test_support::finish(r.audio_process_rx_packet_async(&packet, -40, 100_000, &mut io))
         .unwrap();
     assert_eq!(r.audio_state.counters().audio_fwd, before);
     // Same binding quick reboot/rejoin is not necessarily visible remotely.
     // Rejected restarted packets cannot postpone recovery indefinitely.
     packet[13..15].copy_from_slice(&0u16.to_be_bytes());
     io.now_ms = 100 + i64::from(a::EXPIRE_MS);
-    r.audio_process_rx_packet(&packet, -40, io.now_ms * 1000, &mut io)
-        .unwrap();
+    crate::test_support::finish(r.audio_process_rx_packet_async(
+        &packet,
+        -40,
+        io.now_ms * 1000,
+        &mut io,
+    ))
+    .unwrap();
     assert_eq!(r.audio_state.counters().audio_fwd, before);
     io.now_ms += 1;
-    r.audio_process_rx_packet(&packet, -40, io.now_ms * 1000, &mut io)
-        .unwrap();
+    crate::test_support::finish(r.audio_process_rx_packet_async(
+        &packet,
+        -40,
+        io.now_ms * 1000,
+        &mut io,
+    ))
+    .unwrap();
     assert_eq!(r.audio_state.counters().audio_fwd, before + 1);
     c::dedupe_purge_node(Some(&mut r.dedupe), 3);
-    r.audio_process_rx_packet(&packet, -40, io.now_ms * 1000, &mut io)
-        .unwrap();
+    crate::test_support::finish(r.audio_process_rx_packet_async(
+        &packet,
+        -40,
+        io.now_ms * 1000,
+        &mut io,
+    ))
+    .unwrap();
     assert_eq!(r.audio_state.counters().audio_fwd, before + 2);
 }
 
-fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
-    future.poll(&mut Context::from_waker(Waker::noop()))
-}
-fn finish<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    assert!(poll(future.as_mut()).is_pending());
-    assert!(poll(future.as_mut()).is_pending());
-    match poll(future.as_mut()) {
-        Poll::Ready(result) => result,
-        Poll::Pending => panic!("delivery did not complete"),
-    }
-}
 fn assert_result(r: &Runtime, result: i64, relay: bool) {
     let counters = r.audio_state.counters();
     assert_eq!(counters.bundle_rx, 1);
@@ -240,15 +248,6 @@ fn pending_success_and_error_forward_through_all_five_wrappers() {
                 assert!(matches!(&calls[3], Call::Start(3, bytes) if bytes[3] & b::RELAYED == 0));
                 assert_eq!(calls[4], Call::Result(result));
                 assert_eq!(calls[5], Call::Time(120));
-                drop(calls);
-                let (mut sync_r, packet) = fixture();
-                let mut sync_io = Io::new(result, 121);
-                assert_eq!(sync_r.audio_process_rx_packet(
-                    &packet, -40, 100_000, &mut $wrapper(&mut sync_io)
-                ), Ok(true));
-                assert_result(&sync_r, result, true);
-                assert!(sync_io.calls.borrow().iter().all(|call|
-                    !matches!(call, Call::Start(..) | Call::Result(..))));
             }
         };
     }
@@ -313,7 +312,7 @@ fn cancellation_keeps_preawait_rx_state_without_delivery_result_or_replay() {
     assert_eq!(r.audio_state.rf_seq[3].last, 7);
     assert_eq!(io.calls.borrow().len(), 4);
     assert_eq!(
-        crate::corefuture::ready(r.audio_process_rx_packet_async(
+        crate::test_support::finish(r.audio_process_rx_packet_async(
             &packet,
             -40,
             100_000,
@@ -323,32 +322,6 @@ fn cancellation_keeps_preawait_rx_state_without_delivery_result_or_replay() {
     );
     assert_eq!(r.audio_state.counters().rf_rx_duplicate_drop, 1);
     assert_eq!(io.calls.borrow().len(), 5);
-}
-
-#[test]
-fn synchronous_audio_and_rx_routes_never_poll_async_override() {
-    for route in 0..3 {
-        let (mut r, packet) = fixture();
-        let mut io = Io::new(-5, 121);
-        let mut p = FullRxPlatform(&mut io);
-        match route {
-            0 => assert_eq!(
-                r.audio_process_rx_packet(&packet, -40, 100_000, &mut p),
-                Ok(true)
-            ),
-            1 => r.rx_process_packet(&packet, -40, 100_000, &mut p).unwrap(),
-            _ => {
-                r.rx_publish(&packet, -40, 100_000, &mut p).unwrap();
-                r.rx_work_handler(&mut p).unwrap();
-            }
-        }
-        assert_result(&r, -5, true);
-        assert!(io
-            .calls
-            .borrow()
-            .iter()
-            .all(|call| !matches!(call, Call::Start(..) | Call::Result(..))));
-    }
 }
 
 #[test]
@@ -412,7 +385,7 @@ fn closed_or_stale_delivery_gate_never_awaits() {
         r.audio_state.boundary.enabled = enabled;
         let mut io = Io::new(0, 120);
         assert_eq!(
-            crate::corefuture::ready(r.audio_process_rx_packet_async(
+            crate::test_support::finish(r.audio_process_rx_packet_async(
                 &packet,
                 -40,
                 received_us,
@@ -494,14 +467,14 @@ fn both_async_trait_hooks_default_to_synchronous_delivery() {
             let (mut r, packet) = fixture();
             let mut io = SyncOnly(Io::new(result, 120));
             let outcome = if typed {
-                crate::corefuture::ready(r.audio_process_rx_packet_async(
+                crate::test_support::finish(r.audio_process_rx_packet_async(
                     &packet,
                     -40,
                     100_000,
                     &mut FullAudioPlatform(&mut io),
                 ))
             } else {
-                crate::corefuture::ready(
+                crate::test_support::finish(
                     r.audio_process_rx_packet_async(&packet, -40, 100_000, &mut io),
                 )
             };

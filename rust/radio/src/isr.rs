@@ -39,7 +39,6 @@ impl<const N: usize, const SIZE: usize> DriverParts<N, SIZE> {
 
 // ---- NVIC helpers ----
 
-#[cfg(feature = "nrf52840")]
 fn unpend_radio_irq() {
     cortex_m::peripheral::NVIC::unpend(crate::pac::Interrupt::RADIO);
 }

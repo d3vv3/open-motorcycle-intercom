@@ -67,7 +67,7 @@ fn run_protocol(
             100 => Some(r.init(&mut io)),
             101 => Some(r.start(&mut io)),
             102 => {
-                r.stop(&mut io);
+                crate::test_support::finish(r.stop_async(&mut io));
                 None
             }
             103 => {
@@ -91,11 +91,11 @@ fn run_protocol(
                 None
             }
             108 => {
-                r.command_work_handler(&mut io);
+                crate::test_support::finish(r.command_work_handler_async(&mut io));
                 None
             }
             109 => {
-                r.status_work_handler(&mut io);
+                crate::test_support::finish(r.status_work_handler_async(&mut io));
                 None
             }
             110 => {
@@ -111,7 +111,10 @@ fn run_protocol(
                     let before_membership = r.membership;
                     let before_timers = r.timers;
                     let before_effects = io.0.inner.bytes.len();
-                    assert_eq!(r.handle(Event::Timer(token), &mut io), 0);
+                    assert_eq!(
+                        crate::test_support::finish(r.handle_async(Event::Timer(token), &mut io)),
+                        0
+                    );
                     if stale_or_early {
                         assert_eq!(
                             r.membership, before_membership,
@@ -408,7 +411,7 @@ fn strict_protocol_rejects_injected_membership_and_missing_algorithm_hooks() {
         deadline_us: 0,
     };
     assert_eq!(
-        unsupported.handle(Event::Timer(token), &mut missing),
+        crate::test_support::finish(unsupported.handle_async(Event::Timer(token), &mut missing)),
         ENOTSUP
     );
     assert_eq!(missing.generic_calls, 0);
@@ -430,7 +433,10 @@ fn strict_protocol_rejects_injected_membership_and_missing_algorithm_hooks() {
         Event::Membership(Membership::default()),
         Event::InjectMembership(Membership::default()),
     ] {
-        assert_eq!(r.handle(event, &mut io), ENOTSUP);
+        assert_eq!(
+            crate::test_support::finish(r.handle_async(event, &mut io)),
+            ENOTSUP
+        );
     }
     assert_eq!(io.apply(Effect::AdaptiveReset), Reply::Value(ENOTSUP));
     assert_eq!(
@@ -441,16 +447,22 @@ fn strict_protocol_rejects_injected_membership_and_missing_algorithm_hooks() {
     assert_eq!(r.start(&mut io), 0);
     let scan = r.timer(Timer::Scan).unwrap();
     io.0.inner.now = scan.deadline_us / 1000;
-    assert_eq!(r.handle(Event::Timer(scan), &mut io), 0);
+    assert_eq!(
+        crate::test_support::finish(r.handle_async(Event::Timer(scan), &mut io)),
+        0
+    );
     assert_eq!(r.membership.state, State::Active);
     let seq = r.protocol.tx_seq;
     let frames = io.0.radio_frames.len();
-    r.stop(&mut io);
+    crate::test_support::finish(r.stop_async(&mut io));
     assert_eq!(r.protocol.tx_seq, seq.wrapping_add(1));
     assert_eq!(io.0.radio_frames.len(), frames + 1);
     assert_eq!(io.0.radio_frames.last().unwrap()[1], 4);
     assert_eq!(&io.0.radio_frames.last().unwrap()[9..], &[9, 8, 7, 6, 5]);
-    assert_eq!(r.handle(Event::Timer(scan), &mut io), 0);
+    assert_eq!(
+        crate::test_support::finish(r.handle_async(Event::Timer(scan), &mut io)),
+        0
+    );
     assert_eq!(r.membership.state, State::Idle);
     assert!(r.timers.iter().all(Option::is_none));
 }
@@ -481,7 +493,7 @@ struct FaultedProtocol {
     calls: Vec<Effect>,
 }
 impl FaultedProtocol {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut backend = Joint::new();
         backend.full_tx = true;
         backend.full_audio = true;
@@ -497,7 +509,7 @@ impl FaultedProtocol {
             calls: Vec::new(),
         }
     }
-    fn hardware() -> Self {
+    pub(super) fn hardware() -> Self {
         let mut p = Self::new();
         p.integration = Integration::HardwareUnqualified;
         p.backend.integration = Integration::HardwareUnqualified;
@@ -570,7 +582,7 @@ fn strict_init_checks_every_required_owned_reply_and_invalidates_previous_succes
             assert!(r.timers.iter().all(Option::is_none));
             r.request_start(17, 2, &mut p);
             p.calls.clear();
-            r.command_work_handler(&mut p);
+            crate::test_support::finish(r.command_work_handler_async(&mut p));
             assert!(!p
                 .calls
                 .iter()
@@ -754,8 +766,8 @@ fn permission_seed() -> Runtime {
     r
 }
 
-fn reject_physical_routes(p: &mut impl AdaptivePlatform, asynchronous: bool) {
-    use crate::corefuture::ready;
+fn reject_physical_routes(p: &mut impl AdaptivePlatform) {
+    use crate::test_support::finish;
     for route in 0..6 {
         let mut r = permission_seed();
         if route != 0 {
@@ -775,45 +787,18 @@ fn reject_physical_routes(p: &mut impl AdaptivePlatform, asynchronous: bool) {
             r.audio_state.ingress_used = 0;
         }
         let before = permission_state(&r);
-        if asynchronous {
-            assert_eq!(ready(r.tx_send_packet_async(1, &[0; 201], p)), ENOTSUP);
-            assert_eq!(
-                ready(r.tx_send_packet_ex_async(4, &[2; 5], 2, 0, 2, 7, p)),
-                ENOTSUP
-            );
-            assert_eq!(ready(r.tx_send_packet_async(4, &[2; 5], p)), ENOTSUP);
-            assert_eq!(ready(r.tx_send_join_request_async(p)), ENOTSUP);
-            assert_eq!(ready(r.tx_send_sync_async(p)), ENOTSUP);
-            ready(r.tx_control_handler_async(if route == 3 { 10 } else { 1 }, p));
-            ready(r.audio_slot_tx_handler_async(1, 1, p));
-        } else {
-            assert_eq!(r.tx_send_packet(1, &[0; 201], p), ENOTSUP);
-            assert_eq!(r.tx_send_packet_ex(4, &[2; 5], 2, 0, 2, 7, p), ENOTSUP);
-            assert_eq!(r.tx_send_packet(4, &[2; 5], p), ENOTSUP);
-            assert_eq!(r.tx_send_join_request(p), ENOTSUP);
-            assert_eq!(r.tx_send_sync(p), ENOTSUP);
-            r.tx_control_handler(if route == 3 { 10 } else { 1 }, p);
-            r.audio_slot_tx_handler(1, 1, p);
-        }
-        assert_eq!(permission_state(&r), before, "physical route {route}");
-    }
-}
 
-#[test]
-fn direct_sync_physical_routes_reject_ineligible_platforms_without_mutation() {
-    for integration in [Integration::NotIntegrated, Integration::HardwareUnqualified] {
-        let mut p = FaultedProtocol::hardware().backend;
-        p.integration = integration;
-        reject_physical_routes(&mut p, false);
-        reject_physical_routes(&mut CombinedMembershipPlatform(&mut p), false);
-        reject_physical_routes(&mut CombinedFullTxPlatform(&mut p), false);
-        reject_physical_routes(&mut FullAudioPlatform(&mut p), false);
-        reject_physical_routes(&mut FullRxPlatform(&mut p), false);
-        if integration == Integration::NotIntegrated {
-            reject_physical_routes(&mut FullProtocolPlatform(&mut p), false);
-        }
-        assert!(p.inner.bytes.is_empty());
-        assert!(p.radio_frames.is_empty());
+        assert_eq!(finish(r.tx_send_packet_async(1, &[0; 201], p)), ENOTSUP);
+        assert_eq!(
+            finish(r.tx_send_packet_ex_async(4, &[2; 5], 2, 0, 2, 7, p)),
+            ENOTSUP
+        );
+        assert_eq!(finish(r.tx_send_packet_async(4, &[2; 5], p)), ENOTSUP);
+        assert_eq!(finish(r.tx_send_join_request_async(p)), ENOTSUP);
+        assert_eq!(finish(r.tx_send_sync_async(p)), ENOTSUP);
+        finish(r.tx_control_handler_async(if route == 3 { 10 } else { 1 }, p));
+        finish(r.audio_slot_tx_handler_async(1, 1, p));
+        assert_eq!(permission_state(&r), before, "physical route {route}");
     }
 }
 
@@ -822,13 +807,13 @@ fn direct_async_physical_routes_reject_ineligible_platforms_without_mutation() {
     for integration in [Integration::NotIntegrated, Integration::HardwareUnqualified] {
         let mut p = FaultedProtocol::hardware().backend;
         p.integration = integration;
-        reject_physical_routes(&mut p, true);
-        reject_physical_routes(&mut CombinedMembershipPlatform(&mut p), true);
-        reject_physical_routes(&mut CombinedFullTxPlatform(&mut p), true);
-        reject_physical_routes(&mut FullAudioPlatform(&mut p), true);
-        reject_physical_routes(&mut FullRxPlatform(&mut p), true);
+        reject_physical_routes(&mut p);
+        reject_physical_routes(&mut CombinedMembershipPlatform(&mut p));
+        reject_physical_routes(&mut CombinedFullTxPlatform(&mut p));
+        reject_physical_routes(&mut FullAudioPlatform(&mut p));
+        reject_physical_routes(&mut FullRxPlatform(&mut p));
         if integration == Integration::NotIntegrated {
-            reject_physical_routes(&mut FullProtocolPlatform(&mut p), true);
+            reject_physical_routes(&mut FullProtocolPlatform(&mut p));
         }
         assert!(p.inner.bytes.is_empty());
         assert!(p.radio_frames.is_empty());
@@ -873,7 +858,7 @@ fn standalone_hardware_audio_dispatch_rejects_all_lifecycle_effects() {
     assert!(p.radio_frames.is_empty());
 }
 
-fn reject_audio_commands(p: &mut impl Platform, asynchronous: bool) {
+fn reject_audio_commands(p: &mut impl Platform) {
     for kind in [CommandKind::Pause, CommandKind::Resume] {
         let mut r = permission_seed();
         let before = permission_state(&r);
@@ -883,13 +868,11 @@ fn reject_audio_commands(p: &mut impl Platform, asynchronous: bool) {
             talk_channel: 0,
         };
         assert_eq!(command.ack_payload(ENOTSUP), [kind as u8, 17, 255]);
-        r.handle(Event::Command(command), p);
+        crate::test_support::finish(r.handle_async(Event::Command(command), p));
         r.request_status(p);
-        if asynchronous {
-            crate::corefuture::ready(r.command_work_handler_async(p));
-        } else {
-            r.command_work_handler(p);
-        }
+
+        crate::test_support::finish(r.command_work_handler_async(p));
+
         assert_eq!(permission_state(&r), before);
         assert_eq!(r.pending_request(), 0);
         assert!(!r.status_pending());
@@ -898,14 +881,14 @@ fn reject_audio_commands(p: &mut impl Platform, asynchronous: bool) {
 
 #[test]
 fn standalone_hardware_pause_resume_failure_ack_without_audio_or_bridge_effects() {
-    for asynchronous in [false, true] {
+    {
         for wrapper in 0..3 {
             let mut p = FaultedProtocol::hardware().backend;
             p.bridge_delivery = true;
             match wrapper {
-                0 => reject_audio_commands(&mut p, asynchronous),
-                1 => reject_audio_commands(&mut FullAudioPlatform(&mut p), asynchronous),
-                _ => reject_audio_commands(&mut FullRxPlatform(&mut p), asynchronous),
+                0 => reject_audio_commands(&mut p),
+                1 => reject_audio_commands(&mut FullAudioPlatform(&mut p)),
+                _ => reject_audio_commands(&mut FullRxPlatform(&mut p)),
             }
             let mut expected = Vec::new();
             for kind in [CommandKind::Pause, CommandKind::Resume] {
@@ -936,9 +919,9 @@ fn standalone_hardware_pause_resume_failure_ack_without_audio_or_bridge_effects(
 
 #[test]
 fn strict_hardware_and_oracle_physical_tx_and_audio_commands_mutate_real_state() {
-    use crate::corefuture::ready;
+    use crate::test_support::finish;
     for integration in [Integration::HardwareUnqualified, Integration::ActorOracle] {
-        for asynchronous in [false, true] {
+        {
             let mut p = FaultedProtocol::hardware().backend;
             p.integration = integration;
             p.clock_available = true;
@@ -950,43 +933,37 @@ fn strict_hardware_and_oracle_physical_tx_and_audio_commands_mutate_real_state()
             assert_eq!(r.start(&mut io), 0);
             let scan = r.timer(Timer::Scan).unwrap();
             io.0.inner.now = scan.deadline_us / 1000;
-            assert_eq!(r.handle(Event::Timer(scan), &mut io), 0);
+            assert_eq!(
+                crate::test_support::finish(r.handle_async(Event::Timer(scan), &mut io)),
+                0
+            );
             assert_eq!(r.membership.state, State::Active);
             let seq = r.protocol.tx_seq;
             let frames = io.0.radio_frames.len();
-            if asynchronous {
-                assert_eq!(
-                    ready(r.tx_send_packet_ex_async(4, &[2; 5], 2, 0, 2, 7, &mut io)),
-                    0
-                );
-                assert_eq!(ready(r.tx_send_packet_async(4, &[2; 5], &mut io)), 0);
-                assert_eq!(ready(r.tx_send_join_request_async(&mut io)), 0);
-                assert_eq!(ready(r.tx_send_sync_async(&mut io)), 0);
-            } else {
-                assert_eq!(r.tx_send_packet_ex(4, &[2; 5], 2, 0, 2, 7, &mut io), 0);
-                assert_eq!(r.tx_send_packet(4, &[2; 5], &mut io), 0);
-                assert_eq!(r.tx_send_join_request(&mut io), 0);
-                assert_eq!(r.tx_send_sync(&mut io), 0);
-            }
+
+            assert_eq!(
+                finish(r.tx_send_packet_ex_async(4, &[2; 5], 2, 0, 2, 7, &mut io)),
+                0
+            );
+            assert_eq!(finish(r.tx_send_packet_async(4, &[2; 5], &mut io)), 0);
+            assert_eq!(finish(r.tx_send_join_request_async(&mut io)), 0);
+            assert_eq!(finish(r.tx_send_sync_async(&mut io)), 0);
+
             assert_eq!(r.protocol.tx_seq, seq.wrapping_add(3));
             assert_eq!(io.0.radio_frames.len(), frames + 4);
             assert_eq!(r.protocol.last_sync_time, io.0.inner.now as u32);
             assert_eq!(r.tx_queue_priority(16, &[1]), 0);
-            if asynchronous {
-                ready(r.tx_control_handler_async(8, &mut io));
-            } else {
-                r.tx_control_handler(8, &mut io);
-            }
+
+            finish(r.tx_control_handler_async(8, &mut io));
+
             assert!(!r.protocol.priority_pending);
             assert_eq!(io.0.radio_frames.last().unwrap()[1], 16);
             assert_eq!(r.audio_send_v2(&bundle(7, 2, true), &mut io), 0);
             r.audio_ingress_work_handler(&mut io);
             assert_eq!(r.audio_state.tx_depth(), 1);
-            if asynchronous {
-                ready(r.audio_slot_tx_handler_async(0, 8, &mut io));
-            } else {
-                r.audio_slot_tx_handler(0, 8, &mut io);
-            }
+
+            finish(r.audio_slot_tx_handler_async(0, 8, &mut io));
+
             assert_eq!(r.audio_state.tx_depth(), 0);
             assert_eq!(r.audio_state.counters.rf_audio_ok, 1);
             assert_eq!(io.0.radio_frames.last().unwrap()[1], 13);
@@ -997,13 +974,11 @@ fn strict_hardware_and_oracle_physical_tx_and_audio_commands_mutate_real_state()
                     generation: 17,
                     talk_channel: 0,
                 };
-                r.handle(Event::Command(command), &mut io);
+                crate::test_support::finish(r.handle_async(Event::Command(command), &mut io));
                 let trace_start = io.0.inner.bytes.len();
-                if asynchronous {
-                    ready(r.command_work_handler_async(&mut io));
-                } else {
-                    r.command_work_handler(&mut io);
-                }
+
+                finish(r.command_work_handler_async(&mut io));
+
                 assert_eq!(r.audio_state.boundary.epoch, epoch.wrapping_add(1));
                 assert_eq!(r.audio_state.boundary.enabled, kind == CommandKind::Resume);
                 assert_eq!(io.0.bridge_delivery, kind == CommandKind::Resume);
@@ -1020,15 +995,11 @@ fn strict_hardware_and_oracle_physical_tx_and_audio_commands_mutate_real_state()
 
 #[test]
 fn oracle_validation_order_and_notintegrated_legacy_audio_dispatch_are_preserved() {
-    for asynchronous in [false, true] {
+    {
         let mut p = FaultedProtocol::new().backend;
         let mut r = Runtime::default();
         r.protocol.tx_seq = 255;
-        let ret = if asynchronous {
-            crate::corefuture::ready(r.tx_send_packet_async(1, &[0; 201], &mut p))
-        } else {
-            r.tx_send_packet(1, &[0; 201], &mut p)
-        };
+        let ret = crate::test_support::finish(r.tx_send_packet_async(1, &[0; 201], &mut p));
         assert_eq!(ret, crate::runtime::EINVAL);
         assert_eq!(r.protocol.tx_seq, 0);
         assert!(p.radio_frames.is_empty());
@@ -1185,11 +1156,11 @@ fn reject_nonstrict_hardware(p: &mut impl AdaptivePlatform) {
     assert_eq!(r.init(p), ENOTSUP);
     assert_eq!(r.start(p), ENOTSUP);
     assert_eq!(
-        r.membership_handle(Input::ResetSession, p),
+        crate::test_support::finish(r.membership_handle_async(Input::ResetSession, p)),
         Err(Error::NotIntegrated)
     );
     assert_eq!(
-        r.audio_process_rx_packet(&[], -40, 0, p),
+        crate::test_support::finish(r.audio_process_rx_packet_async(&[], -40, 0, p)),
         Err(Error::NotIntegrated)
     );
     let header = Header {
@@ -1203,7 +1174,7 @@ fn reject_nonstrict_hardware(p: &mut impl AdaptivePlatform) {
         payload_len: 0,
     };
     assert_eq!(
-        r.adaptive_control_rx(header, &[], -40, 0, p),
+        crate::test_support::finish(r.adaptive_control_rx_async(header, &[], -40, 0, p)),
         Err(Error::NotIntegrated)
     );
     let prepared = r
@@ -1220,7 +1191,7 @@ fn reject_nonstrict_hardware(p: &mut impl AdaptivePlatform) {
     r.use_external_ingress().unwrap();
     assert_eq!(r.consume_prepared_ingress(&prepared, p), ENOTSUP);
     r.request_start(17, 2, p);
-    r.command_work_handler(p);
+    crate::test_support::finish(r.command_work_handler_async(p));
     assert_eq!(r.snapshot(), before);
 }
 
@@ -1235,16 +1206,22 @@ fn hardware_standalone_wrappers_reject_before_algorithm_io_or_mutation() {
                 r.rx_publish(&[], -40, 0, &mut io),
                 Err(Error::NotIntegrated)
             );
-            assert_eq!(r.rx_work_handler(&mut io), Err(Error::NotIntegrated));
             assert_eq!(
-                r.rx_process_packet(&[], -40, 0, &mut io),
+                crate::test_support::finish(r.rx_work_handler_async(&mut io)),
+                Err(Error::NotIntegrated)
+            );
+            assert_eq!(
+                crate::test_support::finish(r.rx_process_packet_async(&[], -40, 0, &mut io)),
                 Err(Error::NotIntegrated)
             );
         } else {
             assert_eq!(r.rx_publish(&[], -40, 0, &mut p), Err(Error::NotIntegrated));
-            assert_eq!(r.rx_work_handler(&mut p), Err(Error::NotIntegrated));
             assert_eq!(
-                r.rx_process_packet(&[], -40, 0, &mut p),
+                crate::test_support::finish(r.rx_work_handler_async(&mut p)),
+                Err(Error::NotIntegrated)
+            );
+            assert_eq!(
+                crate::test_support::finish(r.rx_process_packet_async(&[], -40, 0, &mut p)),
                 Err(Error::NotIntegrated)
             );
         }
@@ -1287,19 +1264,19 @@ fn strict_hardware_executes_real_lifecycle_membership_rx_and_audio() {
     assert_eq!(r.init(&mut io), 0);
     assert!(r.owned_protocol_initialized);
     r.request_start(17, 2, &mut io);
-    r.command_work_handler(&mut io);
+    crate::test_support::finish(r.command_work_handler_async(&mut io));
     assert_eq!(r.talk_channel, 2);
     assert_eq!(r.membership.state, State::Scanning);
     let scan = r.timer(Timer::Scan).unwrap();
     io.0.inner.now = scan.deadline_us / 1000;
     assert_eq!(
-        crate::corefuture::ready(r.handle_async(Event::Timer(scan), &mut io)),
+        crate::test_support::finish(r.handle_async(Event::Timer(scan), &mut io)),
         0
     );
     assert_eq!(r.membership.state, State::Active);
     assert_eq!(r.membership.role, Role::Coordinator);
     assert_eq!(
-        r.membership_handle(Input::NotePresence(2), &mut io),
+        crate::test_support::finish(r.membership_handle_async(Input::NotePresence(2), &mut io)),
         Ok(false)
     );
     let mut packet = outer(13, 2, 1, &bundle(1, 2, true));
@@ -1307,7 +1284,7 @@ fn strict_hardware_executes_real_lifecycle_membership_rx_and_audio() {
     let now = io.now_us();
     assert_eq!(r.rx_publish(&packet, -40, now, &mut io), Ok(true));
     assert_eq!(
-        crate::corefuture::ready(r.rx_work_handler_async(&mut io)),
+        crate::test_support::finish(r.rx_work_handler_async(&mut io)),
         Ok(())
     );
     assert_eq!(r.rx_state.count(), 1);
@@ -1322,7 +1299,7 @@ fn strict_hardware_executes_real_lifecycle_membership_rx_and_audio() {
         .validate(&bundle(3, 2, true));
     assert_eq!(r.consume_prepared_ingress(&prepared, &mut io), 0);
     let ticks = r.auto_ticks;
-    crate::corefuture::ready(r.status_work_handler_async(&mut io));
+    crate::test_support::finish(r.status_work_handler_async(&mut io));
     assert_eq!(r.auto_ticks, ticks + 1);
     assert_eq!(
         FullRxPlatform(&mut io).integration(),
@@ -1372,9 +1349,9 @@ fn hardware_denies_direct_and_typed_membership_fixtures() {
         let timers = r.timers;
         for event in [Event::Membership(next), Event::InjectMembership(next)] {
             let result = if owned {
-                r.handle(event, &mut strict)
+                crate::test_support::finish(r.handle_async(event, &mut strict))
             } else {
-                r.handle(event, strict.0)
+                crate::test_support::finish(r.handle_async(event, strict.0))
             };
             assert_eq!(result, ENOTSUP);
         }
@@ -1386,16 +1363,19 @@ fn hardware_denies_direct_and_typed_membership_fixtures() {
             MembershipTransition::CoordinatorLost,
         ] {
             if owned {
-                crate::corefuture::ready(r.apply_membership_impl::<false>(transition, &mut strict));
+                crate::test_support::finish(r.apply_membership_impl(transition, &mut strict));
             } else {
-                crate::corefuture::ready(r.apply_membership_impl::<false>(transition, strict.0));
+                crate::test_support::finish(r.apply_membership_impl(transition, strict.0));
             }
             let mut typed = TypedFixture {
                 owned,
                 reply: Reply::Membership(transition),
             };
             let scan = r.timer(Timer::Scan).unwrap();
-            assert_eq!(r.handle(Event::Timer(scan), &mut typed), ENOTSUP);
+            assert_eq!(
+                crate::test_support::finish(r.handle_async(Event::Timer(scan), &mut typed)),
+                ENOTSUP
+            );
         }
         assert_eq!(r.snapshot(), before);
         assert_eq!(r.timers, timers);
@@ -1429,7 +1409,7 @@ fn hardware_missing_or_failed_strict_hooks_keep_start_closed() {
             assert!(p.calls.is_empty());
             r.request_start(17, 2, &mut p);
             p.calls.clear();
-            r.command_work_handler(&mut p);
+            crate::test_support::finish(r.command_work_handler_async(&mut p));
             assert!(!p
                 .calls
                 .iter()

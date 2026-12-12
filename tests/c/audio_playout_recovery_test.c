@@ -93,7 +93,7 @@ static void prime_playout(audio_packet_store_t *store,
     }
     for (sequence = FIRST_SEQUENCE; sequence < FIRST_LOST_SEQUENCE; ++sequence) {
         audio_packet_t packet = {0};
-        assert(audio_packet_store_pop(store, 0u, &packet) ==
+        assert(audio_packet_store_pop(store, 0u, &packet, AUDIO_GAP_STARTUP) ==
                AUDIO_PACKET_STORE_POP_PACKET);
         assert(packet.sequence == sequence);
         decode_and_push(resampler, &packet);
@@ -167,13 +167,13 @@ static void test_redundant_bundle_recovers_two_losses(void)
     size_t index;
 
     prime_playout(&store, &resampler);
-    result = audio_packet_store_pop(&store, 80u, &packet);
+    result = audio_packet_store_pop(&store, 80u, &packet, AUDIO_GAP_STARTUP);
     missing_count += result == AUDIO_PACKET_STORE_POP_MISSING ? 1u : 0u;
     assert(result == AUDIO_PACKET_STORE_POP_NOT_DUE);
     status = render_block(&resampler, 0u, true);
     assert(status.depth_before == AUDIO_PCM_RESAMPLER_TARGET_SAMPLES);
 
-    result = audio_packet_store_pop(&store, 100u, &packet);
+    result = audio_packet_store_pop(&store, 100u, &packet, AUDIO_GAP_STARTUP);
     missing_count += result == AUDIO_PACKET_STORE_POP_MISSING ? 1u : 0u;
     assert(result == AUDIO_PACKET_STORE_POP_NOT_DUE);
     status = render_block(&resampler, 0u, true);
@@ -181,7 +181,7 @@ static void test_redundant_bundle_recovers_two_losses(void)
 
     push_redundant_bundle_oldest_first(&store);
     for (index = 0u; index < 3u; ++index) {
-        result = audio_packet_store_pop(&store, BUNDLE_ARRIVAL_MS, &packet);
+        result = audio_packet_store_pop(&store, BUNDLE_ARRIVAL_MS, &packet, AUDIO_GAP_STARTUP);
         missing_count += result == AUDIO_PACKET_STORE_POP_MISSING ? 1u : 0u;
         assert(result == AUDIO_PACKET_STORE_POP_PACKET);
         assert(packet.sequence == FIRST_LOST_SEQUENCE + index);
@@ -220,7 +220,7 @@ static void test_unrecovered_losses_use_two_plc_blocks(void)
                                (uint64_t)(sequence - FIRST_LOST_SEQUENCE) *
                                    AUDIO_PACKET_STORE_FRAME_MS;
         audio_packet_store_pop_result_t result =
-            audio_packet_store_pop(&store, deadline_ms, &packet);
+            audio_packet_store_pop(&store, deadline_ms, &packet, AUDIO_GAP_STARTUP);
 
         assert(result == AUDIO_PACKET_STORE_POP_MISSING);
         assert(store.expected_sequence == (uint16_t)(sequence + 1u));
@@ -288,7 +288,7 @@ static void test_vox_idle_resume(uint16_t first_seq, unsigned idle_frames)
         send_frame(&store, &cache, &next_seq, 0u, index != 0u);
     }
     for (index = 0u; index < 3u; ++index) {
-        assert(audio_packet_store_pop(&store, index * 20u, &packet) ==
+        assert(audio_packet_store_pop(&store, index * 20u, &packet, AUDIO_GAP_STARTUP) ==
                AUDIO_PACKET_STORE_POP_PACKET);
         assert(packet.sequence == (uint16_t)(first_seq + index));
     }
@@ -305,22 +305,22 @@ static void test_vox_idle_resume(uint16_t first_seq, unsigned idle_frames)
     if (idle_frames < AUDIO_PACKET_STORE_EMPTY_MISSING_LIMIT) {
         send_frame(&store, &cache, &next_seq, 80u, false);
         for (index = 0u; index < idle_frames; ++index) {
-            assert(audio_packet_store_pop(&store, 100u + index * 20u, &packet) ==
+            assert(audio_packet_store_pop(&store, 100u + index * 20u, &packet, AUDIO_GAP_STARTUP) ==
                    AUDIO_PACKET_STORE_POP_MISSING);
         }
         assert(!store.dtx_idle);
-        assert(audio_packet_store_pop(&store, 100u + idle_frames * 20u, &packet) ==
+        assert(audio_packet_store_pop(&store, 100u + idle_frames * 20u, &packet, AUDIO_GAP_STARTUP) ==
                AUDIO_PACKET_STORE_POP_PACKET);
     } else {
         for (index = 0u; index < AUDIO_PACKET_STORE_EMPTY_MISSING_LIMIT; ++index) {
-            assert(audio_packet_store_pop(&store, 100u + index * 20u, &packet) ==
+            assert(audio_packet_store_pop(&store, 100u + index * 20u, &packet, AUDIO_GAP_STARTUP) ==
                    AUDIO_PACKET_STORE_POP_MISSING);
         }
         assert(store.dtx_idle);
-        assert(audio_packet_store_pop(&store, 200u, &packet) ==
+        assert(audio_packet_store_pop(&store, 200u, &packet, AUDIO_GAP_STARTUP) ==
                AUDIO_PACKET_STORE_POP_DTX_IDLE);
         send_frame(&store, &cache, &next_seq, 210u, false);
-        assert(audio_packet_store_pop(&store, 220u, &packet) ==
+        assert(audio_packet_store_pop(&store, 220u, &packet, AUDIO_GAP_STARTUP) ==
                AUDIO_PACKET_STORE_POP_PACKET);
     }
     assert(packet.sequence == (uint16_t)(first_seq + 3u + sequence_slots));
@@ -329,12 +329,67 @@ static void test_vox_idle_resume(uint16_t first_seq, unsigned idle_frames)
     assert(!store.dtx_idle);
     assert(audio_packet_store_depth(&store) == 0u);
     send_frame(&store, &cache, &next_seq, 260u, true);
-    assert(audio_packet_store_pop(&store, 260u, &packet) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 260u, &packet, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(packet.sequence == (uint16_t)(first_seq + 4u + sequence_slots));
+}
+
+static void test_playout_reserve_and_delayed_resume(void)
+{
+    audio_packet_store_t store;
+    audio_pcm_resampler_t pcm;
+    audio_packet_t out;
+    prime_playout(&store, &pcm);
+    /* The packet timer is overdue, but the speaker still has real PCM. */
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(audio_pcm_resampler_depth(&pcm) >= AUDIO_PCM_RESAMPLER_RENDER_RESERVE);
+        assert(audio_packet_store_pop(&store, 200u + i * 20u, &out, AUDIO_GAP_CAN_WAIT) ==
+               AUDIO_PACKET_STORE_POP_NOT_DUE);
+        /* Fractional resampling carries active samples into the third block. */
+        render_block(&pcm, 0, true);
+    }
+    assert(store.expected_sequence == FIRST_LOST_SEQUENCE);
+    assert(audio_pcm_resampler_depth(&pcm) < AUDIO_PCM_RESAMPLER_RENDER_RESERVE);
+    assert(audio_packet_store_pop(&store, 260u, &out, AUDIO_GAP_NEED_PCM) ==
+           AUDIO_PACKET_STORE_POP_MISSING);
+    push_plc(&pcm, FIRST_LOST_SEQUENCE);
+    render_block(&pcm, 0, true);
+    audio_packet_t delayed = make_packet(FIRST_LOST_SEQUENCE, true);
+    assert(audio_packet_store_push(&store, &delayed, 261u) == AUDIO_PACKET_STORE_PUSH_OK);
+    assert(audio_packet_store_pop(&store, 280u, &out, AUDIO_GAP_NEED_PCM) ==
+           AUDIO_PACKET_STORE_POP_PACKET);
+    assert(out.sequence == FIRST_LOST_SEQUENCE);
+    decode_and_push(&pcm, &out);
+    render_block(&pcm, 0, true);
+    assert(audio_packet_store_push(&store, &delayed, 281u) == AUDIO_PACKET_STORE_PUSH_DUPLICATE);
+}
+
+static void test_speaker_deadline_with_successor(void)
+{
+    audio_packet_store_t store;
+    audio_packet_t out;
+    audio_packet_store_reset(&store);
+    audio_packet_t first = make_packet(UINT16_MAX - 1u, true);
+    audio_packet_t next = make_packet(0u, true);
+    first.hop_count = next.hop_count = 0;
+    assert(audio_packet_store_push(&store, &first, 0u) == AUDIO_PACKET_STORE_PUSH_OK);
+    assert(audio_packet_store_push(&store, &next, 1u) == AUDIO_PACKET_STORE_PUSH_OK);
+    assert(audio_packet_store_pop(&store, 1u, &out, AUDIO_GAP_STARTUP) ==
+           AUDIO_PACKET_STORE_POP_PACKET);
+    /* PCM is exhausted before the wall-clock grace expires. */
+    assert(audio_packet_store_pop(&store, 21u, &out, AUDIO_GAP_NEED_PCM) ==
+           AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 21u, &out, AUDIO_GAP_CAN_WAIT) ==
+           AUDIO_PACKET_STORE_POP_PACKET);
+    assert(out.sequence == 0u);
+    audio_packet_t stale = make_packet(UINT16_MAX, true);
+    assert(audio_packet_store_push(&store, &stale, 22u) == AUDIO_PACKET_STORE_PUSH_LATE);
+    assert(audio_packet_store_push(&store, &first, 22u) == AUDIO_PACKET_STORE_PUSH_DUPLICATE);
 }
 
 int main(void)
 {
+    test_playout_reserve_and_delayed_resume();
+    test_speaker_deadline_with_successor();
     test_redundant_bundle_recovers_two_losses();
     test_unrecovered_losses_use_two_plc_blocks();
     test_vox_idle_resume(100u, 2u);

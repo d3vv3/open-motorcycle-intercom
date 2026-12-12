@@ -13,6 +13,9 @@ pub mod diagnostics;
 pub mod radio_result;
 pub mod receiver;
 pub mod reset_diagnostics;
+#[cfg(test)]
+#[path = "../../test_support.rs"]
+mod test_support;
 
 pub mod timing;
 pub mod timing_clock;

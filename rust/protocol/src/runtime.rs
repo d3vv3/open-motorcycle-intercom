@@ -305,12 +305,8 @@ impl Runtime {
         )
     }
 
-    async fn output_impl<const ASYNC_SEND: bool>(p: &mut impl Platform, effect: Effect) -> Reply {
-        if ASYNC_SEND {
-            p.apply_async(effect).await
-        } else {
-            p.apply(effect)
-        }
+    async fn output_impl(p: &mut impl Platform, effect: Effect) -> Reply {
+        p.apply_async(effect).await
     }
     fn audio_effect(&mut self, e: Effect, p: &mut impl Platform) -> Reply {
         if p.owned_protocol_algorithms() {
@@ -453,13 +449,7 @@ impl Runtime {
         0
     }
 
-    pub fn stop(&mut self, p: &mut impl Platform) {
-        crate::corefuture::ready(self.stop_impl::<false>(p))
-    }
     pub async fn stop_async(&mut self, p: &mut impl Platform) {
-        self.stop_impl::<true>(p).await
-    }
-    async fn stop_impl<const ASYNC_SEND: bool>(&mut self, p: &mut impl Platform) {
         self.audio_effect(
             Effect::Ingress {
                 enabled: false,
@@ -472,12 +462,8 @@ impl Runtime {
             p.apply(Effect::Cancel(timer));
         }
         if self.membership.state == State::Active && self.membership.node_id != 0 {
-            if ASYNC_SEND {
-                self.physical_protocol_effect(Effect::Leave(self.address), p)
-                    .await;
-            } else {
-                self.audio_effect(Effect::Leave(self.address), p);
-            }
+            self.physical_protocol_effect(Effect::Leave(self.address), p)
+                .await;
         }
         self.membership.state = State::Idle;
         for effect in [
@@ -519,11 +505,11 @@ impl Runtime {
         self.membership.node_id = 0;
         self.membership.slot_index = -1;
         self.membership.coordinator_id = 0;
-        self.send_status_impl::<ASYNC_SEND>(p).await;
-        Self::output_impl::<ASYNC_SEND>(p, Effect::MeshStopped).await;
+        self.send_status_impl(p).await;
+        Self::output_impl(p, Effect::MeshStopped).await;
     }
 
-    async fn send_status_impl<const ASYNC_SEND: bool>(&mut self, p: &mut impl Platform) {
+    async fn send_status_impl(&mut self, p: &mut impl Platform) {
         let mut status = self.membership;
         if p.owned_protocol_algorithms() {
             let count = value(self.audio_effect(Effect::PeerCount(self.membership), p));
@@ -535,7 +521,7 @@ impl Runtime {
             p.apply(Effect::PeerCount(self.membership));
             status.peer_count = self.membership.bridge_peer_count();
         }
-        Self::output_impl::<ASYNC_SEND>(p, Effect::Status(status)).await;
+        Self::output_impl(p, Effect::Status(status)).await;
     }
 
     pub fn request_start(&mut self, generation: u8, talk_channel: u8, p: &mut impl Platform) {
@@ -582,18 +568,12 @@ impl Runtime {
         self.status_pending = true;
         p.apply(Effect::SubmitCommand);
     }
-    fn request(&mut self, command: Command, p: &mut impl Platform) {
+    pub fn request(&mut self, command: Command, p: &mut impl Platform) {
         self.pending = Some(command);
         p.apply(Effect::SubmitCommand);
     }
 
-    pub fn command_work_handler(&mut self, p: &mut impl Platform) {
-        crate::corefuture::ready(self.command_work_handler_impl::<false>(p))
-    }
     pub async fn command_work_handler_async(&mut self, p: &mut impl Platform) {
-        self.command_work_handler_impl::<true>(p).await
-    }
-    async fn command_work_handler_impl<const ASYNC_SEND: bool>(&mut self, p: &mut impl Platform) {
         if let Some(command) = self.pending.take() {
             let mut result = 0;
             match command.kind {
@@ -620,9 +600,9 @@ impl Runtime {
                 }
                 CommandKind::Stop => {
                     if self.membership.state != State::Idle {
-                        self.stop_impl::<ASYNC_SEND>(p).await;
+                        self.stop_async(p).await;
                     }
-                    Self::output_impl::<ASYNC_SEND>(p, Effect::DiscardBridgeAudio).await;
+                    Self::output_impl(p, Effect::DiscardBridgeAudio).await;
                 }
                 CommandKind::Pause | CommandKind::Resume => {
                     if p.integration() == Integration::HardwareUnqualified
@@ -640,11 +620,8 @@ impl Runtime {
                             && enabled == self.bridge_delivery_enabled;
                         if !redundant {
                             if enabled {
-                                if ASYNC_SEND {
-                                    p.prepare_ingress_boundary(self.ingress_admission_gate());
-                                }
-                                Self::output_impl::<ASYNC_SEND>(p, Effect::BridgeDelivery(false))
-                                    .await;
+                                p.prepare_ingress_boundary(self.ingress_admission_gate());
+                                Self::output_impl(p, Effect::BridgeDelivery(false)).await;
                             }
                             let reply = self.audio_effect(Effect::LocalAudio(enabled), p);
                             if let Reply::Audio(boundary) = reply {
@@ -652,41 +629,32 @@ impl Runtime {
                             } else {
                                 result = ENOTSUP;
                             }
-                            Self::output_impl::<ASYNC_SEND>(p, Effect::BridgeDelivery(enabled))
-                                .await;
+                            Self::output_impl(p, Effect::BridgeDelivery(enabled)).await;
                             self.bridge_delivery_enabled = enabled;
                         }
                     }
                 }
             }
-            Self::output_impl::<ASYNC_SEND>(p, Effect::Ack { command, result }).await;
-            self.send_status_impl::<ASYNC_SEND>(p).await;
+            Self::output_impl(p, Effect::Ack { command, result }).await;
+            self.send_status_impl(p).await;
         }
         if self.status_pending {
             self.status_pending = false;
-            self.send_status_impl::<ASYNC_SEND>(p).await;
+            self.send_status_impl(p).await;
         }
     }
 
-    pub fn status_work_handler(&mut self, p: &mut impl Platform) {
-        crate::corefuture::ready(self.status_work_handler_impl::<false>(p))
-    }
     pub async fn status_work_handler_async(&mut self, p: &mut impl Platform) {
-        self.status_work_handler_impl::<true>(p).await
-    }
-    async fn status_work_handler_impl<const ASYNC_SEND: bool>(&mut self, p: &mut impl Platform) {
         if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms())
             || self.membership.state != State::Active
         {
             return;
         }
         if p.owned_protocol_algorithms()
-            && value(if ASYNC_SEND {
+            && value(
                 self.physical_protocol_effect(Effect::CheckPeerTimeouts, p)
-                    .await
-            } else {
-                self.audio_effect(Effect::CheckPeerTimeouts, p)
-            }) < 0
+                    .await,
+            ) < 0
         {
             return;
         }
@@ -706,7 +674,7 @@ impl Runtime {
         if log_now {
             p.apply(Effect::WsDiag);
         }
-        let reply = if ASYNC_SEND && p.owned_protocol_algorithms() {
+        let reply = if p.owned_protocol_algorithms() {
             self.physical_protocol_effect(Effect::CoordinatorTimeout, p)
                 .await
         } else {
@@ -721,8 +689,7 @@ impl Runtime {
         }
         if let Reply::Membership(transition) = reply {
             if transition != MembershipTransition::Unchanged {
-                self.apply_membership_impl::<ASYNC_SEND>(transition, p)
-                    .await;
+                self.apply_membership_impl(transition, p).await;
                 return;
             }
         } else {
@@ -731,12 +698,6 @@ impl Runtime {
         self.schedule(Timer::Status, 1000, p);
     }
 
-    pub fn handle(&mut self, event: Event, p: &mut impl Platform) -> i32 {
-        crate::corefuture::ready(self.handle_impl::<false>(event, p))
-    }
-    pub async fn handle_async(&mut self, event: Event, p: &mut impl Platform) -> i32 {
-        self.handle_impl::<true>(event, p).await
-    }
     // Direct owned orchestration: radio and membership output helpers only.
     async fn physical_protocol_effect(&mut self, e: Effect, p: &mut impl Platform) -> Reply {
         if p.owned_protocol_algorithms() {
@@ -747,15 +708,11 @@ impl Runtime {
         }
         self.audio_effect(e, p)
     }
-    async fn handle_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        event: Event,
-        p: &mut impl Platform,
-    ) -> i32 {
+    pub async fn handle_async(&mut self, event: Event, p: &mut impl Platform) -> i32 {
         match event {
             Event::Command(command) => self.request(command, p),
             Event::RequestStatus => self.request_status(p),
-            Event::DispatchCommands => self.command_work_handler_impl::<ASYNC_SEND>(p).await,
+            Event::DispatchCommands => self.command_work_handler_async(p).await,
             Event::Membership(membership) | Event::InjectMembership(membership) => {
                 if !allows_fixture_injection(p.integration()) || p.owned_protocol_algorithms() {
                     return ENOTSUP;
@@ -772,12 +729,10 @@ impl Runtime {
                     return ENOTSUP;
                 }
                 if p.owned_protocol_algorithms() && token.timer != Timer::Status {
-                    return value(if ASYNC_SEND {
+                    return value(
                         self.physical_protocol_effect(Effect::OwnedMembershipTimer(token), p)
-                            .await
-                    } else {
-                        self.audio_effect(Effect::OwnedMembershipTimer(token), p)
-                    });
+                            .await,
+                    );
                 }
                 let i = token.timer as usize;
                 if self.timers[i] != Some(token) || p.now_us() < token.deadline_us {
@@ -785,12 +740,11 @@ impl Runtime {
                 }
                 self.timers[i] = None;
                 if token.timer == Timer::Status {
-                    self.status_work_handler_impl::<ASYNC_SEND>(p).await;
+                    self.status_work_handler_async(p).await;
                 } else if let Reply::Membership(transition) =
                     p.apply(Effect::MembershipTimer(token.timer))
                 {
-                    self.apply_membership_impl::<ASYNC_SEND>(transition, p)
-                        .await;
+                    self.apply_membership_impl(transition, p).await;
                 }
             }
         }
@@ -810,7 +764,7 @@ impl Runtime {
         self.status_pending
     }
 
-    async fn apply_membership_impl<const ASYNC_SEND: bool>(
+    async fn apply_membership_impl(
         &mut self,
         transition: MembershipTransition,
         p: &mut impl Platform,
@@ -840,7 +794,7 @@ impl Runtime {
                     },
                     p,
                 );
-                Self::output_impl::<ASYNC_SEND>(p, Effect::SyncLost).await;
+                Self::output_impl(p, Effect::SyncLost).await;
                 p.apply(Effect::TdmaStop);
                 // External reset covers audio/adaptive-owned state; clear our projection too.
                 p.apply(Effect::ResetMembershipSession);
@@ -854,7 +808,7 @@ impl Runtime {
                     ..Membership::default()
                 };
                 let delay = value(p.apply(Effect::ScanTimeout));
-                self.send_status_impl::<ASYNC_SEND>(p).await;
+                self.send_status_impl(p).await;
                 self.schedule(Timer::Scan, delay.max(0) as u32, p);
             }
         }
@@ -862,8 +816,7 @@ impl Runtime {
 }
 
 #[cfg(test)]
-#[path = "membership_tests.rs"]
-mod membership_tests;
+mod corpus;
 
 #[cfg(test)]
 mod tests {
@@ -890,7 +843,7 @@ mod tests {
         runtime.session.skip_count = 55;
         dedupe_accept(Some(&mut runtime.dedupe), 1, 2, 3);
         assert!(!runtime.snapshot().session_empty);
-        runtime.stop(&mut NotIntegrated);
+        crate::test_support::finish(runtime.stop_async(&mut NotIntegrated));
         assert!(runtime.snapshot().session_empty);
         assert_eq!(runtime.dedupe, Dedupe::default());
     }
