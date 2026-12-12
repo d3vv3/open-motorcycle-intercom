@@ -1,4 +1,4 @@
-//! Safe semantic port of `shared/mesh_membership.[ch]`.
+//! Mesh membership and identity validation.
 //! Raw lengths are retained and validated before address prefixes are accessed.
 
 use crate::core::{MAX_ACTIVE_SPEAKERS, MAX_NODES, SlotMap, node_bit, node_id_valid};

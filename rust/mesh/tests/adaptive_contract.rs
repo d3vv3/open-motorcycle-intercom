@@ -239,19 +239,6 @@ impl Input {
         self.payload[..v.len()].copy_from_slice(&v);
         self
     }
-    fn encode(&self) -> Vec<u8> {
-        let mut v = vec![self.op, self.source, self.aux, self.flags];
-        for n in [self.a, self.b, self.c, self.d] {
-            p32(&mut v, n);
-        }
-        header(&mut v, self.header);
-        p16(&mut v, self.len);
-        v.extend(self.payload);
-        identity(&mut v, self.origin);
-        v.extend([0; 2]);
-        assert_eq!(v.len(), 240);
-        v
-    }
     fn run(&self, storage: &mut Adaptive) -> Vec<u8> {
         let s = (self.flags & 1 != 0).then_some(storage);
         let present = self.flags & 2 != 0;
@@ -445,18 +432,14 @@ fn ack_data(x: HandoverAck) -> Vec<u8> {
     v
 }
 struct Corpus {
-    inputs: Vec<u8>,
-    expected: Vec<u8>,
     s: Adaptive,
     count: usize,
     covered: [bool; 29],
 }
 impl Corpus {
     fn push(&mut self, x: Input) -> Vec<u8> {
-        self.inputs.extend_from_slice(&x.encode());
         let mut v = x.run(&mut self.s);
         state(&mut v, self.s.snapshot());
-        self.expected.extend_from_slice(&v);
         self.count += 1;
         self.covered[usize::from(x.op)] = true;
         v
@@ -1644,8 +1627,6 @@ fn random(c: &mut Corpus) {
 #[test]
 fn all_29_apis_corpus_requirements_and_coverage() {
     let mut corpus = Corpus {
-        inputs: Vec::new(),
-        expected: Vec::new(),
         s: Adaptive::default(),
         count: 0,
         covered: [false; 29],
@@ -1655,6 +1636,5 @@ fn all_29_apis_corpus_requirements_and_coverage() {
     random(&mut corpus);
     assert!(corpus.covered.into_iter().all(|x| x));
     assert!(corpus.count < 20000);
-    assert!(!corpus.expected.is_empty());
     eprintln!("adaptive corpus: {} requests", corpus.count);
 }

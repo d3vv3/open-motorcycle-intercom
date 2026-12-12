@@ -220,14 +220,6 @@ impl Adaptive {
         )
     }
 
-    pub fn member_identity(&self, id: u8) -> Identity {
-        if bit(id) == 0 || self.s.members & bit(id) == 0 {
-            Identity::default()
-        } else {
-            self.s.nodes[usize::from(id - 1)].identity
-        }
-    }
-
     pub fn request(&self, id: u8) -> (bool, u32) {
         if bit(id) == 0 || self.s.members & bit(id) == 0 {
             (false, 0)
@@ -235,77 +227,6 @@ impl Adaptive {
             let i = usize::from(id - 1);
             (self.s.request_active[i], self.s.request_deadline_ms[i])
         }
-    }
-
-    /// Replace only an already queued matching SYNC, without adding a queue or
-    /// dedupe key. The adapter calls this after sender/clock validation.
-    pub fn coalesce_sync(&mut self, header: Header, sync: Sync, now: u32) -> bool {
-        if header.packet_type != 17
-            || header.payload_len != 20
-            || header.version != 5
-            || header.ttl != 2
-            || header.flags & 2 != 0
-            || !identity_valid(Some(&sync.leader))
-            || sync.phase_us >= 20000
-            || sync.relay_depth != 0
-            || sync.term == 0
-            || bit(sync.leader_id) == 0
-            || !(1..=8).contains(&sync.member_count)
-        {
-            return false;
-        }
-        for offset in 0..self.forward_queue_len() {
-            let index = (usize::from(self.s.queue_head) + offset) % FORWARD_QUEUE;
-            let packet = &mut self.s.queue[index];
-            if packet.header.packet_type != 17 || packet.header.src_id != header.src_id {
-                continue;
-            }
-            let older = read_sync(&packet.payload);
-            if older.term != sync.term || older.leader_id != sync.leader_id {
-                continue;
-            }
-            packet.header = header;
-            packet.header.flags |= 2;
-            packet.header.ttl = 1;
-            packet.payload[..7].copy_from_slice(&[
-                sync.leader.address_len,
-                sync.leader.address[0],
-                sync.leader.address[1],
-                sync.leader.address[2],
-                sync.leader.address[3],
-                sync.leader.address[4],
-                sync.leader.address[5],
-            ]);
-            packet.payload[7] = sync.leader_id;
-            packet.payload[8] = sync.member_count;
-            packet.payload[9..13].copy_from_slice(&sync.term.to_le_bytes());
-            packet.payload[13..17].copy_from_slice(&sync.frame_counter.to_le_bytes());
-            packet.payload[17..19].copy_from_slice(&sync.phase_us.to_le_bytes());
-            packet.payload[19] = sync.relay_depth;
-            packet.enqueued_ms = now;
-            return true;
-        }
-        false
-    }
-
-    /// Existing S31 strict priority: lifecycle > SYNC/request > other traffic.
-    /// Equal priority remains FIFO; promotion never swaps unrelated entries.
-    pub fn select_forward(&mut self) {
-        let mut best = 0;
-        let mut priority = 0;
-        for offset in 0..self.forward_queue_len() {
-            let t = self.forward_queue_entry(offset).unwrap().header.packet_type;
-            let p = match t {
-                15 | 16 | 22 | 6 | 18..=21 => 2,
-                17 | 23 => 1,
-                _ => 0,
-            };
-            if p > priority {
-                best = offset;
-                priority = p;
-            }
-        }
-        self.promote_forward_queue(best);
     }
 
     pub fn forward_queue_len(&self) -> usize {

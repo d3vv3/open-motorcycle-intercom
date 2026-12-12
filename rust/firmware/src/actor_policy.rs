@@ -447,6 +447,7 @@ impl CallbackBuffer {
     }
 }
 
+#[cfg(test)]
 pub fn status_tx(
     input: &[u8; openhelmet_protocol::bridge::TRANSFER_SIZE],
     capable: bool,

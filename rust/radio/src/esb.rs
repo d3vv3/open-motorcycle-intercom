@@ -1027,17 +1027,6 @@ impl<const N: usize, const SIZE: usize> Esb<N, SIZE> {
         report
     }
 
-    /// A completion is published only by task service after PRX restoration.
-    /// Only the latest terminal report is retained; older epochs become stale.
-    /// WrongContext rejects this call only; it does not terminate the operation.
-    pub fn check_tx_outcome(&self, epoch: OperationEpoch) -> TxOutcome {
-        task_access(|| {
-            let _guard = IrqMask::new();
-            unsafe { &*self.inner.get() }.control.outcome(epoch)
-        })
-        .unwrap_or_else(TxOutcome::Fault)
-    }
-
     /// Stops before freeing DMA claims; stale epochs cannot cancel a new send.
     /// WrongContext leaves the operation pending and must be retried in task context.
     pub fn cancel(&self, epoch: OperationEpoch) -> TxOutcome {
