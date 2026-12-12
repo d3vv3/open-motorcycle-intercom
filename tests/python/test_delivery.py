@@ -38,7 +38,7 @@ def test_combined_send_accounts_for_two_frames():
     tx["local_deferred_recovery"] = [(t, int(count > 0)) for t, count in tx["rf_audio_ok"]]
     tx["rf_audio_ok"] = [(t, max(0, count - 1)) for t, count in tx["rf_audio_ok"]]
     link, = compute_correlated_delivery(ports)["links"]
-    assert link["counters"]["tx_unaccounted"] == 0
+    assert link["counters"]["tx_frame_shortfall"] == 0
     assert link["counters"]["local_deferred_recovery"] == 1
 
 
