@@ -9,13 +9,11 @@
 //! This module handles raw register I/O only. Protocol logic (state machine,
 //! duplicate detection, grant management) lives in `state_machine.rs`.
 
-use core::cell::UnsafeCell;
 use core::sync::atomic::{Ordering, compiler_fence};
 
 use crate::addresses::EsbAddresses;
 use crate::config::{Bitrate, EsbConfig};
 
-#[cfg(feature = "fast-ru")]
 use crate::pac::radio::vals::Ru;
 use crate::pac::radio::vals::{Crcstatus, Endian, Len, Mode, Plen, Skipaddr, State as RadioState};
 use crate::pac::radio::{Radio, regs};
@@ -52,15 +50,9 @@ fn crc_polynomial(config: &EsbConfig) -> u32 {
     (config.crc.poly as u32) | (1u32 << (config.crc.length as u32 * 8))
 }
 
-fn receive_shortcuts(mut value: regs::Shorts, auto_ack: bool) -> regs::Shorts {
-    value.set_disabled_txen(auto_ack);
-    value.set_disabled_rxen(false);
-    value
-}
-
-fn transmit_shortcuts(mut value: regs::Shorts, ack: bool) -> regs::Shorts {
-    value.set_disabled_rxen(ack);
+fn no_ack_shortcuts(mut value: regs::Shorts) -> regs::Shorts {
     value.set_disabled_txen(false);
+    value.set_disabled_rxen(false);
     value
 }
 
@@ -79,10 +71,8 @@ pub(crate) enum RxResult {
 ///
 /// Wraps `pac::radio::Radio` (Copy pointer). Tracks per-pipe CRC and PID
 /// for duplicate detection (PRX).
-#[allow(dead_code)]
 pub(crate) struct EsbRadio {
     radio: Radio,
-    receive_auto_ack: bool,
     stop_fault: bool,
     /// Last received CRC per pipe, for duplicate detection.
     last_crc: [u16; NUM_PIPES],
@@ -92,13 +82,11 @@ pub(crate) struct EsbRadio {
     last_valid: [bool; NUM_PIPES],
 }
 
-#[allow(dead_code)]
 impl EsbRadio {
     /// Create a new radio layer from the PAC RADIO instance.
     pub(crate) const fn new(radio: Radio) -> Self {
         Self {
             radio,
-            receive_auto_ack: false,
             stop_fault: false,
             last_crc: [0; NUM_PIPES],
             last_pid: [0; NUM_PIPES],
@@ -112,8 +100,6 @@ impl EsbRadio {
     /// All register writes follow esb-ng exactly unless noted.
     pub(crate) fn init(&mut self, config: &EsbConfig, addresses: &EsbAddresses) {
         let r = self.radio;
-
-        self.receive_auto_ack = config.receive_auto_ack;
 
         // Clear all interrupts (esb-ng line 85).
         r.intenclr().write_value(regs::Int(0xFFFF_FFFF));
@@ -141,7 +127,6 @@ impl EsbRadio {
         });
 
         // Fast ramp-up (PS §6.17.10 MODECNF0.RU).
-        #[cfg(feature = "fast-ru")]
         r.modecnf0().modify(|w| w.set_ru(Ru::FAST));
 
         // TX output power (esb-ng line 105).
@@ -217,12 +202,6 @@ impl EsbRadio {
     #[inline]
     pub(crate) fn clear_end_event(&mut self) {
         self.radio.events_end().write_value(0);
-    }
-
-    /// Check EVENTS_READY (esb-ng line 165).
-    #[inline]
-    pub(crate) fn check_ready_event(&self) -> bool {
-        self.radio.events_ready().read() == 1
     }
 
     /// Clear EVENTS_READY (esb-ng line 170).
@@ -326,27 +305,12 @@ impl EsbRadio {
 
     // ---- PTX methods ----
 
-    /// Start a TX transmission.
-    ///
-    /// Sets up RADIO for transmit on the given pipe. If `ack` is true,
-    /// the radio will automatically transition to RX mode after TX END
-    /// via the `disabled_rxen` shortcut (esb-ng lines 208–237).
-    ///
-    /// `dma_ptr` points to the DMA region (EsbHeader offset 2) of the TX buffer.
-    pub(crate) fn transmit(&mut self, pipe: u8, dma_ptr: *mut u8, ack: bool) {
-        self.prepare_transmit(pipe, dma_ptr, ack);
-        self.launch_transmit_cpu();
-    }
-
     /// Prepare stable DMA/register state without issuing TXEN.
-    pub(crate) fn prepare_transmit(&mut self, pipe: u8, dma_ptr: *mut u8, ack: bool) {
+    pub(crate) fn prepare_transmit(&mut self, pipe: u8, dma_ptr: *mut u8) {
         let r = self.radio;
 
         // Set both turnaround bits on every TX, including the NoAck path.
-        r.shorts().modify(|w| *w = transmit_shortcuts(*w, ack));
-        // After TX END → DISABLED → auto-enable RX (esb-ng line 211).
-        // NoAck clears disabled_rxen, including stale values from previous TX.
-        // Radio goes DISABLED after TX END, release buffer immediately.
+        r.shorts().modify(|w| *w = no_ack_shortcuts(*w));
 
         // Enable DISABLED interrupt (esb-ng line 213).
         r.intenset().write(|w| w.set_disabled(true));
@@ -389,54 +353,15 @@ impl EsbRadio {
         self.disable_disabled_interrupt();
     }
 
-    /// Set up RX buffer for ACK reception after TX.
-    ///
-    /// Must be called immediately after TX END event, before RADIO ramps up
-    /// to RX (the `disabled_rxen` shortcut triggers RXEN automatically).
-    /// Ref: esb-ng lines 256–274.
-    pub(crate) fn prepare_for_ack(&mut self, dma_ptr: *mut u8) {
-        let r = self.radio;
-
-        self.clear_ready_event();
-
-        // Ensure any prior DMA buffer writes are visible before PACKETPTR
-        // (esb-ng line 261).
-        compiler_fence(Ordering::Release);
-
-        r.packetptr().write_value(dma_ptr as u32);
-
-        // Verify radio hasn't already ramped up (timing assertion, esb-ng line 267).
-        debug_assert!(!self.check_ready_event(), "Missed RX window (PTX)");
-
-        // Clear the shortcut since we're now in RX mode (esb-ng line 271).
-        r.shorts().modify(|w| w.set_disabled_rxen(false));
-    }
-
-    /// Check ACK CRC status after RX.
-    /// Returns `true` if CRC passed (ACK received successfully).
-    /// Ref: esb-ng lines 279–282.
-    #[inline]
-    pub(crate) fn check_ack(&self) -> bool {
-        let ok = self.radio.crcstatus().read().crcstatus() == Crcstatus::CRCOK;
-        // Ensure DMA writes from RADIO are visible to CPU (esb-ng line 282).
-        compiler_fence(Ordering::Acquire);
-        ok
-    }
-
     // ---- PRX methods ----
 
     /// Start listening for packets in PRX mode.
-    ///
-    /// Sets up RADIO for RX on the given pipe bitmask. After receiving a
-    /// valid packet, `disabled_txen` auto-transitions to ACK TX only when
-    /// receive_auto_ack is enabled.
     /// Ref: esb-ng lines 309–333.
     pub(crate) fn start_receiving(&mut self, enabled_pipes: u8, dma_ptr: *mut u8) {
         let r = self.radio;
 
         // After RX END → DISABLED → auto-enable TX for ACK (esb-ng line 311).
-        r.shorts()
-            .modify(|w| *w = receive_shortcuts(*w, self.receive_auto_ack));
+        r.shorts().modify(|w| *w = no_ack_shortcuts(*w));
 
         r.intenset().write(|w| w.set_disabled(true));
         r.rxaddresses()
@@ -479,8 +404,7 @@ impl EsbRadio {
             if self.stop() == StopOutcome::PowerCycled {
                 return RxResult::RadioFault;
             }
-            r.shorts()
-                .modify(|w| *w = receive_shortcuts(*w, self.receive_auto_ack));
+            r.shorts().modify(|w| *w = no_ack_shortcuts(*w));
             r.intenset().write(|w| w.set_disabled(true));
             compiler_fence(Ordering::Release);
             r.tasks_rxen().write_value(1);
@@ -535,90 +459,6 @@ impl EsbRadio {
         self.radio.rxcrc().read().rxcrc() as u16
     }
 
-    /// Set up ACK transmission in PRX mode.
-    ///
-    /// Configures TX address, sets DMA pointer for ACK payload.
-    /// Must be called quickly after check_packet() — the radio is ramping
-    /// to TX via the `disabled_txen` shortcut.
-    /// Ref: esb-ng lines 366–404.
-    pub(crate) fn setup_ack_tx(&mut self, pipe: u8, ack_dma_ptr: *mut u8) {
-        let r = self.radio;
-
-        // Set TX address to the pipe that received the packet
-        // (esb-ng lines 373–375).
-        r.txaddress().write(|w| w.set_txaddress(pipe));
-
-        // Ensure ACK payload visible to RADIO (esb-ng line 401).
-        compiler_fence(Ordering::Release);
-
-        // Set DMA pointer for ACK packet (esb-ng line 404).
-        r.packetptr().write_value(ack_dma_ptr as u32);
-
-        // Verify ramp-up hasn't completed yet (esb-ng line 407).
-        debug_assert!(!self.check_ready_event(), "Missed TX window (PRX)");
-
-        // Swap shortcuts: after ACK TX → DISABLED → auto-enable RX
-        // (esb-ng lines 412–415).
-        r.shorts().modify(|w| {
-            w.set_disabled_txen(false);
-            w.set_disabled_rxen(true);
-        });
-    }
-
-    /// Pointer to the shared 2-byte fallback empty-ACK buffer `[0, 0]`.
-    ///
-    /// Minimum ACK is 2 bytes: DMA needs valid length + pid_no_ack fields.
-    fn fallback_ack_ptr(&self) -> *mut u8 {
-        // SAFETY: UnsafeCell provides interior mutability for DMA access.
-        // The RADIO only reads from this buffer (never writes) — it transmits
-        // the 2-byte content as an empty ACK packet.
-        //
-        // SAFETY (Sync wrapper): Access is single-threaded — only called from
-        // the RADIO ISR or the MPSL timeslot callback. No concurrent access.
-        //
-        // link_section(".data") guarantees RAM placement — EasyDMA cannot read
-        // from Flash (errata [122], PS §6.17.6).
-        #[repr(C, align(4))]
-        struct FallbackAck(UnsafeCell<[u8; 2]>);
-        unsafe impl Sync for FallbackAck {}
-        #[unsafe(link_section = ".data")]
-        static FALLBACK_ACK: FallbackAck = FallbackAck(UnsafeCell::new([0, 0]));
-        // SAFETY: ISR-only access, RADIO reads while in TX mode.
-        unsafe { (*FALLBACK_ACK.0.get()).as_mut_ptr() }
-    }
-
-    /// Set up ACK TX with fallback empty ACK `[0, 0]` (auto shortcut path).
-    /// Used when no ACK payload is queued (esb-ng lines 377).
-    pub(crate) fn setup_ack_tx_fallback(&mut self, pipe: u8) {
-        let ptr = self.fallback_ack_ptr();
-        self.setup_ack_tx(pipe, ptr);
-    }
-
-    /// Stop PRX TX (NoAck path) — stops radio before TX begins
-    /// (esb-ng lines 417–419).
-    pub(crate) fn stop_prx_no_ack(&mut self) {
-        self.stop();
-    }
-
-    /// Complete ACK transmission: set up next RX buffer and swap shortcuts.
-    ///
-    /// Called after ACK TX END event. Prepares radio for next RX.
-    /// Ref: esb-ng lines 446–476.
-    pub(crate) fn complete_rx_ack(&mut self, rx_dma_ptr: *mut u8) {
-        let r = self.radio;
-
-        compiler_fence(Ordering::SeqCst);
-
-        r.packetptr().write_value(rx_dma_ptr as u32);
-
-        // Swap shortcuts: disabled_rxen off (already hit), disabled_txen on
-        // for next RX → ACK cycle (esb-ng lines 471–474).
-        r.shorts().modify(|w| {
-            w.set_disabled_rxen(false);
-            w.set_disabled_txen(self.receive_auto_ack);
-        });
-    }
-
     /// Restart RX after handling a NoAck packet.
     /// Ref: esb-ng lines 480–497.
     pub(crate) fn complete_rx_no_ack(&mut self, rx_dma_ptr: *mut u8) {
@@ -631,71 +471,22 @@ impl EsbRadio {
         r.events_payload().write_value(0);
         r.packetptr().write_value(rx_dma_ptr as u32);
 
-        r.shorts()
-            .modify(|w| *w = receive_shortcuts(*w, self.receive_auto_ack));
+        r.shorts().modify(|w| *w = no_ack_shortcuts(*w));
         r.intenset().write(|w| w.set_disabled(true));
         compiler_fence(Ordering::Release);
         r.tasks_rxen().write_value(1);
     }
 
-    // ---- Suspend / Resume helpers ----
-
-    /// Reset duplicate detection state (for suspend/resume across MPSL timeslots).
     pub(crate) fn reset_detection_state(&mut self) {
         self.last_crc = [0; NUM_PIPES];
         self.last_pid = [0; NUM_PIPES];
         self.last_valid = [false; NUM_PIPES];
     }
-
-    /// Save per-pipe PID state for suspend.
-    pub(crate) fn save_pid_state(&self) -> [u8; NUM_PIPES] {
-        self.last_pid
-    }
-
-    /// Restore per-pipe PID state after resume.
-    pub(crate) fn restore_pid_state(&mut self, pid: [u8; NUM_PIPES]) {
-        self.last_pid = pid;
-    }
-
-    /// Save per-pipe CRC state for suspend.
-    pub(crate) fn save_crc_state(&self) -> [u16; NUM_PIPES] {
-        self.last_crc
-    }
-
-    /// Restore per-pipe CRC state after resume.
-    pub(crate) fn restore_crc_state(&mut self, crc: [u16; NUM_PIPES]) {
-        self.last_crc = crc;
-    }
-
-    /// Save duplicate-detection valid bits for suspend.
-    pub(crate) fn save_detection_valid_state(&self) -> [bool; NUM_PIPES] {
-        self.last_valid
-    }
-
-    /// Restore duplicate-detection valid bits after resume.
-    pub(crate) fn restore_detection_valid_state(&mut self, valid: [bool; NUM_PIPES]) {
-        self.last_valid = valid;
-    }
-
-    /// Power-cycle the RADIO peripheral (for MPSL timeslot transitions).
-    /// PS §6.17: POWER register resets all RADIO registers to initial values.
-    pub(crate) fn power_cycle(&mut self) {
-        let r = self.radio;
-        r.power().write(|w| w.set_power(false));
-        r.power().write(|w| w.set_power(true));
-    }
-
-    /// Get the underlying PAC Radio reference (for direct register access
-    /// in exceptional cases, e.g., MPSL integration).
-    #[inline]
-    pub(crate) fn regs(&self) -> Radio {
-        self.radio
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EsbRadio, crc_polynomial, packet_config, receive_shortcuts, transmit_shortcuts};
+    use super::{EsbRadio, crc_polynomial, no_ack_shortcuts, packet_config};
     use crate::config::{Bitrate, EsbConfig};
     use crate::pac::radio::{regs, vals::Plen};
 
@@ -725,16 +516,9 @@ mod tests {
         stale.set_end_disable(true);
         stale.set_disabled_txen(true);
         stale.set_disabled_rxen(true);
-        for enabled in [false, true] {
-            let rx = receive_shortcuts(stale, enabled);
-            assert_eq!(rx.disabled_txen(), enabled);
-            assert!(!rx.disabled_rxen());
-            assert!(rx.ready_start() && rx.end_disable());
-            let tx = transmit_shortcuts(stale, enabled);
-            assert_eq!(tx.disabled_rxen(), enabled);
-            assert!(!tx.disabled_txen());
-            assert!(tx.ready_start() && tx.end_disable());
-        }
+        let value = no_ack_shortcuts(stale);
+        assert!(!value.disabled_txen() && !value.disabled_rxen());
+        assert!(value.ready_start() && value.end_disable());
     }
 
     #[test]
@@ -748,24 +532,6 @@ mod tests {
         assert!(!radio.check_duplicate(0, 1, 0));
         assert!(!radio.check_duplicate(0, 0, 1));
         assert!(!radio.check_duplicate(8, 0, 0));
-    }
-
-    #[test]
-    fn duplicate_detection_valid_bits_round_trip_through_save_restore() {
-        let mut radio = EsbRadio::new(crate::pac::RADIO);
-        radio.update_detection(2, 3, 0x1234);
-
-        let pid = radio.save_pid_state();
-        let crc = radio.save_crc_state();
-        let valid = radio.save_detection_valid_state();
-
-        let mut restored = EsbRadio::new(crate::pac::RADIO);
-        restored.restore_pid_state(pid);
-        restored.restore_crc_state(crc);
-        restored.restore_detection_valid_state(valid);
-
-        assert!(restored.check_duplicate(2, 3, 0x1234));
-        assert!(!restored.check_duplicate(1, 3, 0x1234));
     }
 
     #[test]

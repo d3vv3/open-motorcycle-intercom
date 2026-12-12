@@ -107,18 +107,6 @@ pub unsafe trait TxDeadlineGuard: Sync {
     fn launch(&self, _epoch: OperationEpoch) -> Result<TxLaunch, DeadlineGuardError> {
         Ok(TxLaunch::Cpu)
     }
-    /// Observe diagnostics only at the first existing current-TX END + DISABLED
-    /// completion hook, after completion disarm and its existing expiry query,
-    /// before stop and PRX restoration. Query only an already frozen copy: no
-    /// hardware capture, clock reads or owner-state mutation.
-    /// Must be bounded and ISR-safe, with the same stable owner and no reentry
-    /// required by this provider's safety contract. Must not mutate diagnostic
-    /// capture PPI, bound RADIO tasks/registers, launch or
-    /// deadline routes, expiry state, or operation/deadline outcomes.
-    /// A returned epoch mismatch is discarded as diagnostics only.
-    fn capture_end(&self, _epoch: OperationEpoch) -> Option<TxEndCapture> {
-        None
-    }
     fn disarm(&self);
     fn expired(&self, epoch: OperationEpoch) -> bool;
     fn on_interrupt(&self);
@@ -232,53 +220,10 @@ pub enum TxCompletionOrigin {
     TaskService,
 }
 
-/// Numeric TIMER-domain diagnostic classification only. Even Candidate does not
-/// qualify an RF/IRQ timestamp, latency, or a drained PPI capture pipeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TxEndCaptureReason {
-    Missing,
-    Unstable,
-    NoCompletionEvidence,
-    OutsideEpochRange,
-    ObservationOutsideHorizon,
-    NotArmed,
-    Candidate,
-}
-
-/// Provider-owned numeric TIMER-domain observation, with no absolute SharedClock
-/// mapping. Raw values and the signed cutoff delta are diagnostic candidates,
-/// not qualified RF/IRQ timestamps, latency, or PPI pipeline evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TxEndCapture {
-    pub epoch: OperationEpoch,
-    pub anchor_raw: u32,
-    pub cutoff_raw: u32,
-    pub sampled_cc: [u32; 2],
-    pub observation_raw: u32,
-    pub elapsed_us: u64,
-    pub horizon_us: u32,
-    pub reason: TxEndCaptureReason,
-    pub cutoff_delta_us: Option<i32>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TxObservations {
-    /// First invocation of the driver's existing before-completion hook.
-    pub completion: Option<TxCompletionOrigin>,
-    /// At least one existing matching provider expiry query returned true.
-    /// False includes an absent provider; it is not proof that TX was unexpired.
-    pub provider_expiry_observed: bool,
-    /// Matching provider diagnostics from the first completion hook only.
-    pub end_capture: Option<TxEndCapture>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TxReport {
     pub epoch: OperationEpoch,
     pub outcome: TxOutcome,
-    /// Matching flight evidence, including pending flights. None means no matching
-    /// flight evidence (unknown/stale epoch or context rejection).
-    pub observations: Option<TxObservations>,
 }
 
 /// Pure context policy: the access closure cannot run in any exception class.
@@ -325,7 +270,6 @@ fn wait_step(
         Err(fault) => TxReport {
             epoch: endpoint.epoch(),
             outcome: TxOutcome::Fault(fault),
-            observations: None,
         },
     };
     (report.outcome != TxOutcome::Pending).then_some(report)
@@ -371,18 +315,9 @@ struct Flight {
     completion: Option<TxCompletionOrigin>,
     guard_expired: bool,
     guarded_completion_retention: bool,
-    end_capture: Option<TxEndCapture>,
 }
 
 impl Flight {
-    fn observations(&self) -> TxObservations {
-        TxObservations {
-            completion: self.completion,
-            provider_expiry_observed: self.guard_expired,
-            end_capture: self.end_capture,
-        }
-    }
-
     fn query_expiry(&mut self, provider: Option<&dyn TxDeadlineGuard>) -> bool {
         let expired = guard_expired(provider, self.epoch);
         self.guard_expired |= expired;
@@ -399,23 +334,13 @@ fn observe_tx_event(
 ) -> Option<StopOutcome> {
     let mut expired = guard_expired(provider, flight.epoch);
     let mut completed = false;
-    let capture_first = flight.completion.is_none();
-    let mut end_capture = None;
     let stop = event(&mut || {
         expired |= disarm_completion(provider, flight.epoch);
-        if capture_first && !completed {
-            end_capture = provider
-                .and_then(|guard| guard.capture_end(flight.epoch))
-                .filter(|capture| capture.epoch == flight.epoch);
-        }
         completed = true;
     });
     flight.guard_expired |= expired;
     if completed {
         flight.completion.get_or_insert(origin);
-        if capture_first {
-            flight.end_capture = end_capture;
-        }
     }
     stop
 }
@@ -477,7 +402,6 @@ impl Control {
             completion: None,
             guard_expired: false,
             guarded_completion_retention: false,
-            end_capture: None,
         });
         epoch
     }
@@ -537,7 +461,6 @@ impl Control {
         let report = TxReport {
             epoch: flight.epoch,
             outcome,
-            observations: Some(flight.observations()),
         };
         self.last = Some(report);
         report
@@ -548,11 +471,14 @@ impl Control {
     }
 
     fn report(&self, epoch: OperationEpoch) -> TxReport {
-        if let Some(flight) = self.active.as_ref().filter(|flight| flight.epoch == epoch) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|flight| flight.epoch == epoch)
+        {
             return TxReport {
                 epoch,
                 outcome: TxOutcome::Pending,
-                observations: Some(flight.observations()),
             };
         }
         match self.last {
@@ -560,7 +486,6 @@ impl Control {
             _ => TxReport {
                 epoch,
                 outcome: TxOutcome::Fault(TxFault::StaleEpoch),
-                observations: None,
             },
         }
     }
@@ -1127,7 +1052,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
                 TxReport {
                     epoch,
                     outcome: TxOutcome::Fault(fault),
-                    observations: None,
                 },
                 false,
             )
@@ -1434,15 +1358,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> SendTicket<'_, T, N, S
         wait_with(self, now_us, || embassy_time::Timer::after_micros(250)).await
     }
 
-    /// Like `wait`, with a capturing clock callback. All of `wait`'s clock,
-    /// context and cancellation restrictions apply. The callback may retain an
-    /// already sampled value in local diagnostic state, but must not reenter
-    /// facade/actor state or change operation epochs. This is a task evaluation
-    /// sample, not an RF timestamp.
-    pub async fn wait_with_clock(self, now_us: impl FnMut() -> u64) -> TxReport {
-        wait_with(self, now_us, || embassy_time::Timer::after_micros(250)).await
-    }
-
     /// Consumes the ticket. WrongContext does not mark it finished, but its Drop
     /// cancellation is also rejected there; task service/Esb::cancel is still owed.
     pub fn cancel(mut self) -> TxOutcome {
@@ -1492,10 +1407,7 @@ mod tests {
         disarm_completion, finalize_after_restore, guard_expired, restore_current, ticket_finished,
         with_thread_context,
     };
-    use super::{
-        TxCompletionOrigin, TxEndCapture, TxEndCaptureReason, TxObservations, TxReport,
-        observe_tx_event,
-    };
+    use super::{TxCompletionOrigin, TxReport, observe_tx_event};
     use crate::error::Error;
     use crate::isr::ReceivedPacket;
     use crate::payload::PacketPool;
@@ -1711,11 +1623,6 @@ mod tests {
             Poll::Ready(super::TxReport {
                 epoch: OperationEpoch(1),
                 outcome: TxOutcome::PhysicalComplete,
-                observations: Some(TxObservations {
-                    completion: Some(TxCompletionOrigin::RadioIrq),
-                    provider_expiry_observed: false,
-                    end_capture: None,
-                }),
             })
         );
         assert!(model.restored.get());
@@ -1756,10 +1663,6 @@ mod tests {
                 panic!("terminal report expected")
             };
             assert_eq!(report.outcome, TxOutcome::PhysicalComplete);
-            assert_eq!(
-                report.observations.unwrap().completion,
-                Some(TxCompletionOrigin::RadioIrq)
-            );
             assert!(model.restored.get());
         }
         assert_eq!(samples, [100, 100, 100, 200]);
@@ -1843,7 +1746,6 @@ mod tests {
         };
         assert_eq!(report.epoch, current);
         assert_eq!(report.outcome, TxOutcome::Fault(TxFault::PowerCycled));
-        assert_eq!(report.observations.unwrap().completion, None);
         assert!(model.restored.get());
     }
 
@@ -1899,7 +1801,6 @@ mod tests {
                 panic!("context rejection expected")
             };
             assert_eq!(report.outcome, TxOutcome::Fault(TxFault::WrongContext));
-            assert_eq!(report.observations, None);
             assert_eq!(
                 (
                     model.registrations.get(),
@@ -1942,7 +1843,6 @@ mod tests {
             panic!("stale report expected")
         };
         assert_eq!(report.outcome, TxOutcome::Fault(TxFault::StaleEpoch));
-        assert_eq!(report.observations, None);
         assert_ne!(current, newest);
         assert!(model.control.borrow().matches(newest));
         assert_eq!(model.cancels.get(), 0);
@@ -1959,7 +1859,6 @@ mod tests {
         expiry_samples: std::collections::VecDeque<bool>,
         routed: bool,
         launch_result: Option<Result<TxLaunch, DeadlineGuardError>>,
-        capture: Option<TxEndCapture>,
         calls: Vec<&'static str>,
     }
 
@@ -2263,14 +2162,6 @@ mod tests {
                     .extend(["quiesce", "disabled", "release", "take", "rx_epoch", "rx"]);
             });
             let report = control.finish(TxOutcome::Fault(fault));
-            assert_eq!(
-                report.observations,
-                Some(TxObservations {
-                    completion: None,
-                    provider_expiry_observed: false,
-                    end_capture: None,
-                })
-            );
             assert!(ticket_finished(report.outcome));
             assert_ne!(report.outcome, TxOutcome::Fault(TxFault::WrongContext));
             assert_eq!(
@@ -2323,63 +2214,11 @@ mod tests {
             let outcome = control.evaluate(1550);
             assert_eq!(outcome, TxOutcome::Fault(TxFault::TimedOut));
             let report = control.finish(outcome);
-            assert_eq!(
-                report.observations,
-                Some(TxObservations {
-                    completion: Some(origin),
-                    provider_expiry_observed: false,
-                    end_capture: None,
-                })
-            );
             assert_eq!(control.report(epoch), report);
         }
     }
 
-    struct CaptureGuard(FakeGuard);
-
-    // SAFETY: delegates to independent host-only Mutex state; no capabilities,
-    // hardware, actor callbacks or reentry are exercised by this model.
-    unsafe impl TxDeadlineGuard for CaptureGuard {
-        fn arm(&self, epoch: OperationEpoch, deadline_us: u64) -> Result<(), DeadlineGuardError> {
-            self.0.arm(epoch, deadline_us)
-        }
-        fn launch(&self, epoch: OperationEpoch) -> Result<TxLaunch, DeadlineGuardError> {
-            self.0.launch(epoch)
-        }
-        fn disarm(&self) {
-            self.0.disarm();
-        }
-        fn expired(&self, epoch: OperationEpoch) -> bool {
-            self.0.expired(epoch)
-        }
-        fn on_interrupt(&self) {
-            self.0.on_interrupt();
-        }
-        fn capture_end(&self, epoch: OperationEpoch) -> Option<TxEndCapture> {
-            let mut state = self.0.0.lock().unwrap();
-            assert_eq!(state.epoch, Some(epoch));
-            assert!(!state.routed); // Original guard disarm and expiry query come first.
-            assert_eq!(state.calls.last(), Some(&"expired"));
-            state.calls.push("capture");
-            state.capture
-        }
-    }
-
-    fn candidate(epoch: OperationEpoch) -> TxEndCapture {
-        TxEndCapture {
-            epoch,
-            anchor_raw: 100,
-            cutoff_raw: 1550,
-            sampled_cc: [200; 2],
-            observation_raw: 250,
-            elapsed_us: 150,
-            horizon_us: 1450,
-            reason: TxEndCaptureReason::Candidate,
-            cutoff_delta_us: Some(-1350),
-        }
-    }
-
-    struct RetainingGuard(CaptureGuard);
+    struct RetainingGuard(FakeGuard);
 
     // SAFETY: software-only orchestration model with independent Mutex state.
     // The modeled contract is not evidence of autonomous physical cutoff timing.
@@ -2388,7 +2227,7 @@ mod tests {
             self.0.arm(epoch, deadline_us)
         }
         fn completion_policy(&self) -> CompletionPolicy {
-            self.0.0.0.lock().unwrap().calls.push("policy");
+            self.0.0.lock().unwrap().calls.push("policy");
             CompletionPolicy::RetainGuardedCompletion
         }
         fn launch(&self, epoch: OperationEpoch) -> Result<TxLaunch, DeadlineGuardError> {
@@ -2402,9 +2241,6 @@ mod tests {
         }
         fn on_interrupt(&self) {
             self.0.on_interrupt();
-        }
-        fn capture_end(&self, epoch: OperationEpoch) -> Option<TxEndCapture> {
-            self.0.capture_end(epoch)
         }
     }
 
@@ -2443,45 +2279,39 @@ mod tests {
             TxCompletionOrigin::TaskService,
         ] {
             for now in [499, 500, 501, 10_000] {
-                for captured in [false, true] {
-                    let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
-                    let mut control = Control::new();
-                    let epoch = control.begin_until(100, 500);
-                    assert!(
-                        !control
-                            .active
-                            .as_ref()
-                            .unwrap()
-                            .guarded_completion_retention
-                    );
-                    arm_flight(&mut control, Some(&guard)).unwrap();
-                    assert!(
-                        control
-                            .active
-                            .as_ref()
-                            .unwrap()
-                            .guarded_completion_retention
-                    );
-                    if captured {
-                        guard.0.0.0.lock().unwrap().capture = Some(candidate(epoch));
-                    }
-                    assert_eq!(guard.0.0.0.lock().unwrap().calls, ["arm", "policy"]);
-                    complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
-                    assert_eq!(control.evaluate(now), TxOutcome::PhysicalComplete);
-                    // Model the unchanged service restoration and final expiry query.
-                    disarm_before_restore(Some(&guard), || {});
-                    control.active.as_mut().unwrap().query_expiry(Some(&guard));
-                    assert_eq!(control.evaluate(now), TxOutcome::PhysicalComplete);
-                    let report = control.finish(TxOutcome::PhysicalComplete);
-                    assert_eq!(report.observations.unwrap().completion, Some(origin));
-                    assert_eq!(
-                        guard.0.0.0.lock().unwrap().calls,
-                        [
-                            "arm", "policy", "expired", "disarm", "expired", "capture", "disarm",
-                            "expired",
-                        ]
-                    );
-                }
+                let guard = RetainingGuard(FakeGuard::default());
+                let mut control = Control::new();
+                let epoch = control.begin_until(100, 500);
+                assert!(
+                    !control
+                        .active
+                        .as_ref()
+                        .unwrap()
+                        .guarded_completion_retention
+                );
+                arm_flight(&mut control, Some(&guard)).unwrap();
+                assert!(
+                    control
+                        .active
+                        .as_ref()
+                        .unwrap()
+                        .guarded_completion_retention
+                );
+                assert_eq!(guard.0.0.lock().unwrap().calls, ["arm", "policy"]);
+                complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
+                assert_eq!(control.evaluate(now), TxOutcome::PhysicalComplete);
+                // Model the unchanged service restoration and final expiry query.
+                disarm_before_restore(Some(&guard), || {});
+                control.active.as_mut().unwrap().query_expiry(Some(&guard));
+                assert_eq!(control.evaluate(now), TxOutcome::PhysicalComplete);
+                let report = control.finish(TxOutcome::PhysicalComplete);
+                assert_eq!(report.epoch, epoch);
+                assert_eq!(
+                    guard.0.0.lock().unwrap().calls,
+                    [
+                        "arm", "policy", "expired", "disarm", "expired", "disarm", "expired",
+                    ]
+                );
             }
         }
     }
@@ -2492,8 +2322,8 @@ mod tests {
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
         ] {
-            let strict = CaptureGuard(FakeGuard::default());
-            let retaining = RetainingGuard(CaptureGuard(FakeGuard::default()));
+            let strict = FakeGuard::default();
+            let retaining = RetainingGuard(FakeGuard::default());
             for (provider, armed) in [
                 (None, true),
                 (Some(&strict as &dyn TxDeadlineGuard), true),
@@ -2508,7 +2338,6 @@ mod tests {
                     // cannot grant this flight a witness from pointer presence.
                     retaining.arm(epoch, 500).unwrap();
                 }
-                strict.0.0.lock().unwrap().capture = Some(candidate(epoch));
                 complete_flight(&mut control, provider, origin, StopOutcome::Normal);
                 assert!(
                     !control
@@ -2540,58 +2369,42 @@ mod tests {
                 None,
             ] {
                 for expired_after_restore in [false, true] {
-                    for captured in [false, true] {
-                        let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
-                        let mut control = Control::new();
-                        let epoch = control.begin_until(100, 500);
-                        arm_flight(&mut control, Some(&guard)).unwrap();
-                        let capture = captured.then(|| candidate(epoch));
-                        {
-                            let mut state = guard.0.0.0.lock().unwrap();
-                            state.capture = capture;
-                            state
-                                .expiry_samples
-                                .extend([false, false, expired_after_restore]);
-                        }
-                        complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
-                        let proposed = control.evaluate(10_000);
-                        assert_eq!(proposed, TxOutcome::PhysicalComplete);
-                        // Supply the restoration result without MMIO. Execute the same
-                        // production arbitration as service, then publish its result.
-                        let restored = disarm_before_restore(Some(&guard), || restoration_fault);
-                        let flight = control.active.as_mut().unwrap();
-                        let expired = flight.query_expiry(Some(&guard));
-                        let outcome = finalize_after_restore(
-                            proposed,
-                            restored,
-                            expired || flight.guard_expired,
-                        );
-                        let expected = if expired_after_restore {
-                            TxOutcome::Fault(TxFault::Deadline)
-                        } else {
-                            restoration_fault.map_or(TxOutcome::PhysicalComplete, TxOutcome::Fault)
-                        };
-                        let report = control.finish(outcome);
-                        assert_eq!(report.epoch, epoch);
-                        assert_eq!(report.outcome, expected);
-                        assert_eq!(
-                            report.observations,
-                            Some(TxObservations {
-                                completion: Some(origin),
-                                provider_expiry_observed: expired_after_restore,
-                                end_capture: capture,
-                            })
-                        );
-                        assert!(control.active.is_none());
-                        assert_eq!(control.report(epoch), report);
-                        assert_eq!(
-                            guard.0.0.0.lock().unwrap().calls,
-                            [
-                                "arm", "policy", "expired", "disarm", "expired", "capture",
-                                "disarm", "expired",
-                            ]
-                        );
+                    let guard = RetainingGuard(FakeGuard::default());
+                    let mut control = Control::new();
+                    let epoch = control.begin_until(100, 500);
+                    arm_flight(&mut control, Some(&guard)).unwrap();
+                    {
+                        let mut state = guard.0.0.lock().unwrap();
+                        state
+                            .expiry_samples
+                            .extend([false, false, expired_after_restore]);
                     }
+                    complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
+                    let proposed = control.evaluate(10_000);
+                    assert_eq!(proposed, TxOutcome::PhysicalComplete);
+                    // Supply the restoration result without MMIO. Execute the same
+                    // production arbitration as service, then publish its result.
+                    let restored = disarm_before_restore(Some(&guard), || restoration_fault);
+                    let flight = control.active.as_mut().unwrap();
+                    let expired = flight.query_expiry(Some(&guard));
+                    let outcome =
+                        finalize_after_restore(proposed, restored, expired || flight.guard_expired);
+                    let expected = if expired_after_restore {
+                        TxOutcome::Fault(TxFault::Deadline)
+                    } else {
+                        restoration_fault.map_or(TxOutcome::PhysicalComplete, TxOutcome::Fault)
+                    };
+                    let report = control.finish(outcome);
+                    assert_eq!(report.epoch, epoch);
+                    assert_eq!(report.outcome, expected);
+                    assert!(control.active.is_none());
+                    assert_eq!(control.report(epoch), report);
+                    assert_eq!(
+                        guard.0.0.lock().unwrap().calls,
+                        [
+                            "arm", "policy", "expired", "disarm", "expired", "disarm", "expired",
+                        ]
+                    );
                 }
             }
         }
@@ -2603,12 +2416,10 @@ mod tests {
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
         ] {
-            let guard = CaptureGuard(FakeGuard::default());
+            let guard = FakeGuard::default();
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
-            let capture = Some(candidate(epoch));
-            guard.0.0.lock().unwrap().capture = capture;
             complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
             let proposed = control.evaluate(500);
             assert_eq!(proposed, TxOutcome::Fault(TxFault::TimedOut));
@@ -2620,14 +2431,6 @@ mod tests {
             let report = control.finish(outcome);
             assert_eq!(report.epoch, epoch);
             assert_eq!(report.outcome, TxOutcome::Fault(TxFault::TimedOut));
-            assert_eq!(
-                report.observations,
-                Some(TxObservations {
-                    completion: Some(origin),
-                    provider_expiry_observed: false,
-                    end_capture: capture,
-                })
-            );
             assert_eq!(control.report(epoch), report);
         }
     }
@@ -2639,8 +2442,8 @@ mod tests {
             DeadlineGuardError::Expired,
             DeadlineGuardError::HardwareFault,
         ] {
-            let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
-            guard.0.0.0.lock().unwrap().error = Some(error);
+            let guard = RetainingGuard(FakeGuard::default());
+            guard.0.0.lock().unwrap().error = Some(error);
             let mut control = Control::new();
             control.begin_until(100, 500);
             assert_eq!(
@@ -2654,7 +2457,7 @@ mod tests {
                     .unwrap()
                     .guarded_completion_retention
             );
-            assert_eq!(guard.0.0.0.lock().unwrap().calls, ["arm"]);
+            assert_eq!(guard.0.0.lock().unwrap().calls, ["arm"]);
             disarm_before_restore(Some(&guard), || {});
             assert_eq!(
                 control
@@ -2668,7 +2471,7 @@ mod tests {
     #[test]
     fn opted_in_flight_still_requires_current_normal_completion() {
         for evidence in 0..3 {
-            let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
+            let guard = RetainingGuard(FakeGuard::default());
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
@@ -2696,7 +2499,7 @@ mod tests {
     }
 
     #[test]
-    fn opted_in_expiry_at_each_existing_query_and_disarm_race_overrides_capture() {
+    fn opted_in_expiry_at_each_existing_query_and_disarm_race_overrides_completion() {
         for origin in [
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
@@ -2706,15 +2509,11 @@ mod tests {
                 [false, true, false],
                 [false, false, true],
             ] {
-                let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
+                let guard = RetainingGuard(FakeGuard::default());
                 let mut control = Control::new();
-                let epoch = control.begin_until(100, 500);
+                control.begin_until(100, 500);
                 arm_flight(&mut control, Some(&guard)).unwrap();
-                {
-                    let mut state = guard.0.0.0.lock().unwrap();
-                    state.capture = Some(candidate(epoch)); // Negative cutoff delta.
-                    state.expiry_samples.extend(samples);
-                }
+                guard.0.0.lock().unwrap().expiry_samples.extend(samples);
                 complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
                 let tentative = control.evaluate(500);
                 assert_eq!(
@@ -2731,19 +2530,16 @@ mod tests {
                 let outcome =
                     finalize_after_restore(tentative, None, expired || flight.guard_expired);
                 assert_eq!(outcome, TxOutcome::Fault(TxFault::Deadline));
-                assert!(
-                    control
-                        .finish(outcome)
-                        .observations
-                        .unwrap()
-                        .provider_expiry_observed
+                assert_eq!(
+                    control.finish(outcome).outcome,
+                    TxOutcome::Fault(TxFault::Deadline)
                 );
             }
-            let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
+            let guard = RetainingGuard(FakeGuard::default());
             let mut control = Control::new();
             control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
-            guard.0.0.0.lock().unwrap().expire_on_disarm = true;
+            guard.0.0.lock().unwrap().expire_on_disarm = true;
             complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
             assert_eq!(control.evaluate(500), TxOutcome::Fault(TxFault::Deadline));
         }
@@ -2752,7 +2548,7 @@ mod tests {
     #[test]
     fn retention_preserves_reset_clock_faults_and_new_flight_starts_strict() {
         for fault in [TxFault::PowerCycled, TxFault::ClockRegressed] {
-            let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
+            let guard = RetainingGuard(FakeGuard::default());
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
@@ -2800,7 +2596,7 @@ mod tests {
 
     #[test]
     fn successful_arm_with_failed_launch_finishes_fault_and_never_returns_ticket() {
-        let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
+        let guard = RetainingGuard(FakeGuard::default());
         let mut control = Control::new();
         let epoch = control.begin_until(100, 500);
         let flight = control.active.as_mut().unwrap();
@@ -2877,317 +2673,6 @@ mod tests {
     }
 
     #[test]
-    fn default_capture_observer_is_inert_and_preserves_completion_query_sequence() {
-        let guard = FakeGuard::default(); // Intentionally no capture_end override.
-        let mut control = Control::new();
-        let epoch = control.begin(100);
-        assert_eq!(guard.capture_end(epoch), None);
-        assert!(guard.0.lock().unwrap().calls.is_empty());
-        guard.arm(epoch, 1550).unwrap();
-        let stop = observe_tx_event(
-            control.active.as_mut().unwrap(),
-            Some(&guard),
-            TxCompletionOrigin::RadioIrq,
-            |hook| {
-                hook();
-                guard.0.lock().unwrap().calls.push("stop");
-                Some(StopOutcome::Normal)
-            },
-        )
-        .unwrap();
-        control.signal(epoch, stop);
-        assert_eq!(control.evaluate(101), TxOutcome::PhysicalComplete);
-        assert_eq!(
-            control.report(epoch).observations.unwrap().end_capture,
-            None
-        );
-        assert_eq!(
-            guard.0.lock().unwrap().calls,
-            ["arm", "expired", "disarm", "expired", "stop"]
-        );
-    }
-
-    #[test]
-    fn matching_capture_survives_late_timeout_finish_poll_and_wait_per_epoch() {
-        use core::future::Future;
-        let model = WaitModel::new();
-        let guard = CaptureGuard(FakeGuard::default());
-        for origin in [
-            TxCompletionOrigin::RadioIrq,
-            TxCompletionOrigin::TaskService,
-        ] {
-            let epoch = model.control.borrow().active.as_ref().unwrap().epoch;
-            let start = model.control.borrow().clock_us;
-            let deadline = model.control.borrow().active.as_ref().unwrap().deadline_us;
-            let capture = candidate(epoch);
-            guard.arm(epoch, deadline).unwrap();
-            guard.0.0.lock().unwrap().capture = Some(capture);
-            {
-                let mut control = model.control.borrow_mut();
-                let stop = observe_tx_event(
-                    control.active.as_mut().unwrap(),
-                    Some(&guard),
-                    origin,
-                    |hook| {
-                        hook();
-                        guard.0.0.lock().unwrap().calls.push("stop_release");
-                        Some(StopOutcome::Normal)
-                    },
-                )
-                .unwrap();
-                control.signal(epoch, stop);
-                disarm_before_restore(Some(&guard), || {
-                    guard.0.0.lock().unwrap().calls.push("restore")
-                });
-                control.active.as_mut().unwrap().query_expiry(Some(&guard));
-                assert_eq!(control.evaluate(start + 1), TxOutcome::PhysicalComplete);
-                assert_eq!(
-                    control.report(epoch).observations.unwrap().end_capture,
-                    Some(capture)
-                );
-                let outcome = control.evaluate(deadline);
-                assert_eq!(outcome, TxOutcome::Fault(TxFault::TimedOut));
-                let report = control.finish(outcome);
-                assert_eq!(
-                    report.observations,
-                    Some(TxObservations {
-                        completion: Some(origin),
-                        provider_expiry_observed: false,
-                        end_capture: Some(capture),
-                    })
-                );
-                assert_eq!(control.report(epoch), report);
-            }
-            let retained = model.control.borrow().report(epoch);
-            let current = model.control.borrow_mut().begin(deadline);
-            assert_eq!(
-                model
-                    .control
-                    .borrow()
-                    .report(current)
-                    .observations
-                    .unwrap()
-                    .end_capture,
-                None
-            );
-            let (_, waker) = model_waker();
-            {
-                let mut future = core::pin::pin!(super::wait_with(
-                    model.endpoint(epoch),
-                    || model.clock(),
-                    || model.fallback()
-                ));
-                assert_eq!(
-                    future
-                        .as_mut()
-                        .poll(&mut core::task::Context::from_waker(&waker)),
-                    Poll::Ready(retained)
-                );
-            }
-            assert!(model.control.borrow().matches(current));
-            assert_eq!(
-                guard.0.0.lock().unwrap().calls,
-                [
-                    "arm",
-                    "expired",
-                    "disarm",
-                    "expired",
-                    "capture",
-                    "stop_release",
-                    "disarm",
-                    "restore",
-                    "expired"
-                ]
-            );
-            guard.0.0.lock().unwrap().calls.clear();
-        }
-    }
-
-    #[test]
-    fn wrong_capture_epoch_is_diagnostic_only_with_existing_outcome_precedence() {
-        for (expired, now, expected) in [
-            (false, 101, TxOutcome::PhysicalComplete),
-            (false, 1550, TxOutcome::Fault(TxFault::TimedOut)),
-            (true, 101, TxOutcome::Fault(TxFault::Deadline)),
-        ] {
-            let guard = CaptureGuard(FakeGuard::default());
-            let mut control = Control::new();
-            let epoch = control.begin(100);
-            guard.arm(epoch, 1550).unwrap();
-            {
-                let mut state = guard.0.0.lock().unwrap();
-                state.capture = Some(candidate(OperationEpoch(0)));
-                state.expired = expired;
-            }
-            let stop = observe_tx_event(
-                control.active.as_mut().unwrap(),
-                Some(&guard),
-                TxCompletionOrigin::RadioIrq,
-                |hook| {
-                    hook();
-                    Some(StopOutcome::Normal)
-                },
-            )
-            .unwrap();
-            control.signal(epoch, stop);
-            let outcome = control.evaluate(now);
-            assert_eq!(outcome, expected);
-            assert_eq!(
-                control.finish(outcome).observations,
-                Some(TxObservations {
-                    completion: Some(TxCompletionOrigin::RadioIrq),
-                    provider_expiry_observed: expired,
-                    end_capture: None,
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn retained_capture_does_not_leak_into_wrong_context_or_stale_reports() {
-        use core::future::Future;
-        let model = WaitModel::new();
-        let guard = CaptureGuard(FakeGuard::default());
-        let epoch = OperationEpoch(1);
-        guard.arm(epoch, 1550).unwrap();
-        guard.0.0.lock().unwrap().capture = Some(candidate(epoch));
-        {
-            let mut control = model.control.borrow_mut();
-            let _ = observe_tx_event(
-                control.active.as_mut().unwrap(),
-                Some(&guard),
-                TxCompletionOrigin::RadioIrq,
-                |hook| {
-                    hook();
-                    Some(StopOutcome::Normal)
-                },
-            );
-            let retained = control.finish(TxOutcome::PhysicalComplete);
-            assert_eq!(
-                retained.observations.unwrap().end_capture,
-                Some(candidate(epoch))
-            );
-        }
-        model.context.set(VectActive::from(11).unwrap());
-        let (_, waker) = model_waker();
-        {
-            let mut future = core::pin::pin!(super::wait_with(
-                model.endpoint(epoch),
-                || model.clock(),
-                || model.fallback()
-            ));
-            assert_eq!(
-                future
-                    .as_mut()
-                    .poll(&mut core::task::Context::from_waker(&waker)),
-                Poll::Ready(TxReport {
-                    epoch,
-                    outcome: TxOutcome::Fault(TxFault::WrongContext),
-                    observations: None,
-                })
-            );
-        }
-        assert_eq!(model.clocks.get(), 0);
-        assert_eq!(model.registrations.get(), 0);
-        assert_eq!(model.arms.get(), 0);
-        let mut control = model.control.borrow_mut();
-        assert_eq!(
-            control.report(epoch).observations.unwrap().end_capture,
-            Some(candidate(epoch))
-        );
-        control.begin(200);
-        control.finish(TxOutcome::Fault(TxFault::Cancelled));
-        assert_eq!(control.report(epoch).observations, None);
-        assert_eq!(control.report(OperationEpoch(0)).observations, None);
-    }
-
-    #[test]
-    fn capture_requires_completion_hook_even_with_power_cycle_stop_result() {
-        for stop in [
-            None,
-            Some(StopOutcome::Normal),
-            Some(StopOutcome::PowerCycled),
-        ] {
-            let guard = CaptureGuard(FakeGuard::default());
-            let mut control = Control::new();
-            let epoch = control.begin(100);
-            guard.arm(epoch, 1550).unwrap();
-            guard.0.0.lock().unwrap().capture = Some(candidate(epoch));
-            let observed = observe_tx_event(
-                control.active.as_mut().unwrap(),
-                Some(&guard),
-                TxCompletionOrigin::TaskService,
-                |_| stop,
-            );
-            if let Some(stop) = observed {
-                control.signal(epoch, stop);
-            }
-            assert_eq!(
-                control.report(epoch).observations,
-                Some(TxObservations {
-                    completion: None,
-                    provider_expiry_observed: false,
-                    end_capture: None,
-                })
-            );
-            assert_eq!(guard.0.0.lock().unwrap().calls, ["arm", "expired"]);
-        }
-    }
-
-    #[test]
-    fn first_capture_and_origin_are_immutable_including_absent_or_wrong_epoch_capture() {
-        for first in [
-            None,
-            Some(candidate(OperationEpoch(1))),
-            Some(candidate(OperationEpoch(0))),
-        ] {
-            let guard = CaptureGuard(FakeGuard::default());
-            let mut control = Control::new();
-            let epoch = control.begin(100);
-            guard.arm(epoch, 1550).unwrap();
-            guard.0.0.lock().unwrap().capture = first;
-            let _ = observe_tx_event(
-                control.active.as_mut().unwrap(),
-                Some(&guard),
-                TxCompletionOrigin::RadioIrq,
-                |hook| {
-                    hook();
-                    hook(); // Even repeated invocations within the same event.
-                    Some(StopOutcome::Normal)
-                },
-            );
-            guard.0.0.lock().unwrap().capture = Some(TxEndCapture {
-                sampled_cc: [300; 2],
-                ..candidate(epoch)
-            });
-            let _ = observe_tx_event(
-                control.active.as_mut().unwrap(),
-                Some(&guard),
-                TxCompletionOrigin::TaskService,
-                |hook| {
-                    hook();
-                    Some(StopOutcome::Normal)
-                },
-            );
-            assert_eq!(
-                control.report(epoch).observations,
-                Some(TxObservations {
-                    completion: Some(TxCompletionOrigin::RadioIrq),
-                    provider_expiry_observed: false,
-                    end_capture: first.filter(|capture| capture.epoch == epoch),
-                })
-            );
-            assert_eq!(
-                guard.0.0.lock().unwrap().calls,
-                [
-                    "arm", "expired", "disarm", "expired", "capture", "disarm", "expired",
-                    "expired", "disarm", "expired"
-                ]
-            );
-        }
-    }
-
-    #[test]
     fn stop_results_without_completion_predicate_do_not_fabricate_origin() {
         for stop in [
             None,
@@ -3205,7 +2690,7 @@ mod tests {
             if let Some(stop) = observed {
                 control.signal(epoch, stop);
             }
-            assert_eq!(control.report(epoch).observations.unwrap().completion, None);
+            assert!(control.active.as_ref().unwrap().completion.is_none());
         }
     }
 
@@ -3227,51 +2712,7 @@ mod tests {
         control.signal(epoch, StopOutcome::Normal);
         let outcome = control.evaluate(101);
         assert_eq!(outcome, TxOutcome::Fault(TxFault::PowerCycled));
-        assert_eq!(
-            control.finish(outcome).observations.unwrap().completion,
-            Some(TxCompletionOrigin::RadioIrq)
-        );
-    }
-
-    #[test]
-    fn production_observation_dispatch_and_report_gate_remain_scoped() {
-        // Source wiring checks complement the executed helper models, not MMIO.
-        let source = production_source();
-        assert_eq!(source.matches(".poll_tx_event(").count(), 2);
-        assert!(source.contains("self.poll_tx_event(TxCompletionOrigin::TaskService)"));
-        assert!(source.contains("inner.poll_tx_event(TxCompletionOrigin::RadioIrq)"));
-        let poll = source
-            .split("fn poll_epoch(")
-            .nth(1)
-            .unwrap()
-            .split("pub fn check_tx_outcome")
-            .next()
-            .unwrap();
-        assert!(poll.find("task_access(||").unwrap() < poll.find("IrqMask::<T>::new()").unwrap());
-        assert!(poll.find("IrqMask::<T>::new()").unwrap() < poll.find("self.inner.get()").unwrap());
-        assert!(poll.contains("inner.control.matches(epoch) && inner.service(now_us).is_some()"));
-        assert!(poll.contains("inner.control.report(epoch)"));
-        assert!(poll.contains("observations: None"));
-        let event = source
-            .split("fn observe_tx_event(")
-            .nth(1)
-            .unwrap()
-            .split("struct Control")
-            .next()
-            .unwrap();
-        assert!(
-            event.find("let stop = event(").unwrap()
-                < event
-                    .find("flight.completion.get_or_insert(origin)")
-                    .unwrap()
-        );
-        assert!(event.contains("if completed"));
-        assert!(
-            event
-                .find("expired |= disarm_completion(provider, flight.epoch)")
-                .unwrap()
-                < event.find("guard.capture_end(flight.epoch)").unwrap()
-        );
+        assert_eq!(control.finish(outcome).outcome, outcome);
     }
 
     #[test]
@@ -3306,10 +2747,7 @@ mod tests {
             control.active.as_mut().unwrap().query_expiry(Some(&guard));
             let outcome = control.evaluate(101);
             let report = control.finish(outcome);
-            assert_eq!(
-                report.observations.unwrap().provider_expiry_observed,
-                samples.contains(&true)
-            );
+            assert_eq!(report.epoch, epoch);
             assert_eq!(
                 outcome,
                 if samples.contains(&true) {
@@ -3365,12 +2803,8 @@ mod tests {
                 TxFault::Cancelled
             }));
             assert_eq!(
-                report.observations,
-                Some(TxObservations {
-                    completion: None,
-                    provider_expiry_observed: initial || latched || at_disarm,
-                    end_capture: None,
-                })
+                report.outcome == TxOutcome::Fault(TxFault::Deadline),
+                initial || latched || at_disarm
             );
             let mut calls = std::vec!["arm", "expired", "disarm", "restore"];
             if !initial && !latched {
@@ -3397,18 +2831,13 @@ mod tests {
         let current = control.begin(200);
         control.active.as_mut().unwrap().guard_expired = true;
         assert_eq!(control.report(old), old_report);
-        assert_eq!(control.report(OperationEpoch(0)).observations, None);
-        assert_eq!(
-            control.report(current).observations,
-            Some(TxObservations {
-                completion: None,
-                provider_expiry_observed: true,
-                end_capture: None,
-            })
-        );
+        assert_eq!(control.report(current).outcome, TxOutcome::Pending);
         assert_eq!(control.clock_us, 200);
         control.finish(TxOutcome::Fault(TxFault::Deadline));
-        assert_eq!(control.report(old).observations, None);
+        assert_eq!(
+            control.report(old).outcome,
+            TxOutcome::Fault(TxFault::StaleEpoch)
+        );
     }
 
     #[test]
@@ -3458,14 +2887,8 @@ mod tests {
         assert_eq!(control.evaluate(101), TxOutcome::Fault(TxFault::Deadline));
         assert_eq!(control.active.as_ref().unwrap().signal, None);
         assert_eq!(
-            control
-                .finish(TxOutcome::Fault(TxFault::Deadline))
-                .observations,
-            Some(TxObservations {
-                completion: None,
-                provider_expiry_observed: true,
-                end_capture: None,
-            })
+            control.finish(TxOutcome::Fault(TxFault::Deadline)).epoch,
+            epoch
         );
     }
 

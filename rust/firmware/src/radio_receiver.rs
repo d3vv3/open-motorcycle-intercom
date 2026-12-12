@@ -118,7 +118,6 @@ pub(crate) fn initialize(
     .expect("two passive RX pipes");
     let config = EsbConfig {
         bitrate: Bitrate::Mbps2,
-        receive_auto_ack: false,
         channel: Channel(40),
         crc: CrcConfig {
             length: 2,
@@ -127,7 +126,6 @@ pub(crate) fn initialize(
         },
         payload_length: 252,
         tx_power: TxPower::Pos8dBm,
-        ..EsbConfig::default()
     };
     let driver: &'static Facade = FACADE.init(
         Esb::new_with_rx_clock_and_deadline(
@@ -184,10 +182,9 @@ pub(crate) fn error_errno(error: Error) -> i32 {
     match error {
         Error::TxFull | Error::RxEmpty | Error::OutOfMemory => -11,
         Error::InvalidParam | Error::InvalidAddress => EINVAL,
-        Error::MaxRetransmit => -110,
         Error::NotReady => ENOTSUP,
         Error::Busy => EBUSY,
-        Error::RadioFault | Error::Mpsl => -5,
+        Error::RadioFault => -5,
     }
 }
 

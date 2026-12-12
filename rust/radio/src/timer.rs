@@ -87,7 +87,6 @@ impl_timer_instance!(TIMER2, TIMER2, TIMER2, 4);
 impl_timer_instance!(TIMER3, TIMER3, TIMER3, 6);
 impl_timer_instance!(TIMER4, TIMER4, TIMER4, 6);
 
-#[allow(dead_code)]
 impl<T: TimerInstance> EsbTimer<T> {
     /// Create a new ESB timer, consuming the Embassy peripheral token.
     ///
@@ -112,36 +111,6 @@ impl<T: TimerInstance> EsbTimer<T> {
         Self { _timer }
     }
 
-    /// Get PAC Timer handle for direct register access.
-    ///
-    /// `pub(crate)` — not exposed outside this crate.
-    #[inline]
-    pub(crate) fn regs(&self) -> Timer {
-        timer_regs::<T>()
-    }
-
-    // ---- CC[0]: Retransmit timeout ----
-
-    /// Arm the retransmit timer.
-    ///
-    /// Sets CC[0] to `micros`, clears and restarts the counter from 0.
-    /// Enables the COMPARE[0] interrupt.
-    ///
-    /// The timer value is absolute (count from 0 to micros).
-    /// Ref: esb-ng `peripherals.rs` lines 608–616.
-    #[inline]
-    pub(crate) fn arm_retransmit(&self, micros: u16) {
-        let t = timer_regs::<T>();
-
-        t.cc(0).write_value(micros as u32);
-        t.events_compare(0).write_value(0);
-        t.intenset().write(|w| w.set_compare(0, true));
-
-        // Clear counter and start counting from 0 (esb-ng lines 614–615).
-        t.tasks_clear().write_value(1);
-        t.tasks_start().write_value(1);
-    }
-
     /// Disarm the retransmit timer and stop the counter.
     ///
     /// Ref: esb-ng `peripherals.rs` lines 619–627.
@@ -160,30 +129,6 @@ impl<T: TimerInstance> EsbTimer<T> {
     #[inline]
     pub(crate) fn is_retransmit_fired(&self) -> bool {
         timer_regs::<T>().events_compare(0).read() == 1
-    }
-
-    // ---- CC[1]: ACK timeout ----
-
-    /// Arm the ACK timeout timer.
-    ///
-    /// Captures the current counter value into CC[1], then adds `micros`
-    /// to set a relative timeout. Enables the COMPARE[1] interrupt.
-    ///
-    /// Unlike retransmit (absolute), ACK timeout is relative to the
-    /// current counter position — no clear/start.
-    /// Ref: esb-ng `peripherals.rs` lines 637–647.
-    #[inline]
-    pub(crate) fn arm_ack_timeout(&self, micros: u16) {
-        let t = timer_regs::<T>();
-
-        // Capture current counter into CC[1] (esb-ng line 639).
-        t.tasks_capture(1).write_value(1);
-        let current = t.cc(1).read();
-
-        // Set CC[1] = current + timeout (esb-ng line 643).
-        t.cc(1).write_value(current + micros as u32);
-        t.events_compare(1).write_value(0);
-        t.intenset().write(|w| w.set_compare(1, true));
     }
 
     /// Disarm the ACK timeout timer.
@@ -207,12 +152,6 @@ impl<T: TimerInstance> EsbTimer<T> {
 
     // ---- General ----
 
-    /// Stop the timer counter (esb-ng line 668).
-    #[inline]
-    pub(crate) fn stop(&self) {
-        timer_regs::<T>().tasks_stop().write_value(1);
-    }
-
     pub(crate) fn clear_all_events(&self) {
         let t = timer_regs::<T>();
         t.tasks_stop().write_value(1);
@@ -221,16 +160,5 @@ impl<T: TimerInstance> EsbTimer<T> {
         for index in 0..<T as sealed::Sealed>::COMPARE_COUNT {
             t.events_compare(index).write_value(0);
         }
-    }
-
-    /// Read the current timer counter value via CC[2] capture.
-    ///
-    /// Uses CC[2] to avoid interfering with CC[0]/CC[1] which are
-    /// reserved for retransmit and ACK timeout respectively.
-    #[inline]
-    pub(crate) fn now(&self) -> u32 {
-        let t = timer_regs::<T>();
-        t.tasks_capture(2).write_value(1);
-        t.cc(2).read()
     }
 }

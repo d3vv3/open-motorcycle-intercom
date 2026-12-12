@@ -95,8 +95,6 @@ impl IsrEvents {
 pub enum PtxEvent {
     /// No special event — state machine progressed normally.
     None,
-    /// Max retransmit attempts reached — packet dropped.
-    MaxAttempts,
 }
 
 /// Result of PRX event handling.
@@ -104,9 +102,7 @@ pub enum PtxEvent {
 pub enum PrxEvent {
     /// No special event.
     None,
-    /// New valid packet received and queued.
-    Received,
-    /// Duplicate packet detected — ACK sent but no new data.
+    /// Duplicate packet detected — no new data.
     Duplicate,
     /// NoAck packet received — queued but no ACK sent.
     ReceivedNoAck,
@@ -125,7 +121,6 @@ const NO_IDX: usize = usize::MAX;
 /// ISR context only (R9).
 ///
 /// Ref: esb-ng `src/irq.rs` lines 191–310.
-#[allow(dead_code)]
 pub(crate) struct PtxStateMachine<T: TimerInstance> {
     pub(crate) radio: EsbRadio,
     pub(crate) timer: EsbTimer<T>,
@@ -137,7 +132,6 @@ pub(crate) struct PtxStateMachine<T: TimerInstance> {
     no_ack_completion: Option<StopOutcome>,
 }
 
-#[allow(dead_code)]
 impl<T: TimerInstance> PtxStateMachine<T> {
     /// Create a new PTX state machine.
     pub(crate) fn new(radio: EsbRadio, timer: EsbTimer<T>) -> Self {
@@ -149,11 +143,6 @@ impl<T: TimerInstance> PtxStateMachine<T> {
             tx_idx: NO_IDX,
             no_ack_completion: None,
         }
-    }
-
-    /// Get current PTX state.
-    pub(crate) fn state(&self) -> StatePtx {
-        self.state
     }
 
     /// Check and clear ISR event flags.
@@ -264,7 +253,7 @@ impl<T: TimerInstance> PtxStateMachine<T> {
         self.state = StatePtx::TxNoAck;
         prepare_and_launch(
             &mut self.radio,
-            |radio| radio.prepare_transmit(pipe, unsafe { pool.dma_ptr(idx) }, false),
+            |radio| radio.prepare_transmit(pipe, unsafe { pool.dma_ptr(idx) }),
             launch,
             |radio| radio.launch_transmit_cpu(),
         )
@@ -310,7 +299,6 @@ impl<T: TimerInstance> PtxStateMachine<T> {
 
 /// PRX (Primary Receiver) state machine.
 /// Ref: esb-ng `src/irq.rs` lines 312–425.
-#[allow(dead_code)]
 pub(crate) struct PrxStateMachine<T: TimerInstance> {
     pub(crate) radio: EsbRadio,
     pub(crate) timer: EsbTimer<T>,
@@ -322,7 +310,6 @@ pub(crate) struct PrxStateMachine<T: TimerInstance> {
     rx_metadata_context: Option<crate::rx_metadata::RxMetadataContext>,
 }
 
-#[allow(dead_code)]
 impl<T: TimerInstance> PrxStateMachine<T> {
     /// Create a new PRX state machine.
     pub(crate) fn new(radio: EsbRadio, timer: EsbTimer<T>, enabled_pipes: u8) -> Self {

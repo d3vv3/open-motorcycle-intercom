@@ -316,7 +316,6 @@ pub struct ReceivedPacket<'a, const N: usize, const SIZE: usize> {
     idx: usize,
 }
 
-#[allow(dead_code)]
 impl<const N: usize, const SIZE: usize> ReceivedPacket<'_, N, SIZE> {
     pub(crate) fn from_pool(pool: &PacketPool<N, SIZE>, idx: usize) -> ReceivedPacket<'_, N, SIZE> {
         ReceivedPacket { pool, idx }
@@ -361,6 +360,7 @@ impl<const N: usize, const SIZE: usize> ReceivedPacket<'_, N, SIZE> {
     }
 
     /// Get the pool index (for advanced use).
+    #[cfg(test)]
     pub(crate) fn index(&self) -> usize {
         self.idx
     }
