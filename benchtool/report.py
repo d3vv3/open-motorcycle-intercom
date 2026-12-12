@@ -14,9 +14,6 @@ from benchtool.series import (
 )
 from benchtool.stats import (
     PortStats,
-    _mesh_starvation_series,
-    _nrf_starvation_delta,
-    _nrf_starvation_total,
     compute_correlated_delivery,
     compute_esp_discard_health,
     compute_esp_stage_rows,
@@ -25,8 +22,6 @@ from benchtool.stats import (
 
 # Names of all first/last/delta snapshot groups (order matters for JSON output).
 _SNAPSHOT_NAMES = [
-    "mesh",
-    "spi",
     "audio_pipe",
     "glitch",
     "conceal",
@@ -50,17 +45,6 @@ def _snapshot_json(s: PortStats, name: str) -> dict[str, Any]:
     history = s.sample_history.get(name, [first, last] if first and last else [])
     excluded = _IDENTITY_KEYS | _SNAPSHOT_GAUGE_KEYS.get(name, set())
     delta, resets = _reset_aware_delta(history, excluded)
-    if name == "mesh":
-        starve_delta, starve_resets = _mesh_starvation_series(s)
-        if starve_delta is None:
-            delta.pop("starve", None)
-            resets.pop("starve", None)
-        else:
-            delta["starve"] = starve_delta
-            if starve_resets:
-                resets["starve"] = starve_resets
-            else:
-                resets.pop("starve", None)
     if name == "e2e_esp" and delta:
         delta["effective_gap"] = max(
             delta.get("gap_fr", 0) - delta.get("recovered", 0), 0
@@ -89,8 +73,6 @@ def _build_port_json(s: PortStats) -> dict[str, Any]:
         "reconnects": s.reconnects,
         "lines": s.lines,
         "bytes": s.bytes_rx,
-        "mesh_samples": s.mesh_samples,
-        "spi_samples": s.spi_samples,
         "audio_pipe_samples": s.audio_pipe_samples,
         "glitch_samples": s.glitch_samples,
         "conceal_samples": s.conceal_samples,
@@ -187,7 +169,7 @@ def _header_lines(s: PortStats) -> list[str]:
     out.append(f"  Lines: {s.lines}")
     out.append(f"  Bytes: {s.bytes_rx}")
     out.append(
-        f"  Samples: mesh={s.mesh_samples} spi={s.spi_samples} "
+        f"  Samples: "
         f"audio_pipe={s.audio_pipe_samples} glitch={s.glitch_samples} "
         f"latency={s.latency_samples} enc={s.encode_samples} "
         f"dec={s.decode_samples} txp={s.tx_pipeline_samples} rxp={s.rx_pipeline_samples} "
@@ -209,57 +191,8 @@ def _header_lines(s: PortStats) -> list[str]:
     return out
 
 
-def _mesh_lines(s: PortStats) -> list[str]:
-    if not s.last_mesh:
-        return []
-    out = []
-    m, d = s.last_mesh, s.delta("mesh")
-    if "starve" in m:
-        mesh_starve_delta, _ = _mesh_starvation_series(s)
-        if mesh_starve_delta is not None:
-            d = dict(d)
-            d["starve"] = mesh_starve_delta
-    starvation_field = (
-        f"starve={m['starve']}"
-        if "starve" in m
-        else f"legacy_under={m.get('under', 0)}"
-    )
-    starvation_delta_field = (
-        f"starve={d.get('starve', 0)}"
-        if "starve" in m
-        else f"legacy_under={d.get('under', 0)}"
-    )
-    drain = m.get("drain")
-    out.append(
-        f"  Last MESH: tx={m['tx']} err={m['tx_err']} rx={m['rx']} "
-        f"drop={m['drop']} fwd={m['fwd']} spi_in={m['spi_in']} "
-        f"overwr={m['overwr']} {starvation_field}"
-        f"{' drain=' + str(drain) if drain is not None else ''} q={m['q']}"
-    )
-    if d:
-        out.append(
-            f"  Delta MESH: tx={d.get('tx', 0)} err={d.get('tx_err', 0)} "
-            f"rx={d.get('rx', 0)} drop={d.get('drop', 0)} fwd={d.get('fwd', 0)} "
-            f"spi_in={d.get('spi_in', 0)} overwr={d.get('overwr', 0)} "
-            f"{starvation_delta_field} drain={d.get('drain', 0)}"
-        )
-    return out
-
-
 def _bridge_lines(s: PortStats) -> list[str]:
     out = []
-    if s.last_spi:
-        m, d = s.last_spi, s.delta("spi")
-        out.append(
-            f"  Last SPI: poll_us(min/avg/max)={m['poll_min']}/{m['poll_avg']}"
-            f"/{m['poll_max']} q_over={m['q_over']} seq_gap={m['seq_gap']} "
-            f"crc_fail={m['crc_fail']}"
-        )
-        if d:
-            out.append(
-                f"  Delta SPI: q_over={d.get('q_over', 0)} "
-                f"seq_gap={d.get('seq_gap', 0)} crc_fail={d.get('crc_fail', 0)}"
-            )
     if s.last_audio_pipe:
         m, d = s.last_audio_pipe, s.delta("audio_pipe")
         out.append(
@@ -401,18 +334,6 @@ def _capture_lines(s: PortStats) -> list[str]:
     return out
 
 
-def _nrf_lines(s: PortStats, duration: int) -> list[str]:
-    out = []
-    starve_delta = _nrf_starvation_delta(s)
-    starve_total = _nrf_starvation_total(s)
-    if starve_total is not None:
-        out.append(
-            f"  nRF TX starvation: total={starve_total} "
-            f"delta={starve_delta if starve_delta is not None else 'n/a'} "
-            f"(events/min={_rate_per_min(starve_delta, duration)})"
-        )
-    return out
-
 
 def _e2e_lines(s: PortStats) -> list[str]:
     out = []
@@ -448,12 +369,10 @@ def _report_lines_for_port(s: PortStats, duration: int) -> list[str]:
     """Generate human-readable report lines for one port."""
     out = _header_lines(s)
     out.extend(_esp_stage_lines(s))
-    out.extend(_mesh_lines(s))
     out.extend(_bridge_lines(s))
     out.extend(_playback_lines(s, duration))
     out.extend(_latency_lines(s))
     out.extend(_capture_lines(s))
-    out.extend(_nrf_lines(s, duration))
     out.extend(_e2e_lines(s))
     if s.last_crc_warn is not None:
         out.append(f"  Last ESP bridge CRC warn counter: {s.last_crc_warn}")

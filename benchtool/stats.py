@@ -16,7 +16,6 @@ from benchtool.parsers import (
 from benchtool.series import (
     _pct,
     _reset_aware_delta,
-    _u32_cumulative_series_delta,
 )
 
 
@@ -34,8 +33,6 @@ class PortStats:
     bytes_rx: int = 0
 
     # Sample counts
-    mesh_samples: int = 0
-    spi_samples: int = 0
     audio_pipe_samples: int = 0
     glitch_samples: int = 0
     conceal_samples: int = 0
@@ -51,10 +48,6 @@ class PortStats:
     e2e_esp_samples: int = 0
 
     # First / last snapshots (dict[str, int])
-    first_mesh: dict = field(default_factory=dict)
-    last_mesh: dict = field(default_factory=dict)
-    first_spi: dict = field(default_factory=dict)
-    last_spi: dict = field(default_factory=dict)
     first_audio_pipe: dict = field(default_factory=dict)
     last_audio_pipe: dict = field(default_factory=dict)
     first_glitch: dict = field(default_factory=dict)
@@ -122,32 +115,6 @@ class PortStats:
         first = getattr(self, f"first_{name}")
         last = getattr(self, f"last_{name}")
         return _reset_aware_delta([first, last], excluded)[1]
-
-
-def _cumulative_samples(s: PortStats, name: str, key: str) -> list[dict]:
-    history = s.sample_history.get(name)
-    if history:
-        return [sample for sample in history if key in sample]
-    return [
-        sample
-        for sample in (getattr(s, f"first_{name}"), getattr(s, f"last_{name}"))
-        if key in sample
-    ]
-
-
-def _nrf_starvation_delta(s: PortStats) -> int | None:
-    delta, _ = _mesh_starvation_series(s)
-    return delta
-
-
-def _mesh_starvation_series(s: PortStats) -> tuple[int | None, int]:
-    samples = _cumulative_samples(s, "mesh", "starve")
-    return _u32_cumulative_series_delta([int(sample["starve"]) for sample in samples])
-
-
-def _nrf_starvation_total(s: PortStats) -> int | None:
-    samples = _cumulative_samples(s, "mesh", "starve")
-    return int(samples[-1]["starve"]) if samples else s.last_mesh.get("starve")
 
 
 def compute_hop_pct(s: PortStats) -> dict[str, float | None]:

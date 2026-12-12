@@ -38,26 +38,6 @@ def _reset_aware_delta(
     return out, resets
 
 
-def _u32_cumulative_series_delta(values: list[int]) -> tuple[int | None, int]:
-    """Sum a uint32 cumulative series and return its true reset count."""
-    if len(values) < 2:
-        return None, 0
-    total = 0
-    reset_count = 0
-    for previous, current in zip(values, values[1:]):
-        if current >= previous:
-            total += current - previous
-        elif (
-            previous >= _U32_ROLLOVER_HIGH_WATER and current <= _U32_ROLLOVER_LOW_WATER
-        ):
-            total += (_U32_MAX - previous) + 1 + current
-        else:
-            # A non-boundary decrease starts a new counter epoch.
-            total += current
-            reset_count += 1
-    return total, reset_count
-
-
 def _rate_per_min(value: int | None, duration_s: int) -> float | None:
     if value is None or duration_s <= 0:
         return None

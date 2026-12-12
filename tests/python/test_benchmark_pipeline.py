@@ -8,10 +8,8 @@ from benchmark import (
     PortStats,
     _build_port_json,
     _health_line,
-    _nrf_starvation_delta,
     _reconnect_candidates,
     _report_lines_for_port,
-    _u32_cumulative_series_delta,
     compute_correlated_delivery,
     compute_hop_pct,
     parse_pipeline_logfmt,
@@ -87,67 +85,6 @@ class PipelineLogTest(unittest.TestCase):
         ):
             self.assertNotIn(gauge, pipeline["delta"])
             self.assertNotIn(gauge, pipeline["reset_epochs"])
-
-    def test_parses_cumulative_tx_starvation_and_avoids_duplicate_warning(self):
-        stats = PortStats(port="test", open_ok=True, lines=4)
-        reader = PortReader("test", 115200, None, "unused", stats)
-        for line in (
-            "[MESH] r=1 id=2 sl=1 tx=10(err=0) rx=5 drop=0 fwd=2 | "
-            "spi_in=10 overwr=0 starve=4 drain=8 q=0",
-            "[MESH] r=1 id=2 sl=1 tx=12(err=0) rx=7 drop=0 fwd=3 | "
-            "spi_in=12 overwr=0 starve=6 drain=11 q=0",
-        ):
-            reader._parse_line(line)
-
-        summary = _build_port_json(stats)
-        self.assertEqual(summary["first_mesh"]["starve"], 4)
-        self.assertEqual(summary["last_mesh"]["starve"], 6)
-        self.assertEqual(summary["mesh_delta"]["starve"], 2)
-        self.assertEqual(summary["mesh_delta"]["drain"], 3)
-        self.assertNotIn("starve", summary["mesh_reset_epochs"])
-        health = _health_line(stats)
-        self.assertEqual(health, "WARN (nrf_starve+2)")
-        self.assertEqual(health.count("nrf_starve+2"), 1)
-        report = "\n".join(_report_lines_for_port(stats, 60))
-        self.assertIn("nRF TX starvation: total=6 delta=2 (events/min=2.0)", report)
-        self.assertIn("Delta MESH:", report)
-        self.assertIn("starve=2", report)
-
-    def test_u32_starvation_delta_recognizes_rollover_but_not_reset(self):
-        self.assertEqual(_u32_cumulative_series_delta([0xFFFFFFFD, 3]), (6, 0))
-        self.assertEqual(_u32_cumulative_series_delta([100, 4, 9]), (9, 1))
-
-    def test_mesh_starvation_uses_u32_rollover_delta(self):
-        stats = PortStats(port="test", open_ok=True, lines=2)
-        reader = PortReader("test", 115200, None, "unused", stats)
-        for total in (0xFFFFFFFD, 3):
-            reader._parse_line(
-                "[MESH] r=1 id=2 sl=1 tx=10(err=0) rx=5 drop=0 fwd=2 | "
-                f"spi_in=10 overwr=0 starve={total} drain=8 q=0"
-            )
-
-        self.assertEqual(_nrf_starvation_delta(stats), 6)
-        self.assertEqual(_health_line(stats), "WARN (nrf_starve+6)")
-        summary = _build_port_json(stats)
-        self.assertEqual(summary["mesh_delta"]["starve"], 6)
-        self.assertNotIn("starve", summary["mesh_reset_epochs"])
-        self.assertIn("starve=6", "\n".join(_report_lines_for_port(stats, 60)))
-
-    def test_mesh_starvation_reset_matches_json_text_and_health(self):
-        stats = PortStats(port="test", open_ok=True, lines=3)
-        reader = PortReader("test", 115200, None, "unused", stats)
-        for total in (100, 4, 9):
-            reader._parse_line(
-                "[MESH] r=1 id=2 sl=1 tx=10(err=0) rx=5 drop=0 fwd=2 | "
-                f"spi_in=10 overwr=0 starve={total} drain=8 q=0"
-            )
-
-        summary = _build_port_json(stats)
-        self.assertEqual(summary["mesh_delta"]["starve"], 9)
-        self.assertEqual(summary["mesh_reset_epochs"]["starve"], 1)
-        self.assertEqual(_nrf_starvation_delta(stats), 9)
-        self.assertEqual(_health_line(stats), "WARN (nrf_starve+9)")
-        self.assertIn("starve=9", "\n".join(_report_lines_for_port(stats, 60)))
 
     def test_parses_current_adaptive_playout_and_per_source_depth_lines(self):
         stats = PortStats(port="test")
@@ -737,12 +674,12 @@ class PipelineLogTest(unittest.TestCase):
         self.assertIn("rejected PCM frames", "\n".join(_report_lines_for_port(stats, 1)))
 
     def test_incomplete_esp_telemetry_preserves_legacy_warn_and_fail(self):
-        stats = PortStats(port="one", open_ok=True, lines=2)
+        stats = PortStats(port="one", open_ok=True, lines=3)
         reader = PortReader("one", 115200, None, "unused", stats)
-        reader._parse_line("[MESH] r=1 id=2 sl=1 tx=10(err=0) rx=5 drop=1 fwd=2 | spi_in=10 overwr=0 starve=0 drain=8 q=0")
-        reader._parse_line("[MESH] r=1 id=2 sl=1 tx=12(err=0) rx=7 drop=2 fwd=3 | spi_in=12 overwr=0 starve=0 drain=11 q=0")
+        reader._parse_line("Audio pipe: tx_queued=10 tx_overwr=1 rx_from_nrf=5")
+        reader._parse_line("Audio pipe: tx_queued=12 tx_overwr=2 rx_from_nrf=7")
         reader._parse_line("PIPE v=1 dev=esp stage=espnow part=tx epoch_id=0x01 uptime_ms=100 tx_queue_full=0")
-        self.assertIn("WARN (mesh_drop+1)", _overall_health(stats))
+        self.assertIn("WARN (esp_tx_overwr+1)", _overall_health(stats))
         self.assertIn("telemetry unavailable", _overall_health(stats))
         stats.open_ok = False
         self.assertTrue(_overall_health(stats).startswith("FAIL (port could not be opened)"))

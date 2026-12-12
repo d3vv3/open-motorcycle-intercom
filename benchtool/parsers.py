@@ -152,8 +152,6 @@ _PIPE_TX_COUNTERS = ("sent", "tx", "tx_ok", "rf_tx_ok", "spi_out_ok")
 _PIPE_RX_COUNTERS = ("received", "rx", "rx_ok", "rf_rx_ok", "ingress_ok")
 
 _SNAPSHOT_GAUGE_KEYS = {
-    "mesh": {"q"},
-    "spi": {"poll_min", "poll_avg", "poll_max"},
     "adaptive": {"sources"},
     "latency": {"lat_avg_ms", "lat_max_ms"},
     "encode": {"enc_avg_us", "enc_max_us"},
@@ -164,18 +162,6 @@ _SNAPSHOT_GAUGE_KEYS = {
     "rx_depth": {"rx_q_min", "rx_q_avg", "rx_q_max", "rx_q_total"},
     "e2e_esp": {"effective_gap"},
 }
-
-MESH_RE = re.compile(
-    r"tx=(?P<tx>\d+)\(err=(?P<tx_err>\d+)\) rx=(?P<rx>\d+) drop=(?P<drop>\d+) "
-    r"fwd=(?P<fwd>\d+) \| spi_in=(?P<spi_in>\d+) overwr=(?P<overwr>\d+) "
-    r"(?:(?:starve=(?P<starve>\d+)(?: drain=(?P<drain>\d+))?)|under=(?P<under>\d+)) "
-    r"q=(?P<q>\d+)"
-)
-
-SPI_RE = re.compile(
-    r"poll_us min/avg/max=(?P<poll_min>\d+)/(?P<poll_avg>\d+)/(?P<poll_max>\d+) "
-    r"q_over=(?P<q_over>\d+) seq_gap=(?P<seq_gap>\d+) crc_fail=(?P<crc_fail>\d+)"
-)
 
 ESP_AUDIO_PIPE_RE = re.compile(
     r"Audio pipe: tx_queued=(?P<tx_queued>\d+) tx_overwr=(?P<tx_overwr>\d+) "
@@ -244,8 +230,6 @@ ESP_E2E_RE = re.compile(
 
 # All regex + snapshot-name pairs for simple "first/last int dict" parsing.
 _SIMPLE_PARSERS: list[tuple[re.Pattern, str]] = [
-    (MESH_RE, "mesh"),
-    (SPI_RE, "spi"),
     (ESP_AUDIO_PIPE_RE, "audio_pipe"),
     (ESP_AUDIO_GLITCH_RE, "glitch"),
     (ESP_AUDIO_CONCEAL_RE, "conceal"),

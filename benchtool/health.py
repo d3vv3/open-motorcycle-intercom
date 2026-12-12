@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from benchtool.stats import PortStats, _nrf_starvation_delta
+from benchtool.stats import PortStats
 
 
 def _health_line(s: PortStats) -> str:
@@ -13,16 +13,6 @@ def _health_line(s: PortStats) -> str:
         return "NO DATA (port opened but no output)"
 
     issues: list[str] = []
-
-    def _check_delta(name: str, keys: list[str]) -> None:
-        d = s.delta(name)
-        for k in keys:
-            v = d.get(k, 0)
-            if v > 0:
-                issues.append(f"{name}_{k}+{v}")
-
-    _check_delta("mesh", ["tx_err", "drop"])
-    _check_delta("spi", ["crc_fail", "q_over"])
 
     audio_d = s.delta("audio_pipe")
     if audio_d.get("tx_overwr", 0) > 0:
@@ -39,10 +29,6 @@ def _health_line(s: PortStats) -> str:
     rx_und = glitch_d.get("rx_und", 0)
     if decoded > 0 and rx_und > 0 and (rx_und / decoded) > 0.1:
         issues.append(f"esp_und_per_decoded={rx_und / decoded:.2f}")
-
-    starve_d = _nrf_starvation_delta(s)
-    if starve_d is not None and starve_d > 0:
-        issues.append(f"nrf_starve+{starve_d}")
 
     e2e_esp_d = s.delta("e2e_esp")
     effective_gap = max(e2e_esp_d.get("gap_fr", 0) - e2e_esp_d.get("recovered", 0), 0)
