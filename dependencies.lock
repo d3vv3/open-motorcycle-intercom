@@ -46,7 +46,7 @@ dependencies:
       type: service
     version: 3.0.3
   espressif/usb:
-    component_hash: 6c2cff118141dbbca181d0d27d71801fdddfc78f7ac03ae43f6e5a8cbd89cb99
+    component_hash: 5bcbf1bde509faef0750bbae5595b38e91cbbbd9aa0e3d308be64f9279b78aa0
     dependencies:
     - name: idf
       require: private
@@ -61,9 +61,9 @@ dependencies:
     - esp32p4
     - esp32h4
     - linux
-    version: 1.5.0
+    version: 1.6.1
   espressif/usb_host_uac:
-    component_hash: 02f7e669b4dae033347e4523acaed4b8c402290a887878d396811c4bee47cc46
+    component_hash: ee6aded5deb8f74427331b7d78560c0f995715ced33d6e411b9b1af7662f05b3
     dependencies:
     - name: espressif/cmake_utilities
       registry_url: https://components.espressif.com
@@ -89,7 +89,7 @@ dependencies:
     - esp32p4
     - esp32h4
     - linux
-    version: 1.5.0
+    version: 1.5.1
   idf:
     source:
       type: idf
@@ -98,6 +98,6 @@ direct_dependencies:
 - espressif/esp_audio_codec
 - espressif/esp_codec_dev
 - espressif/led_strip
-manifest_hash: 95e0cfb2dc4c161cffc4434c94edefffb4e22c3867bffbaf99eab6c9d1c12280
+manifest_hash: 4966450531505a1b2463cb0eb19408724912c4bf851d8fbf7cc9e78ebf26245b
 target: esp32s31
 version: 3.0.0

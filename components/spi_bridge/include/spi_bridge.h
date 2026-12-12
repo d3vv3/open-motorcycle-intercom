@@ -1,16 +1,13 @@
 /**
- * @file uart_bridge.h
+ * @file spi_bridge.h
  * @brief SPI Bridge to nRF52840 Mesh Radio
  *
- * Handles communication between ESP32-S3 (audio processor, SPI slave) and
+ * Handles communication between ESP32-S31 (audio processor, SPI slave) and
  * nRF52840 (ESB mesh radio, SPI master) via SPI.
- *
- * The file retains the "uart_bridge" naming for API compatibility with
- * existing callers (main.c, mesh_protocol.c).
  */
 
-#ifndef OMI_UART_BRIDGE_H
-#define OMI_UART_BRIDGE_H
+#ifndef OMI_SPI_BRIDGE_H
+#define OMI_SPI_BRIDGE_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -42,7 +39,7 @@ extern "C" {
 #define BRIDGE_SPI_HOST     SPI2_HOST
 
 /* Mesh events received from nRF52840 */
-typedef bridge_event_t uart_bridge_event_t;
+typedef bridge_event_t spi_bridge_event_t;
 
 /* Status info from nRF52840 */
 typedef struct {
@@ -61,19 +58,19 @@ typedef struct {
     int64_t received_at_us;
     bool continuity_lost;
     int8_t rssi;
-} uart_bridge_status_t;
+} spi_bridge_status_t;
 
 /* Both audio packet versions carry a bridge source prefix. The callback receives
  * that source separately and data points to the intact legacy payload or v2 bundle. */
-typedef void (*uart_bridge_audio_cb_t)(uint8_t src_id, const uint8_t *data, uint16_t len,
+typedef void (*spi_bridge_audio_cb_t)(uint8_t src_id, const uint8_t *data, uint16_t len,
                                        int64_t timestamp_us, bool redundant_bundle);
 
 /* Callback for mesh events */
-typedef void (*uart_bridge_event_cb_t)(uart_bridge_event_t event, const uint8_t *data,
+typedef void (*spi_bridge_event_cb_t)(spi_bridge_event_t event, const uint8_t *data,
                                        uint16_t len);
 
 /* Callback for each validated status packet. */
-typedef void (*uart_bridge_status_cb_t)(const uart_bridge_status_t *status);
+typedef void (*spi_bridge_status_cb_t)(const spi_bridge_status_t *status);
 
 /* ============================================================================
  * Public API
@@ -83,59 +80,59 @@ typedef void (*uart_bridge_status_cb_t)(const uart_bridge_status_t *status);
  * @brief Initialize SPI bridge to nRF52840
  * @return ESP_OK on success
  */
-esp_err_t uart_bridge_init(void);
+esp_err_t spi_bridge_init(void);
 
 /**
  * @brief Deinitialize SPI bridge
  */
-void uart_bridge_deinit(void);
+void spi_bridge_deinit(void);
 
 /**
  * @brief Send a redundant audio bundle to the mesh via nRF52840
  */
-esp_err_t uart_bridge_send_audio_v2(const uint8_t *data, uint16_t len);
+esp_err_t spi_bridge_send_audio_v2(const uint8_t *data, uint16_t len);
 
 /** Drop queued/inflight audio on a mesh stop or lost bridge session. */
-void uart_bridge_discard_pending_audio(void);
+void spi_bridge_discard_pending_audio(void);
 
 /** Print bridge diagnostics from the main 10-second health loop, never an audio task. */
-void uart_bridge_log_audio_pipe_stats(void);
+void spi_bridge_log_audio_pipe_stats(void);
 
 /**
  * @brief Register callback for received audio
  * @param cb Callback function
  */
-void uart_bridge_set_audio_callback(uart_bridge_audio_cb_t cb);
+void spi_bridge_set_audio_callback(spi_bridge_audio_cb_t cb);
 
 /**
  * @brief Register callback for mesh events
  * @param cb Callback function
  */
-void uart_bridge_set_event_callback(uart_bridge_event_cb_t cb);
+void spi_bridge_set_event_callback(spi_bridge_event_cb_t cb);
 
 /**
  * @brief Register callback for validated status updates
  * @param cb Callback function
  */
-void uart_bridge_set_status_callback(uart_bridge_status_cb_t cb);
+void spi_bridge_set_status_callback(spi_bridge_status_cb_t cb);
 
 /**
  * @brief Get current mesh status
  * @param status Output status structure
  * @return ESP_OK if status available
  */
-esp_err_t uart_bridge_get_status(uart_bridge_status_t *status);
+esp_err_t spi_bridge_get_status(spi_bridge_status_t *status);
 
 /**
  * @brief Check if nRF52840 is connected
  * @return true if connected, false otherwise
  */
-bool uart_bridge_is_connected(void);
+bool spi_bridge_is_connected(void);
 
 /**
  * @brief Check whether a fresh status reports an LC3-capable mesh-ready nRF52840
  */
-bool uart_bridge_is_mesh_ready(void);
+bool spi_bridge_is_mesh_ready(void);
 
 /**
  * @brief Probe for nRF52840 connection
@@ -146,30 +143,30 @@ bool uart_bridge_is_mesh_ready(void);
  * @param timeout_ms Timeout in milliseconds
  * @return true if detected, false otherwise
  */
-bool uart_bridge_probe(uint32_t timeout_ms);
+bool spi_bridge_probe(uint32_t timeout_ms);
 
 /**
  * @brief Send mesh enable command to nRF52840
  * @return ESP_OK on success
  */
-esp_err_t uart_bridge_mesh_enable(uint8_t talk_channel);
+esp_err_t spi_bridge_mesh_enable(uint8_t talk_channel);
 
 /**
  * @brief Send mesh disable command to nRF52840
  * @return ESP_OK on success
  */
-esp_err_t uart_bridge_mesh_disable(void);
+esp_err_t spi_bridge_mesh_disable(void);
 
 /** Pause only this device's mesh TX and local mesh playback. May block for
  * command ACK/retries: call from the main owner task, never an HFP callback. */
-esp_err_t uart_bridge_mesh_audio_pause(void);
+esp_err_t spi_bridge_mesh_audio_pause(void);
 
 /** Resume this device's mesh TX and playback after flushing stale audio.
  * May block for command ACK/retries: call from the main owner task only. */
-esp_err_t uart_bridge_mesh_audio_resume(void);
+esp_err_t spi_bridge_mesh_audio_resume(void);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* OMI_UART_BRIDGE_H */
+#endif /* OMI_SPI_BRIDGE_H */

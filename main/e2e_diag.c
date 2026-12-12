@@ -83,7 +83,7 @@ void e2e_diag_log(uint8_t node_id)
     portEXIT_CRITICAL(&s_rx_lock);
 
     ESP_LOGI(TAG,
-             "[E2E_ESP] tx=%lu rx=%lu gap_evt=%lu gap_fr=%lu reset_evt=%lu recovered=%lu "
+             "PIPE v=1 dev=esp stage=e2e tx=%lu rx=%lu gap_evt=%lu gap_fr=%lu reset_evt=%lu recovered=%lu "
              "effective_gap=%lu",
              s_tx_frames, rx_frames, rx_gap_events, rx_gap_frames, rx_reordered, rx_recovered,
              rx_gap_frames > rx_recovered ? rx_gap_frames - rx_recovered : 0);
@@ -101,10 +101,4 @@ void e2e_diag_log(uint8_t node_id)
         s_pipe.bundle_bad, s_pipe.prev1_attached, s_pipe.prev2_attached, s_pipe.prev1_offer,
         s_pipe.prev1_accept, s_pipe.prev1_reject, s_pipe.prev2_offer, s_pipe.prev2_accept,
         s_pipe.prev2_reject, rx_recovered);
-    ESP_LOGI(TAG,
-             "Redundancy: tx=%lu rx=%lu attached=%lu/%lu prev1=%lu/%lu/%lu prev2=%lu/%lu/%lu "
-             "recovered=%lu",
-             s_pipe.bundle_tx, s_pipe.bundle_rx, s_pipe.prev1_attached, s_pipe.prev2_attached,
-             s_pipe.prev1_offer, s_pipe.prev1_accept, s_pipe.prev1_reject, s_pipe.prev2_offer,
-             s_pipe.prev2_accept, s_pipe.prev2_reject, rx_recovered);
 }

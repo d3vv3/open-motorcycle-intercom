@@ -94,6 +94,14 @@ Generic counter summaries handle decreases as resets, but cannot establish conti
 Sender and receiver windows must refer to the same traffic and time period.
 Aggregate counters alone do not establish an exact end-to-end delivery percentage.
 
+For two ESB nodes, capture both ESP and both nRF consoles together. Leave about
+15 seconds of quiet before and after each speech burst. The benchmark estimates
+decoded versus encoded frames between shared quiet intervals, separately for
+each direction. It needs at least four seconds of stable radio counters at each
+boundary and matching pipeline samples. A reconnected console starts a fresh
+trace, so only bursts with both boundaries after the reconnect qualify.
+These estimates do not match packet IDs or measure audible playback.
+
 ## Capture and Reports
 
 From the repository root, substitute your serial ports in this example:

@@ -247,17 +247,8 @@ impl Runtime {
         }
         Ok(true)
     }
-    pub fn rx_work_handler(&mut self, p: &mut impl RxPlatform) -> Result<(), Error> {
-        crate::corefuture::ready(self.rx_work_handler_impl::<false>(p))
-    }
     /// Pops each record before processing; cancellation does not requeue it.
     pub async fn rx_work_handler_async(&mut self, p: &mut impl RxPlatform) -> Result<(), Error> {
-        self.rx_work_handler_impl::<true>(p).await
-    }
-    async fn rx_work_handler_impl<const ASYNC_DELIVER: bool>(
-        &mut self,
-        p: &mut impl RxPlatform,
-    ) -> Result<(), Error> {
         if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms())
             || !p.owned_audio_wrappers()
         {
@@ -267,7 +258,7 @@ impl Runtime {
         while self.rx_state.tail != self.rx_state.head {
             let entry = self.rx_state.slots[usize::from(self.rx_state.tail)];
             self.rx_state.tail = (self.rx_state.tail + 1) % 8;
-            self.rx_process_packet_impl::<ASYNC_DELIVER>(
+            self.rx_process_packet_async(
                 &entry.data[..usize::from(entry.len)],
                 entry.rssi,
                 entry.received_us,
@@ -277,28 +268,9 @@ impl Runtime {
         }
         Ok(())
     }
-    pub fn rx_process_packet(
-        &mut self,
-        data: &[u8],
-        rssi: i8,
-        received_us: i64,
-        p: &mut impl RxPlatform,
-    ) -> Result<(), Error> {
-        crate::corefuture::ready(self.rx_process_packet_impl::<false>(data, rssi, received_us, p))
-    }
     /// Preserves adaptive/audio/membership/grant dispatch order, awaiting owned
     /// Bridge outputs in the actual adaptive, audio and membership algorithms.
     pub async fn rx_process_packet_async(
-        &mut self,
-        data: &[u8],
-        rssi: i8,
-        received_us: i64,
-        p: &mut impl RxPlatform,
-    ) -> Result<(), Error> {
-        self.rx_process_packet_impl::<true>(data, rssi, received_us, p)
-            .await
-    }
-    async fn rx_process_packet_impl<const ASYNC_DELIVER: bool>(
         &mut self,
         data: &[u8],
         rssi: i8,
@@ -335,20 +307,20 @@ impl Runtime {
         let payload = &data[9..];
         self.rx_state.count = self.rx_state.count.wrapping_add(1);
         if self
-            .adaptive_control_rx_impl::<ASYNC_DELIVER>(h, payload, rssi, received_us, p)
+            .adaptive_control_rx_async(h, payload, rssi, received_us, p)
             .await?
         {
             return Ok(());
         }
         if matches!(h.packet_type, 1 | 13)
             && self
-                .audio_process_rx_packet_impl::<ASYNC_DELIVER>(data, rssi, received_us, p)
+                .audio_process_rx_packet_async(data, rssi, received_us, p)
                 .await?
         {
             return Ok(());
         }
         if self
-            .membership_handle_impl::<ASYNC_DELIVER>(Input::Packet { header: h, payload }, p)
+            .membership_handle_async(Input::Packet { header: h, payload }, p)
             .await?
         {
             return Ok(());

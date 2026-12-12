@@ -5,7 +5,6 @@
 extern crate std;
 
 pub mod bridge;
-mod corefuture;
 pub mod platform;
 pub mod protocol_adaptive;
 pub mod protocol_audio;
@@ -15,8 +14,13 @@ pub mod protocol_rx;
 pub mod protocol_tx;
 pub mod runtime;
 pub mod tdma;
+#[cfg(test)]
+#[path = "../../test_support.rs"]
+mod test_support;
 pub mod ws;
 
+#[cfg(test)]
+mod async_support;
 #[cfg(test)]
 mod async_tests;
 

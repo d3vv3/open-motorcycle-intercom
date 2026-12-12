@@ -26,7 +26,7 @@ static void push_ok(audio_packet_store_t *store, uint16_t sequence, uint64_t now
 static void expect_packet(audio_packet_store_t *store, uint64_t now_ms, uint16_t sequence)
 {
     audio_packet_t output = {0};
-    assert(audio_packet_store_pop(store, now_ms, &output) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(store, now_ms, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(output.sequence == sequence);
     assert(output.length == 2u);
     assert(output.received_us == (uint64_t)sequence * 1000u + 17u);
@@ -39,19 +39,19 @@ static void test_sequential_and_prefill(void)
     audio_packet_store_reset(&store);
     push_ok(&store, 10u, 0u);
     push_ok(&store, 11u, 0u);
-    assert(audio_packet_store_pop(&store, 0u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 0u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
     push_ok(&store, 12u, 0u);
     assert(audio_packet_store_depth(&store) == 3u);
     expect_packet(&store, 0u, 10u);
     expect_packet(&store, 0u, 11u);
     expect_packet(&store, 0u, 12u);
     assert(audio_packet_store_depth(&store) == 0u);
-    assert(audio_packet_store_pop(&store, 0u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 59u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 60u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 79u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 99u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 100u, &output) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 0u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 59u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 60u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 79u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 99u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 100u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
 }
 
 static void test_prefill_timeout(void)
@@ -60,7 +60,7 @@ static void test_prefill_timeout(void)
     audio_packet_t output = {0};
     audio_packet_store_reset(&store);
     push_ok(&store, 90u, 100u);
-    assert(audio_packet_store_pop(&store, 159u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 159u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
     expect_packet(&store, 160u, 90u);
 }
 
@@ -82,11 +82,11 @@ static void test_reorder_and_missing_deadline(void)
     push_ok(&store, 103u, 0u);
     push_ok(&store, 104u, 0u);
     expect_packet(&store, 0u, 100u);
-    assert(audio_packet_store_pop(&store, 20u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 20u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
     value = packet(101u, AUDIO_PACKET_MODE_SEQUENCED, true);
     assert(audio_packet_store_push(&store, &value, 40u) == AUDIO_PACKET_STORE_PUSH_OK);
     expect_packet(&store, 40u, 101u);
-    assert(audio_packet_store_pop(&store, 79u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 79u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
     value = packet(102u, AUDIO_PACKET_MODE_SEQUENCED, true);
     assert(audio_packet_store_push(&store, &value, 79u) == AUDIO_PACKET_STORE_PUSH_OK);
     expect_packet(&store, 79u, 102u);
@@ -96,9 +96,9 @@ static void test_reorder_and_missing_deadline(void)
     push_ok(&store, 102u, 0u);
     push_ok(&store, 103u, 0u);
     expect_packet(&store, 0u, 100u);
-    assert(audio_packet_store_pop(&store, 20u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 59u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 60u, &output) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 20u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 59u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 60u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
     expect_packet(&store, 60u, 102u);
 }
 
@@ -112,11 +112,11 @@ static void test_two_frame_loss_recovery(void)
     push_ok(&store, 103u, 0u);
     push_ok(&store, 104u, 0u);
     expect_packet(&store, 0u, 100u);
-    assert(audio_packet_store_pop(&store, 59u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 60u, &output) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 59u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 60u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
     assert(store.expected_sequence == 102u);
-    assert(audio_packet_store_pop(&store, 79u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 80u, &output) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 79u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 80u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
     assert(store.expected_sequence == 103u);
     expect_packet(&store, 80u, 103u);
 }
@@ -235,17 +235,17 @@ static void test_overdue_events(void)
     push_ok(&store, 33u, 0u);
     push_ok(&store, 36u, 0u);
     expect_packet(&store, 0u, 30u);
-    assert(audio_packet_store_pop(&store, 140u, &output) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 140u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
     assert(store.expected_sequence == 32u);
-    assert(audio_packet_store_pop(&store, 140u, &output) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 140u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
     assert(store.expected_sequence == 33u);
     expect_packet(&store, 140u, 33u);
-    assert(audio_packet_store_pop(&store, 140u, &output) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 140u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
     assert(store.expected_sequence == 35u);
-    assert(audio_packet_store_pop(&store, 140u, &output) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 140u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
     assert(store.expected_sequence == 36u);
     expect_packet(&store, 140u, 36u);
-    assert(audio_packet_store_pop(&store, 140u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 140u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
 }
 
 static void test_dtx_inactive_payload_and_active_restart_loss(void)
@@ -258,19 +258,19 @@ static void test_dtx_inactive_payload_and_active_restart_loss(void)
     value = packet(50u, AUDIO_PACKET_MODE_SEQUENCED, false);
     assert(audio_packet_store_push(&store, &value, 0u) == AUDIO_PACKET_STORE_PUSH_OK);
     push_ok(&store, 52u, 0u);
-    assert(audio_packet_store_pop(&store, 60u, &output) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 60u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(output.sequence == 50u);
     assert(!output.active);
     assert(output.length == 2u);
     assert(output.data[0] == 50u);
     assert(store.expected_sequence == 51u);
     assert(store.dtx_idle);
-    assert(audio_packet_store_pop(&store, 80u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 119u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 120u, &output) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 80u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 119u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 120u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
     assert(store.expected_sequence == 52u);
     assert(store.dtx_idle);
-    assert(audio_packet_store_pop(&store, 120u, &output) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 120u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(output.sequence == 52u);
     assert(output.active);
     assert(store.expected_sequence == 53u);
@@ -286,19 +286,19 @@ static void test_dtx_lost_comfort_update(void)
     audio_packet_store_reset(&store);
     value = packet(60u, AUDIO_PACKET_MODE_SEQUENCED, false);
     assert(audio_packet_store_push(&store, &value, 0u) == AUDIO_PACKET_STORE_PUSH_OK);
-    assert(audio_packet_store_pop(&store, 60u, &output) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 60u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(output.sequence == 60u && !output.active);
     assert(store.expected_sequence == 61u);
-    assert(audio_packet_store_pop(&store, 80u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 120u, &output) == AUDIO_PACKET_STORE_POP_DTX_IDLE);
+    assert(audio_packet_store_pop(&store, 80u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 120u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_DTX_IDLE);
     assert(store.expected_sequence == 61u);
 
     value = packet(62u, AUDIO_PACKET_MODE_SEQUENCED, false);
     assert(audio_packet_store_push(&store, &value, 121u) == AUDIO_PACKET_STORE_PUSH_OK);
-    assert(audio_packet_store_pop(&store, 120u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 140u, &output) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 120u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 140u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
     assert(store.expected_sequence == 62u);
-    assert(audio_packet_store_pop(&store, 140u, &output) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 140u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(output.sequence == 62u && !output.active);
     assert(store.expected_sequence == 63u);
     assert(store.dtx_idle);
@@ -316,17 +316,17 @@ static void test_dtx_buffered_early_and_empty_deadline(void)
         value = packet(sequence, AUDIO_PACKET_MODE_SEQUENCED, false);
         assert(audio_packet_store_push(&store, &value, 0u) == AUDIO_PACKET_STORE_PUSH_OK);
     }
-    assert(audio_packet_store_pop(&store, 0u, &output) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 0u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(output.sequence == 70u && !output.active);
-    assert(audio_packet_store_pop(&store, 0u, &output) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 0u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(output.sequence == 71u && !output.active);
-    assert(audio_packet_store_pop(&store, 0u, &output) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 0u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(output.sequence == 72u && !output.active);
-    assert(audio_packet_store_pop(&store, 0u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 59u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 60u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 99u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 100u, &output) == AUDIO_PACKET_STORE_POP_DTX_IDLE);
+    assert(audio_packet_store_pop(&store, 0u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 59u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 60u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 99u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 100u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_DTX_IDLE);
     assert(store.expected_sequence == 73u);
 }
 
@@ -341,12 +341,12 @@ static void test_lost_dtx_transition_active_resume(void)
     push_ok(&store, 50u, 0u);
     expect_packet(&store, 60u, 50u);
     for (deadline = 120u; deadline <= 200u; deadline += AUDIO_PACKET_STORE_FRAME_MS) {
-        assert(audio_packet_store_pop(&store, deadline, &output) ==
+        assert(audio_packet_store_pop(&store, deadline, &output, AUDIO_GAP_STARTUP) ==
                AUDIO_PACKET_STORE_POP_MISSING);
     }
     assert(store.expected_sequence == 56u);
     assert(store.sequence_uncertain);
-    assert(audio_packet_store_pop(&store, 220u, &output) == AUDIO_PACKET_STORE_POP_DTX_IDLE);
+    assert(audio_packet_store_pop(&store, 220u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_DTX_IDLE);
     assert(store.expected_sequence == 56u);
 
     value = packet(49u, AUDIO_PACKET_MODE_SEQUENCED, true);
@@ -373,12 +373,12 @@ static void test_lost_dtx_transition_comfort_resume(void)
     push_ok(&store, 50u, 0u);
     expect_packet(&store, 60u, 50u);
     for (deadline = 120u; deadline <= 200u; deadline += AUDIO_PACKET_STORE_FRAME_MS) {
-        assert(audio_packet_store_pop(&store, deadline, &output) ==
+        assert(audio_packet_store_pop(&store, deadline, &output, AUDIO_GAP_STARTUP) ==
                AUDIO_PACKET_STORE_POP_MISSING);
     }
     value = packet(51u, AUDIO_PACKET_MODE_SEQUENCED, false);
     assert(audio_packet_store_push(&store, &value, 201u) == AUDIO_PACKET_STORE_PUSH_OK);
-    assert(audio_packet_store_pop(&store, 201u, &output) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 201u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(output.sequence == 51u && !output.active);
     assert(store.expected_sequence == 52u);
     assert(store.dtx_idle);
@@ -398,7 +398,7 @@ static void test_buffered_six_frame_burst_loss(void)
     expect_packet(&store, 60u, 50u);
     for (missing_sequence = 51u; missing_sequence < 56u; ++missing_sequence) {
         assert(store.expected_sequence == missing_sequence);
-        assert(audio_packet_store_pop(&store, deadline, &output) ==
+        assert(audio_packet_store_pop(&store, deadline, &output, AUDIO_GAP_STARTUP) ==
                AUDIO_PACKET_STORE_POP_MISSING);
         assert(!store.dtx_idle);
         assert(!store.sequence_uncertain);
@@ -418,7 +418,7 @@ static void test_lost_dtx_transition_wrap(void)
     push_ok(&store, UINT16_C(65534), 0u);
     expect_packet(&store, 60u, UINT16_C(65534));
     for (deadline = 120u; deadline <= 200u; deadline += AUDIO_PACKET_STORE_FRAME_MS) {
-        assert(audio_packet_store_pop(&store, deadline, &output) ==
+        assert(audio_packet_store_pop(&store, deadline, &output, AUDIO_GAP_STARTUP) ==
                AUDIO_PACKET_STORE_POP_MISSING);
     }
     assert(store.expected_sequence == 4u);
@@ -442,11 +442,11 @@ static void test_arrival_order(void)
     assert(audio_packet_store_push(&store, &value, 0u) == AUDIO_PACKET_STORE_PUSH_OK);
     expect_packet(&store, 0u, 9u);
     expect_packet(&store, 0u, 7u);
-    assert(audio_packet_store_pop(&store, 0u, &output) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 0u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(output.sequence == 8u && !output.active);
-    assert(audio_packet_store_pop(&store, 59u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 60u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 100u, &output) == AUDIO_PACKET_STORE_POP_DTX_IDLE);
+    assert(audio_packet_store_pop(&store, 59u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 60u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 100u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_DTX_IDLE);
 }
 
 static void test_mode_mismatch_reset_and_lengths(void)
@@ -480,7 +480,7 @@ static void test_mode_mismatch_reset_and_lengths(void)
 
     audio_packet_store_reset(&store);
     assert(audio_packet_store_depth(&store) == 0u);
-    assert(audio_packet_store_pop(&store, 100u, &output) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 100u, &output, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
     assert(audio_packet_store_push(NULL, &value, 0u) ==
            AUDIO_PACKET_STORE_PUSH_INVALID_ARGUMENT);
     assert(audio_packet_store_push(&store, NULL, 0u) ==
@@ -505,18 +505,18 @@ static void test_independent_path_policies(void)
     value = packet(11u, AUDIO_PACKET_MODE_SEQUENCED, true);
     value.hop_count = 0u;
     assert(audio_packet_store_push(&direct, &value, 101u) == AUDIO_PACKET_STORE_PUSH_OK);
-    assert(audio_packet_store_pop(&relay, 101u, &out) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&direct, 101u, &out) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&relay, 101u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&direct, 101u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(out.sequence == 10u && out.hop_count == 0u);
-    assert(audio_packet_store_pop(&direct, 101u, &out) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&direct, 101u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(out.sequence == 11u);
-    assert(audio_packet_store_pop(&direct, 160u, &out) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&direct, 161u, &out) == AUDIO_PACKET_STORE_POP_MISSING);
-    assert(audio_packet_store_pop(&relay, 159u, &out) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&relay, 160u, &out) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&direct, 160u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&direct, 161u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&relay, 159u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&relay, 160u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(out.sequence == 20u && out.hop_count == 1u);
-    assert(audio_packet_store_pop(&relay, 219u, &out) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&relay, 220u, &out) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&relay, 219u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&relay, 220u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
 
     /* A switched path retains its sequence/decode continuity and latched grace;
      * the other source's timing is untouched. Rebuffer/reset chooses the new policy. */
@@ -524,7 +524,7 @@ static void test_independent_path_policies(void)
     value.hop_count = 1u;
     assert(audio_packet_store_push(&direct, &value, 201u) == AUDIO_PACKET_STORE_PUSH_OK);
     assert(direct.policy_hop_count == 0u && direct.expected_sequence == 13u);
-    assert(audio_packet_store_pop(&direct, 201u, &out) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&direct, 201u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(out.hop_count == 1u);
     assert(relay.policy_hop_count == 1u && relay.expected_sequence == 22u);
     audio_packet_store_reset(&direct);
@@ -540,17 +540,31 @@ static void test_direct_prefill_timeout_and_late_recovery(void)
     value.hop_count = 0u;
     audio_packet_store_reset(&store);
     assert(audio_packet_store_push(&store, &value, 0u) == AUDIO_PACKET_STORE_PUSH_OK);
-    assert(audio_packet_store_pop(&store, 39u, &out) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 40u, &out) == AUDIO_PACKET_STORE_POP_PACKET);
-    assert(audio_packet_store_pop(&store, 59u, &out) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 39u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 40u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 59u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
     value.sequence = 31u;
     assert(audio_packet_store_push(&store, &value, 59u) == AUDIO_PACKET_STORE_PUSH_OK);
-    assert(audio_packet_store_pop(&store, 59u, &out) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(audio_packet_store_pop(&store, 59u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_PACKET);
     assert(out.sequence == 31u);
-    assert(audio_packet_store_pop(&store, 99u, &out) == AUDIO_PACKET_STORE_POP_NOT_DUE);
-    assert(audio_packet_store_pop(&store, 100u, &out) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 99u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
+    assert(audio_packet_store_pop(&store, 100u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 120u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
+    value.sequence = 29u;
+    assert(audio_packet_store_push(&store, &value, 121u) == AUDIO_PACKET_STORE_PUSH_LATE);
+    value.sequence = 31u;
+    assert(audio_packet_store_push(&store, &value, 121u) == AUDIO_PACKET_STORE_PUSH_DUPLICATE);
     value.sequence = 32u;
-    assert(audio_packet_store_push(&store, &value, 100u) == AUDIO_PACKET_STORE_PUSH_LATE);
+    assert(audio_packet_store_push(&store, &value, 121u) == AUDIO_PACKET_STORE_PUSH_OK);
+    assert(audio_packet_store_pop(&store, 122u, &out, AUDIO_GAP_CAN_WAIT) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(out.sequence == 32u);
+    value.sequence = 31u;
+    assert(audio_packet_store_push(&store, &value, 123u) == AUDIO_PACKET_STORE_PUSH_DUPLICATE);
+    for (unsigned i = 0; i < AUDIO_PACKET_STORE_EMPTY_MISSING_LIMIT; ++i) {
+        assert(audio_packet_store_pop(&store, 140u + i * 20u, &out, AUDIO_GAP_NEED_PCM) ==
+               AUDIO_PACKET_STORE_POP_MISSING);
+    }
+    assert(audio_packet_store_pop(&store, 240u, &out, AUDIO_GAP_CAN_WAIT) == AUDIO_PACKET_STORE_POP_DTX_IDLE);
 }
 
 int main(void)

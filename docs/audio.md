@@ -24,8 +24,7 @@ See [wiring](wiring.md) for the speaker connection and pin details.
 
 ## Codec Ownership and Memory
 
-LC3 is always built in. The CMake options `S31_LC3_SERIALIZE`, `S31_LC3_INTERNAL_BUFFERS`, and `S31_LC3_SINGLE_OWNER` default ON;
-OFF is a diagnostic variant only. Internal buffers and single owner require serialization.
+LC3 is always built in. The codec serializes vendor calls and uses internal DRAM for decode buffers.
 Capture, playout, and the dedicated LC3 owner task run on core 1.
 All vendor LC3 operations run through the owner task, including resets. Preserve this arrangement when changing task placement.
 
@@ -60,6 +59,10 @@ Predecessor frames can recover missing audio; remaining gaps use concealment bef
 These decoder slots are separate from the mesh's two active-speaker relay grants.
 
 Packet and PCM buffers provide startup prefill and absorb timing variation.
+Once sequenced playback starts, a missing packet can wait while the PCM reserve
+covers the next speaker block. If the reserve runs low, playout conceals the gap.
+An empty queue leaves that sequence advance provisional until a newer packet
+arrives, so a delayed speech burst can resume without losing its first frames.
 Their presence means codec frame duration alone does not describe end-to-end latency.
 
 Outside phone calls, remote voice, Bluetooth music, and notification tones can mix locally.

@@ -90,10 +90,10 @@ class PipelineLogTest(unittest.TestCase):
         stats = PortStats(port="test")
         reader = PortReader("test", 115200, None, "unused", stats)
         reader._parse_line(
-            "I (123456) audio:   Adaptive playout: hold=27 catchup=9 sources=3"
+            "I (123456) audio:   PIPE v=1 dev=esp stage=audio part=playout hold=27 catchup=9 sources=3"
         )
         reader._parse_line(
-            "I (123457) audio:   RX queue depth/source: min=1 avg=4 max=7 (total now=12)"
+            "I (123457) audio:   PIPE v=1 dev=esp stage=audio_stats rx_q_min=1 rx_q_avg=4 rx_q_max=7 rx_q_total=12"
         )
 
         self.assertEqual(stats.last_adaptive, {"hold": 27, "catchup": 9, "sources": 3})
@@ -106,7 +106,7 @@ class PipelineLogTest(unittest.TestCase):
         stats = PortStats(port="test")
         reader = PortReader("test", 115200, None, "unused", stats)
         reader._parse_line(
-            "I (123456) audio:   Concealment: plc=111 grace_empty=98 conceal=30 "
+            "I (123456) audio:   PIPE v=1 dev=esp stage=audio part=playout plc=111 grace_empty=98 conceal=30 "
             "seq_gap=34 seq_reset=2 seq_stale=1"
         )
 
@@ -125,7 +125,7 @@ class PipelineLogTest(unittest.TestCase):
     def test_parses_legacy_concealment_line_without_loss_fields(self):
         stats = PortStats(port="test")
         reader = PortReader("test", 115200, None, "unused", stats)
-        reader._parse_line("I (123456) audio:   Concealment: plc=5 grace_empty=4")
+        reader._parse_line("I (123456) audio:   PIPE v=1 dev=esp stage=audio part=playout plc=5 grace_empty=4")
 
         self.assertEqual(stats.last_conceal, {"plc": 5, "grace_empty": 4})
 
@@ -676,8 +676,8 @@ class PipelineLogTest(unittest.TestCase):
     def test_incomplete_esp_telemetry_preserves_legacy_warn_and_fail(self):
         stats = PortStats(port="one", open_ok=True, lines=3)
         reader = PortReader("one", 115200, None, "unused", stats)
-        reader._parse_line("Audio pipe: tx_queued=10 tx_overwr=1 rx_from_nrf=5")
-        reader._parse_line("Audio pipe: tx_queued=12 tx_overwr=2 rx_from_nrf=7")
+        reader._parse_line("PIPE v=1 dev=esp stage=spi tx_q_ok=10 tx_overwr=1 rx_ok=5")
+        reader._parse_line("PIPE v=1 dev=esp stage=spi tx_q_ok=12 tx_overwr=2 rx_ok=7")
         reader._parse_line("PIPE v=1 dev=esp stage=espnow part=tx epoch_id=0x01 uptime_ms=100 tx_queue_full=0")
         self.assertIn("WARN (esp_tx_overwr+1)", _overall_health(stats))
         self.assertIn("telemetry unavailable", _overall_health(stats))
@@ -765,11 +765,11 @@ class PipelineLogTest(unittest.TestCase):
         stats = PortStats(port="test", open_ok=True, lines=2)
         reader = PortReader("test", 115200, None, "unused", stats)
         reader._parse_line(
-            "[E2E_ESP] tx=100 rx=80 gap_evt=8 gap_fr=10 reset_evt=0 "
+            "PIPE v=1 dev=esp stage=e2e tx=100 rx=80 gap_evt=8 gap_fr=10 reset_evt=0 "
             "recovered=4 effective_gap=6"
         )
         reader._parse_line(
-            "[E2E_ESP] tx=120 rx=98 gap_evt=12 gap_fr=15 reset_evt=0 "
+            "PIPE v=1 dev=esp stage=e2e tx=120 rx=98 gap_evt=12 gap_fr=15 reset_evt=0 "
             "recovered=7 effective_gap=8"
         )
 
@@ -787,17 +787,17 @@ class PipelineLogTest(unittest.TestCase):
     def test_e2e_recovery_keeps_legacy_logs_and_clears_health_when_repaired(self):
         legacy = PortStats(port="legacy")
         legacy_reader = PortReader("legacy", 115200, None, "unused", legacy)
-        legacy_reader._parse_line("[E2E_ESP] tx=10 rx=8 gap_evt=1 gap_fr=2 reset_evt=0")
+        legacy_reader._parse_line("PIPE v=1 dev=esp stage=e2e tx=10 rx=8 gap_evt=1 gap_fr=2 reset_evt=0")
         self.assertNotIn("recovered", legacy.last_e2e_esp)
 
         repaired = PortStats(port="test", open_ok=True, lines=2)
         repaired_reader = PortReader("test", 115200, None, "unused", repaired)
         repaired_reader._parse_line(
-            "[E2E_ESP] tx=100 rx=80 gap_evt=8 gap_fr=10 reset_evt=0 "
+            "PIPE v=1 dev=esp stage=e2e tx=100 rx=80 gap_evt=8 gap_fr=10 reset_evt=0 "
             "recovered=4 effective_gap=6"
         )
         repaired_reader._parse_line(
-            "[E2E_ESP] tx=120 rx=98 gap_evt=12 gap_fr=15 reset_evt=0 "
+            "PIPE v=1 dev=esp stage=e2e tx=120 rx=98 gap_evt=12 gap_fr=15 reset_evt=0 "
             "recovered=9 effective_gap=6"
         )
         self.assertEqual(
@@ -823,12 +823,12 @@ class PipelineLogTest(unittest.TestCase):
                 stats = PortStats(port="test", open_ok=True, lines=2)
                 reader = PortReader("test", 115200, None, "unused", stats)
                 reader._parse_line(
-                    f"[E2E_ESP] tx=100 rx=80 gap_evt=0 gap_fr={first[0]} "
+                    f"PIPE v=1 dev=esp stage=e2e tx=100 rx=80 gap_evt=0 gap_fr={first[0]} "
                     f"reset_evt=0 recovered={first[1]} "
                     f"effective_gap={max(first[0] - first[1], 0)}"
                 )
                 reader._parse_line(
-                    f"[E2E_ESP] tx=120 rx=98 gap_evt=1 gap_fr={last[0]} "
+                    f"PIPE v=1 dev=esp stage=e2e tx=120 rx=98 gap_evt=1 gap_fr={last[0]} "
                     f"reset_evt=0 recovered={last[1]} "
                     f"effective_gap={max(last[0] - last[1], 0)}"
                 )
@@ -844,17 +844,17 @@ class PipelineLogTest(unittest.TestCase):
         stats = PortStats(port="test", open_ok=True, lines=3)
         reader = PortReader("test", 115200, None, "unused", stats)
         reader._parse_line(
-            "[E2E_ESP] tx=100 rx=80 gap_evt=0 gap_fr=0 reset_evt=0 "
+            "PIPE v=1 dev=esp stage=e2e tx=100 rx=80 gap_evt=0 gap_fr=0 reset_evt=0 "
             "recovered=0 effective_gap=0"
         )
         # A late standalone current increments only the reorder/reset diagnostic.
         reader._parse_line(
-            "[E2E_ESP] tx=101 rx=81 gap_evt=0 gap_fr=0 reset_evt=1 "
+            "PIPE v=1 dev=esp stage=e2e tx=101 rx=81 gap_evt=0 gap_fr=0 reset_evt=1 "
             "recovered=0 effective_gap=0"
         )
         # The next expected current remains in order because last_seq did not regress.
         reader._parse_line(
-            "[E2E_ESP] tx=102 rx=82 gap_evt=0 gap_fr=0 reset_evt=1 "
+            "PIPE v=1 dev=esp stage=e2e tx=102 rx=82 gap_evt=0 gap_fr=0 reset_evt=1 "
             "recovered=0 effective_gap=0"
         )
 
@@ -868,11 +868,11 @@ class PipelineLogTest(unittest.TestCase):
         stats = PortStats(port="test", open_ok=True, lines=2)
         reader = PortReader("test", 115200, None, "unused", stats)
         reader._parse_line(
-            "[E2E_ESP] tx=100 rx=80 gap_evt=0 gap_fr=0 reset_evt=0 "
+            "PIPE v=1 dev=esp stage=e2e tx=100 rx=80 gap_evt=0 gap_fr=0 reset_evt=0 "
             "recovered=0 effective_gap=0"
         )
         reader._parse_line(
-            "[E2E_ESP] tx=102 rx=81 gap_evt=1 gap_fr=1 reset_evt=0 "
+            "PIPE v=1 dev=esp stage=e2e tx=102 rx=81 gap_evt=1 gap_fr=1 reset_evt=0 "
             "recovered=1 effective_gap=0"
         )
 

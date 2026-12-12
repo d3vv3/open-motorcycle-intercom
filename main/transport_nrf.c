@@ -24,7 +24,7 @@
 #include "mesh_intent.h"
 #include "runtime_channel_control.h"
 #include "transport_nrf_reconcile.h"
-#include "uart_bridge.h"
+#include "spi_bridge.h"
 
 static const char *TAG = "omi";
 
@@ -59,7 +59,7 @@ static _Atomic bool s_have_start_ack_generation = false;
 static uint8_t s_target_channel = MESH_CHANNEL_DEFAULT;
 static bool s_stop_required = false; /* Owned by main task (set_channel/tick). */
 
-static bool nrf_status_ready(const uart_bridge_status_t *status)
+static bool nrf_status_ready(const spi_bridge_status_t *status)
 {
     return omi_nrf_session_ready(atomic_load(&s_channel_confirmed), mesh_intent_enabled(),
                                  status != NULL, status != NULL ? status->mesh_state : 0,
@@ -76,14 +76,14 @@ static bool nrf_status_ready(const uart_bridge_status_t *status)
 
 static bool nrf_lc3_ready(void)
 {
-    uart_bridge_status_t status;
-    return uart_bridge_get_status(&status) == ESP_OK && nrf_status_ready(&status);
+    spi_bridge_status_t status;
+    return spi_bridge_get_status(&status) == ESP_OK && nrf_status_ready(&status);
 }
 
 uint8_t transport_nrf_node_id(void)
 {
-    uart_bridge_status_t status;
-    if (uart_bridge_get_status(&status) == ESP_OK) {
+    spi_bridge_status_t status;
+    if (spi_bridge_get_status(&status) == ESP_OK) {
         return status.node_id;
     }
 
@@ -173,7 +173,7 @@ esp_err_t transport_nrf_set_channel(uint8_t channel)
         atomic_store(&s_channel_confirmed, false);
         atomic_store(&g_mesh_active, false);
         audio_tx_cache_reset(&s_previous_audio);
-        uart_bridge_discard_pending_audio();
+        spi_bridge_discard_pending_audio();
         s_membership_observed = false;
         s_notification_head = s_notification_tail = 0;
         s_membership_generation++;
@@ -186,8 +186,8 @@ esp_err_t transport_nrf_set_channel(uint8_t channel)
 bool transport_nrf_active_role(bool *coordinator)
 {
     if (coordinator == NULL) return false;
-    uart_bridge_status_t status;
-    if (uart_bridge_get_status(&status) != ESP_OK || !nrf_status_ready(&status)) return false;
+    spi_bridge_status_t status;
+    if (spi_bridge_get_status(&status) != ESP_OK || !nrf_status_ready(&status)) return false;
     *coordinator = status.is_coordinator;
     return true;
 }
@@ -197,7 +197,7 @@ void transport_nrf_set_user_enabled(bool enabled)
     xSemaphoreTake(s_membership_mutex, portMAX_DELAY);
     mesh_intent_set(enabled);
     if (!enabled) atomic_store(&s_channel_confirmed, false);
-    if (!enabled) uart_bridge_discard_pending_audio();
+    if (!enabled) spi_bridge_discard_pending_audio();
     atomic_store(&s_enable_notification_pending, enabled);
     s_membership_generation++;
     s_notification_head = 0;
@@ -263,7 +263,7 @@ void transport_nrf_send_audio(const uint8_t *data, uint16_t len, bool active,
     if (mesh_intent_enabled() && nrf_lc3_ready()) {
         pipe->spi_attempts++;
         esp_err_t ret = bundle_encoded && audio_mesh_tx_epoch_allowed(mesh_epoch)
-                                        ? uart_bridge_send_audio_v2(bundle_buf, (uint16_t)bundle_len)
+                                        ? spi_bridge_send_audio_v2(bundle_buf, (uint16_t)bundle_len)
                                         : ESP_ERR_INVALID_SIZE;
         if (ret == ESP_OK) {
             pipe->bundle_tx++;
@@ -466,7 +466,7 @@ static void bridge_audio_callback(uint8_t src_id, const uint8_t *data, uint16_t 
     }
 }
 
-static void bridge_status_callback(const uart_bridge_status_t *status)
+static void bridge_status_callback(const spi_bridge_status_t *status)
 {
     bool user_enabled;
     bool logged_join = false;
@@ -509,7 +509,7 @@ static void bridge_status_callback(const uart_bridge_status_t *status)
 /**
  * @brief Callback for mesh events from nRF52840
  */
-static void bridge_event_callback(uart_bridge_event_t event, const uint8_t *data, uint16_t len)
+static void bridge_event_callback(spi_bridge_event_t event, const uint8_t *data, uint16_t len)
 {
     switch (event) {
     case BRIDGE_EVENT_MESH_READY:
@@ -561,11 +561,11 @@ static void bridge_event_callback(uart_bridge_event_t event, const uint8_t *data
 
 static void reconcile_mesh_state(int64_t now_ms)
 {
-    uart_bridge_status_t status;
-    if (uart_bridge_get_status(&status) != ESP_OK) {
+    spi_bridge_status_t status;
+    if (spi_bridge_get_status(&status) != ESP_OK) {
         atomic_store(&g_mesh_active, false);
         atomic_store(&s_channel_confirmed, false);
-        uart_bridge_discard_pending_audio();
+        spi_bridge_discard_pending_audio();
         if (s_status_observed) {
             reset_membership_tracking();
         }
@@ -609,17 +609,17 @@ static void reconcile_mesh_state(int64_t now_ms)
     if (s_reconcile_attempts < NRF_RECONCILE_MAX_ATTEMPTS) s_reconcile_attempts++;
     if (action == NRF_MESH_STOP) {
         atomic_store(&s_channel_confirmed, false);
-        uart_bridge_discard_pending_audio();
+        spi_bridge_discard_pending_audio();
     }
     uint8_t attempted_channel = s_target_channel;
     esp_err_t ret = action == NRF_MESH_START
-                         ? uart_bridge_mesh_enable(attempted_channel)
-                         : uart_bridge_mesh_disable();
+                         ? spi_bridge_mesh_enable(attempted_channel)
+                         : spi_bridge_mesh_disable();
     if (ret == ESP_OK) {
         if (action == NRF_MESH_STOP) s_stop_required = false;
         if (action == NRF_MESH_START) {
-            uart_bridge_status_t at_completion;
-            bool have_status = uart_bridge_get_status(&at_completion) == ESP_OK;
+            spi_bridge_status_t at_completion;
+            bool have_status = spi_bridge_get_status(&at_completion) == ESP_OK;
             atomic_store(&s_start_ack_generation, have_status ? at_completion.generation : 0);
             atomic_store(&s_have_start_ack_generation, have_status);
             atomic_store(&s_start_ack_at_us, esp_timer_get_time());
@@ -657,9 +657,9 @@ esp_err_t transport_nrf_init(void)
 void transport_nrf_attach(void)
 {
     atomic_store(&s_channel_confirmed, false);
-    uart_bridge_set_audio_callback(bridge_audio_callback);
-    uart_bridge_set_event_callback(bridge_event_callback);
-    uart_bridge_set_status_callback(bridge_status_callback);
+    spi_bridge_set_audio_callback(bridge_audio_callback);
+    spi_bridge_set_event_callback(bridge_event_callback);
+    spi_bridge_set_status_callback(bridge_status_callback);
 
     atomic_store(&g_mesh_active, false);
     transport_nrf_reset_reconciliation();

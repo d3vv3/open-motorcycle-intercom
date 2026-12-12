@@ -1,6 +1,7 @@
+use super::async_support::{finish_after_two_pending as finish, poll};
 use core::future::Future;
 use core::pin::{pin, Pin};
-use core::task::{Context, Poll, Waker};
+use core::task::{Context, Poll};
 use std::vec::Vec;
 
 use crate::platform::{Effect, Integration, Platform, Reply};
@@ -153,18 +154,6 @@ impl RxPlatform for PendingIo {
         0
     }
 }
-fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
-    future.poll(&mut Context::from_waker(Waker::noop()))
-}
-fn finish<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    assert!(poll(future.as_mut()).is_pending());
-    assert!(poll(future.as_mut()).is_pending());
-    match poll(future.as_mut()) {
-        Poll::Ready(value) => value,
-        Poll::Pending => panic!("send did not finish on third poll"),
-    }
-}
 fn active() -> Runtime {
     let mut r = Runtime::default();
     r.membership.state = State::Active;
@@ -233,11 +222,18 @@ fn all_five_wrappers_forward_pending_radio_and_join_dispatch() {
                         finish(p.dispatch_membership_async(MembershipEffect::JoinRequest, &mut r)),
                         result == 0
                     );
-                    assert_eq!(r.tx_send_packet(4, &[1, 2, 3, 4, 5], &mut p), result);
+                    assert_eq!(
+                        crate::test_support::finish(r.tx_send_packet_async(
+                            4,
+                            &[1, 2, 3, 4, 5],
+                            &mut p
+                        )),
+                        result
+                    );
                 }
                 assert_eq!(
                     (io.async_calls, io.completed, io.cancelled, io.sync_calls),
-                    (2, 2, 0, 1)
+                    (3, 3, 0, 0)
                 );
                 assert_eq!(io.frames.len(), 3);
                 assert_eq!(io.frames[1][1], 15);
@@ -260,15 +256,15 @@ fn packet_validation_and_missing_sync_clock_do_not_await() {
         ..PendingIo::default()
     };
     assert_eq!(
-        crate::corefuture::ready(r.tx_send_sync_async(&mut io)),
+        crate::test_support::finish(r.tx_send_sync_async(&mut io)),
         EAGAIN
     );
     assert_eq!(
-        crate::corefuture::ready(r.tx_send_packet_ex_async(1, &[], 0, 0, 1, 2, &mut io)),
+        crate::test_support::finish(r.tx_send_packet_ex_async(1, &[], 0, 0, 1, 2, &mut io)),
         crate::runtime::EINVAL
     );
     assert_eq!(
-        crate::corefuture::ready(r.tx_send_packet_ex_async(4, &[0; 201], 0, 0, 1, 2, &mut io)),
+        crate::test_support::finish(r.tx_send_packet_ex_async(4, &[0; 201], 0, 0, 1, 2, &mut io)),
         crate::protocol_tx::EMSGSIZE
     );
     assert_eq!(
@@ -403,12 +399,12 @@ fn identical_codes_preserve_all_dispositions_through_five_wrappers() {
                 let expected = RadioSendResult { code: EAGAIN, disposition };
                 {
                     let mut p = $wrapper(&mut io);
-                    assert_eq!(crate::corefuture::ready(r.tx_send_packet_ex_classified_impl::<false>(4, &[1, 2], 2, 3, 1, 7, &mut p)), expected);
-                    assert_eq!(finish(r.tx_send_packet_ex_classified_impl::<true>(4, &[1, 2], 2, 3, 1, 7, &mut p)), expected);
-                    assert_eq!(r.tx_send_packet_ex(4, &[1, 2], 2, 3, 1, 7, &mut p), EAGAIN);
+                    assert_eq!(crate::test_support::finish(r.tx_send_packet_ex_classified_impl(4, &[1, 2], 2, 3, 1, 7, &mut p)), expected);
+                    assert_eq!(finish(r.tx_send_packet_ex_classified_impl(4, &[1, 2], 2, 3, 1, 7, &mut p)), expected);
+                    assert_eq!(crate::test_support::finish(r.tx_send_packet_ex_async(4, &[1, 2], 2, 3, 1, 7, &mut p)), EAGAIN);
                     assert_eq!(finish(r.tx_send_packet_ex_async(4, &[1, 2], 2, 3, 1, 7, &mut p)), EAGAIN);
                 }
-                assert_eq!((io.io.sync_calls, io.io.async_calls, io.io.completed), (2, 2, 2));
+                assert_eq!((io.io.sync_calls, io.io.async_calls, io.io.completed), (0, 4, 4));
                 assert_eq!(io.io.frames, std::vec![std::vec![w::VERSION, 4, 1, 7, 2, 3, 1, 2, 0, 1, 2]; 4]);
             }
         };
@@ -435,19 +431,9 @@ fn classified_defaults_preserve_legacy_async_override_and_sync_selection() {
         code: EAGAIN,
         disposition: SubmissionDisposition::Unknown,
     };
-    assert_eq!(
-        crate::corefuture::ready(crate::corefuture::radio_send_classified::<false>(
-            &mut io, packet
-        )),
-        expected
-    );
+    assert_eq!(io.radio_send_classified(packet), expected);
     assert_eq!((io.sync_calls, io.async_calls), (1, 0));
-    assert_eq!(
-        finish(crate::corefuture::radio_send_classified::<true>(
-            &mut io, packet
-        )),
-        expected
-    );
+    assert_eq!(finish(io.radio_send_classified_async(packet)), expected);
     assert_eq!((io.sync_calls, io.async_calls, io.completed), (1, 1, 1));
 
     let mut immediate = ImmediateIo(PendingIo {
@@ -455,7 +441,7 @@ fn classified_defaults_preserve_legacy_async_override_and_sync_selection() {
         ..PendingIo::default()
     });
     assert_eq!(
-        crate::corefuture::ready(immediate.radio_send_classified_async(packet)),
+        crate::test_support::finish(immediate.radio_send_classified_async(packet)),
         expected
     );
     assert_eq!((immediate.0.sync_calls, immediate.0.async_calls), (1, 0));
@@ -471,8 +457,8 @@ fn classified_validation_is_not_submitted_without_awaiting_radio() {
         (4, &[0; 201][..], crate::protocol_tx::EMSGSIZE),
     ] {
         assert_eq!(
-            crate::corefuture::ready(
-                r.tx_send_packet_ex_classified_impl::<true>(t, payload, 0, 0, 1, 2, &mut io)
+            crate::test_support::finish(
+                r.tx_send_packet_ex_classified_impl(t, payload, 0, 0, 1, 2, &mut io)
             ),
             RadioSendResult {
                 code,
@@ -482,7 +468,7 @@ fn classified_validation_is_not_submitted_without_awaiting_radio() {
     }
     io.integration = Integration::NotIntegrated;
     assert_eq!(
-        crate::corefuture::ready(r.tx_send_packet_ex_classified_impl::<true>(
+        crate::test_support::finish(r.tx_send_packet_ex_classified_impl(
             4,
             &[],
             0,
@@ -503,7 +489,7 @@ fn classified_validation_is_not_submitted_without_awaiting_radio() {
 }
 
 #[test]
-fn local_audio_projects_code_even_when_fault_was_accepted() {
+fn local_audio_defers_only_proven_budget_rejections() {
     for disposition in [
         SubmissionDisposition::Accepted,
         SubmissionDisposition::NotSubmitted,
@@ -518,13 +504,18 @@ fn local_audio_projects_code_even_when_fault_was_accepted() {
                 0
             );
             finish(r.audio_slot_tx_handler_async(1, 1, &mut FullAudioPlatform(&mut io)));
-            assert_eq!(r.audio_state.tx_tail, 1);
+            let deferred = disposition == SubmissionDisposition::NotSubmitted && code == EAGAIN;
+            assert_eq!(r.audio_state.tx_tail, u8::from(!deferred));
+            assert_eq!(
+                r.audio_state.counters.local_prefit_no_time,
+                u32::from(deferred)
+            );
             assert_eq!(r.audio_state.counters.rf_audio_try, 1);
             assert_eq!(r.audio_state.counters.rf_audio_ok, 0);
-            assert_eq!(r.audio_state.counters.rf_audio_fail, 1);
+            assert_eq!(r.audio_state.counters.rf_audio_fail, u32::from(!deferred));
             assert_eq!(r.audio_state.counters.tx_count, 0);
             assert_eq!(r.audio_state.counters.bundle_tx, 0);
-            assert_eq!(r.protocol.stat_tx_fail, 1);
+            assert_eq!(r.protocol.stat_tx_fail, u32::from(!deferred));
             assert_eq!((io.io.sync_calls, io.io.async_calls), (0, 1));
         }
     }
@@ -563,7 +554,15 @@ fn default_optional_audio_preserves_single_request_after_proven_rejection() {
         initial_seq
     );
     assert_eq!(io.io.frames[0].len(), 161);
-    assert_eq!(r.audio_state.counters.rf_audio_fail, 1);
+    assert_eq!(r.audio_state.counters.rf_audio_fail, 0);
+    assert_eq!(r.audio_state.tx_depth(), 1);
+    io.io.result = 0;
+    io.disposition = SubmissionDisposition::Accepted;
+    finish(r.audio_slot_tx_handler_async(1, 2, &mut FullAudioPlatform(&mut io)));
+    assert_eq!(io.io.async_calls, 2);
+    assert_eq!(&io.io.frames[0][9..], &io.io.frames[1][9..]);
+    assert_eq!(r.audio_state.tx_depth(), 0);
+    assert_eq!(r.audio_state.counters.rf_audio_ok, 1);
 }
 
 #[test]
@@ -683,7 +682,7 @@ fn cancelled_forward_retains_source_pre_send_dequeue() {
     assert_eq!(r.protocol.control_turn, 1);
     assert_eq!(r.protocol.stat_tx_fail, 0);
     assert_eq!(io.cancelled, 1);
-    crate::corefuture::ready(r.tx_control_handler_async(9, &mut io));
+    crate::test_support::finish(r.tx_control_handler_async(9, &mut io));
     assert_eq!(io.async_calls, 1);
 }
 
@@ -708,7 +707,7 @@ fn join_timer_guards_consumption_and_post_send_retry_effects() {
             ..token
         };
         assert_eq!(
-            crate::corefuture::ready(r.handle_async(Event::Timer(stale), &mut p)),
+            crate::test_support::finish(r.handle_async(Event::Timer(stale), &mut p)),
             0
         );
         let early = TimerToken {
@@ -717,7 +716,7 @@ fn join_timer_guards_consumption_and_post_send_retry_effects() {
         };
         r.timers[Timer::Join as usize] = Some(early);
         assert_eq!(
-            crate::corefuture::ready(r.handle_async(Event::Timer(early), &mut p)),
+            crate::test_support::finish(r.handle_async(Event::Timer(early), &mut p)),
             0
         );
         assert_eq!(r.timer(Timer::Join), Some(early));
@@ -750,22 +749,24 @@ fn join_timer_guards_consumption_and_post_send_retry_effects() {
 }
 
 #[test]
-fn unowned_join_uses_scripted_sync_effect_and_sync_join_never_polls_async() {
+fn unowned_join_is_scripted_and_owned_join_awaits_radio() {
     let mut r = active();
     r.membership.state = State::Joining;
     let mut io = PendingIo {
         owned_tx: false,
         ..PendingIo::default()
     };
-    crate::corefuture::ready(
+    crate::test_support::finish(
         r.membership_handle_async(Input::JoinWork, &mut CombinedMembershipPlatform(&mut io)),
     )
     .unwrap();
     assert_eq!(r.protocol.join_attempts, 1);
     assert_eq!((io.async_calls, io.sync_calls), (0, 0));
-    r.membership_handle(Input::JoinWork, &mut CombinedFullTxPlatform(&mut io))
-        .unwrap();
-    assert_eq!((io.async_calls, io.sync_calls), (0, 1));
+    crate::test_support::finish(
+        r.membership_handle_async(Input::JoinWork, &mut CombinedFullTxPlatform(&mut io)),
+    )
+    .unwrap();
+    assert_eq!((io.async_calls, io.sync_calls), (1, 0));
     assert_eq!(r.protocol.join_attempts, 2);
 }
 
@@ -1022,15 +1023,15 @@ fn async_entrypoints_preserve_missing_hook_injection_and_initialization_guards()
     let mut p = MissingHook;
     assert_eq!(r.init(&mut p), ENOTSUP);
     r.request_start(7, 1, &mut p);
-    crate::corefuture::ready(r.command_work_handler_async(&mut p));
+    crate::test_support::finish(r.command_work_handler_async(&mut p));
     assert_eq!(r.membership.state, State::Idle);
     let membership = active().membership;
     assert_eq!(
-        crate::corefuture::ready(r.handle_async(Event::InjectMembership(membership), &mut p)),
+        crate::test_support::finish(r.handle_async(Event::InjectMembership(membership), &mut p)),
         ENOTSUP
     );
     assert_eq!(
-        crate::corefuture::ready(r.handle_async(Event::Membership(membership), &mut p)),
+        crate::test_support::finish(r.handle_async(Event::Membership(membership), &mut p)),
         ENOTSUP
     );
     let token = TimerToken {
@@ -1040,13 +1041,13 @@ fn async_entrypoints_preserve_missing_hook_injection_and_initialization_guards()
     };
     r.timers[Timer::Join as usize] = Some(token);
     assert_eq!(
-        crate::corefuture::ready(r.handle_async(Event::Timer(token), &mut p)),
+        crate::test_support::finish(r.handle_async(Event::Timer(token), &mut p)),
         ENOTSUP
     );
     assert_eq!(r.timer(Timer::Join), Some(token));
     let mut p = crate::platform::NotIntegrated;
     assert_eq!(
-        crate::corefuture::ready(r.membership_handle_async(Input::JoinWork, &mut p)),
+        crate::test_support::finish(r.membership_handle_async(Input::JoinWork, &mut p)),
         Err(crate::protocol_membership::Error::NotIntegrated)
     );
 }
@@ -1084,85 +1085,4 @@ impl AdaptivePlatform for ImmediateIo {
     fn radio_send(&mut self, packet: RadioSend<'_>) -> i32 {
         self.0.radio_send(packet)
     }
-}
-#[test]
-fn default_async_hook_is_immediate_and_matches_sync_packet_bytes_and_effects() {
-    for result in [0, -5] {
-        let mut sync = active();
-        let mut awaited = active();
-        let mut io = ImmediateIo(PendingIo {
-            result,
-            ..PendingIo::default()
-        });
-        let mut reference = ImmediateIo(PendingIo {
-            result,
-            ..PendingIo::default()
-        });
-        assert_eq!(
-            sync.tx_send_packet_ex(4, &[1, 2, 3, 4, 5], 2, 3, 4, 5, &mut reference),
-            crate::corefuture::ready(awaited.tx_send_packet_ex_async(
-                4,
-                &[1, 2, 3, 4, 5],
-                2,
-                3,
-                4,
-                5,
-                &mut io
-            ))
-        );
-        assert_eq!(
-            sync.tx_send_packet(4, &[1, 2, 3, 4, 5], &mut reference),
-            crate::corefuture::ready(awaited.tx_send_packet_async(4, &[1, 2, 3, 4, 5], &mut io))
-        );
-        assert_eq!(
-            sync.tx_send_join_request(&mut reference),
-            crate::corefuture::ready(awaited.tx_send_join_request_async(&mut io))
-        );
-        assert_eq!(
-            sync.tx_send_sync(&mut reference),
-            crate::corefuture::ready(awaited.tx_send_sync_async(&mut io))
-        );
-        sync.tx_queue_control(14, &[0; w::Topology::SIZE]);
-        awaited.tx_queue_control(14, &[0; w::Topology::SIZE]);
-        sync.tx_control_handler(1, &mut reference);
-        crate::corefuture::ready(awaited.tx_control_handler_async(1, &mut io));
-        assert_eq!(io.0.frames, reference.0.frames);
-        assert_eq!(awaited.protocol.tx_seq, sync.protocol.tx_seq);
-        assert_eq!(
-            awaited.protocol.last_sync_time,
-            sync.protocol.last_sync_time
-        );
-        assert_eq!(awaited.protocol.stat_tx_fail, sync.protocol.stat_tx_fail);
-        assert_eq!(awaited.session.control_ring, sync.session.control_ring);
-        assert_eq!(awaited.session.control_tail, sync.session.control_tail);
-        assert_eq!(io.0.async_calls, 0);
-    }
-}
-
-#[test]
-fn synchronous_physical_apis_never_poll_backend_async_override() {
-    let mut r = valid_sync();
-    let mut io = PendingIo::default();
-    r.tx_send_packet_ex(4, &[1, 2, 3, 4, 5], 0, 0, 1, 2, &mut io);
-    r.tx_send_packet(4, &[1, 2, 3, 4, 5], &mut io);
-    r.tx_send_join_request(&mut io);
-    assert_eq!(r.tx_send_sync(&mut io), 0);
-    assert_eq!(io.frames.len(), 4);
-    let packet = w::decode(&io.frames[3], 200).unwrap();
-    assert_eq!(packet.header.packet_type, 17);
-    let sync = w::SyncV3::decode(packet.payload).unwrap();
-    assert_eq!((sync.term, sync.member_count, sync.leader_id), (1, 1, 1));
-    r.tx_queue_priority(16, &[42]);
-    r.tx_control_handler(1, &mut io);
-    r.audio_send_v2(&bundle(false), &mut FullAudioPlatform(&mut io));
-    r.audio_slot_tx_handler(1, 1, &mut io);
-    r.audio_test_transmit_probe(&bundle(false), 13, 0, 0, &mut io);
-    r.membership.state = State::Joining;
-    r.membership_handle(Input::JoinWork, &mut FullProtocolPlatform(&mut io))
-        .unwrap();
-    r.membership.state = State::Active;
-    r.stop(&mut FullProtocolPlatform(&mut io));
-    assert_eq!(io.async_calls, 0);
-    assert_eq!(io.cancelled, 0);
-    assert_eq!(io.sync_calls, 9);
 }
