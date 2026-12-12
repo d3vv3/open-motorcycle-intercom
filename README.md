@@ -217,12 +217,12 @@ For the optional XIAO nRF52840 firmware, build the Rust crate with its pinned to
 (see [getting started](docs/getting_started.md#build-the-nrf-firmware)):
 
 ```bash
-(cd rust/nrf-embassy-firmware &&
+(cd rust/firmware &&
   cargo build --locked --release --target thumbv7em-none-eabihf)
 
-python3 tools/migration/nrf_proof.py \
-  rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware \
-  rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2
+python3 tools/release/nrf_uf2.py \
+  rust/target/thumbv7em-none-eabihf/release/openhelmet-firmware \
+  rust/target/thumbv7em-none-eabihf/release/openhelmet-firmware.uf2
 ```
 
 ### Recovery and Flashing

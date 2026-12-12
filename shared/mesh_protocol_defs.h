@@ -4,7 +4,7 @@
  *
  * These definitions are shared by both transports:
  *   - ESP-NOW build  (components/mesh/include/mesh.h)
- *   - nRF52840/ESB   (Rust port in rust/nrf-embassy and rust/openhelmet-wire;
+ *   - nRF52840/ESB   (Rust port in rust/protocol and rust/wire;
  *                     keep it byte-identical when changing this file)
  *
  * Only definitions that MUST be byte-identical on the wire live here. Anything

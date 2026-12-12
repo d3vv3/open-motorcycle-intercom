@@ -26,11 +26,11 @@ import zipfile
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tools.migration import nrf_proof
+from tools.release import nrf_uf2
 
 ROOT = Path(__file__).resolve().parents[2]
 ESP_IMAGE = "espressif/idf@sha256:8ac794c57fd4cac246cb8d2ada4002fa26337ac7df683047b5b83743dbedb6b7"
-NRF_FIRMWARE = "rust/nrf-embassy-firmware"
+NRF_FIRMWARE = "rust/firmware"
 NRF_TARGET = "thumbv7em-none-eabihf"
 PROFILE = "esp32s31"
 RELEASE_DEFAULTS = "sdkconfig.release.esp32s31.defaults"
@@ -273,10 +273,12 @@ def package(source: Path, esp: Path, nrf: Path, provenance: Path, output: Path,
     if profile != PROFILE:
         raise ValueError(f"Unsupported release profile: {profile}")
     description, flasher = validate_esp(esp, profile, version, None if prebuilt else sha)
-    uf2 = required(nrf / "zephyr.uf2")
+    # Older prebuilt bundles used zephyr.*. Never mix the two pairs.
+    stem = "firmware" if any((nrf / f"firmware.{ext}").exists() for ext in ("elf", "uf2")) or not prebuilt else "zephyr"
+    uf2 = required(nrf / f"{stem}.uf2")
     uf2_info = validate_uf2(uf2)
     nrf_payload = uf2_payload(uf2)
-    nrf_elf = required(nrf / "zephyr.elf")
+    nrf_elf = required(nrf / f"{stem}.elf")
     if not prebuilt:
         # build.rs renders these rows into .integration_metadata from OMI_FIRMWARE_VERSION/OMI_GIT_SHA.
         identity = f"version={version}\nsource_sha={sha}\n".encode()
@@ -300,7 +302,7 @@ def package(source: Path, esp: Path, nrf: Path, provenance: Path, output: Path,
     readme += f"\nESP32-S31 built-in USB JTAG (matching preview IDF OpenOCD):\n\n```sh\nopenocd -f board/esp32s31-builtin.cfg -c '{openocd}; reset run; shutdown'\n```\n"
     readme += "\nCopy the paired application UF2 to the XIAO bootloader drive. Do not erase or replace the nRF bootloader.\n"
     files["README.md"] = readme.encode()
-    debug = {"esp/omi.elf": required(esp / "omi.elf"), "nrf/zephyr.elf": nrf_elf,
+    debug = {"esp/omi.elf": required(esp / "omi.elf"), "nrf/firmware.elf": nrf_elf,
              "provenance/project_description.json": required(esp / "project_description.json")}
     for path in sorted(provenance.rglob("*")):
         if path.is_file():
@@ -373,7 +375,7 @@ def docker(image: str, scratch: Path, script: str, env: dict | None = None) -> N
 
 def cargo_nrf(scratch: Path, version: str, sha: str) -> None:
     """Build the Embassy nRF firmware from the archived source with the host rustup toolchain
-    pinned by rust/nrf-embassy-firmware/rust-toolchain.toml; outputs keep the zephyr.* names."""
+    pinned by rust/rust-toolchain.toml."""
     crate = scratch / "source" / NRF_FIRMWARE
     env = {**os.environ, "OMI_FIRMWARE_VERSION": version, "OMI_GIT_SHA": sha, "CARGO_TARGET_DIR": str(scratch / "nrf-target")}
     argv = ["cargo", "build", "--locked", "--release", "--target", NRF_TARGET]
@@ -381,11 +383,11 @@ def cargo_nrf(scratch: Path, version: str, sha: str) -> None:
     subprocess.run(argv, cwd=crate, env=env, check=True)
     rustc = subprocess.run(["rustc", "-vV"], cwd=crate, env=env, check=True, capture_output=True, text=True).stdout
     (scratch / "provenance/rustc-version.txt").write_text(rustc)
-    shutil.copyfile(crate / "Cargo.lock", scratch / "provenance/Cargo.lock")
-    elf = required(scratch / "nrf-target" / NRF_TARGET / "release/nrf-embassy-firmware")
+    shutil.copyfile(crate.parent / "Cargo.lock", scratch / "provenance/Cargo.lock")
+    elf = required(scratch / "nrf-target" / NRF_TARGET / "release/openhelmet-firmware")
     (scratch / "nrf").mkdir()
-    (scratch / "nrf/zephyr.elf").write_bytes(elf)
-    (scratch / "nrf/zephyr.uf2").write_bytes(nrf_proof.elf_to_uf2(elf))
+    (scratch / "nrf/firmware.elf").write_bytes(elf)
+    (scratch / "nrf/firmware.uf2").write_bytes(nrf_uf2.elf_to_uf2(elf))
 
 
 def build(scratch: Path, version: str, sha: str, esp_image: str) -> None:
@@ -438,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--esp-image", help="Override the digest-pinned ESP-IDF image")
     parser.add_argument("--work-dir", type=Path, help="Empty scratch directory to retain after success or failure; no automatic reuse")
     parser.add_argument("--prebuilt-esp", type=Path, help="Verified ESP-IDF build directory to package instead of building (with --prebuilt-nrf)")
-    parser.add_argument("--prebuilt-nrf", type=Path, help="Directory holding the verified nRF zephyr.elf and zephyr.uf2 to package instead of building")
+    parser.add_argument("--prebuilt-nrf", type=Path, help="Directory holding verified firmware.elf and firmware.uf2 (legacy zephyr.* accepted)")
     args = parser.parse_args(argv)
     if bool(args.prebuilt_esp) != bool(args.prebuilt_nrf):
         parser.error("--prebuilt-esp and --prebuilt-nrf go together")
