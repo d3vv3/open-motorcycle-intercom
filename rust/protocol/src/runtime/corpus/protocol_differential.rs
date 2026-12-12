@@ -493,7 +493,7 @@ struct FaultedProtocol {
     calls: Vec<Effect>,
 }
 impl FaultedProtocol {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut backend = Joint::new();
         backend.full_tx = true;
         backend.full_audio = true;
@@ -509,7 +509,7 @@ impl FaultedProtocol {
             calls: Vec::new(),
         }
     }
-    fn hardware() -> Self {
+    pub(super) fn hardware() -> Self {
         let mut p = Self::new();
         p.integration = Integration::HardwareUnqualified;
         p.backend.integration = Integration::HardwareUnqualified;

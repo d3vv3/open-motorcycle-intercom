@@ -816,8 +816,7 @@ impl Runtime {
 }
 
 #[cfg(test)]
-#[path = "membership_tests.rs"]
-mod membership_tests;
+mod corpus;
 
 #[cfg(test)]
 mod tests {

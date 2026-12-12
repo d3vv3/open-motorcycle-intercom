@@ -1,6 +1,7 @@
-use core::future::{poll_fn, Future};
-use core::pin::{pin, Pin};
-use core::task::{Context, Poll, Waker};
+use super::async_support::{finish_after_two_pending as finish, poll};
+use core::future::poll_fn;
+use core::pin::pin;
+use core::task::Poll;
 use std::{cell::RefCell, rc::Rc, vec::Vec};
 
 use crate::platform::{Effect, Integration, Platform, Reply};
@@ -219,18 +220,6 @@ fn replay_admission_blocks_evicted_audio_and_accepts_relay_first_and_restart() {
     assert_eq!(r.audio_state.counters().audio_fwd, before + 2);
 }
 
-fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
-    future.poll(&mut Context::from_waker(Waker::noop()))
-}
-fn finish<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    assert!(poll(future.as_mut()).is_pending());
-    assert!(poll(future.as_mut()).is_pending());
-    match poll(future.as_mut()) {
-        Poll::Ready(result) => result,
-        Poll::Pending => panic!("delivery did not complete"),
-    }
-}
 fn assert_result(r: &Runtime, result: i64, relay: bool) {
     let counters = r.audio_state.counters();
     assert_eq!(counters.bundle_rx, 1);

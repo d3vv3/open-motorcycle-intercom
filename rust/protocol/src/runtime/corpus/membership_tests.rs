@@ -1,32 +1,29 @@
 use super::*;
-use crate::protocol_membership::{
+pub(super) use crate::protocol_membership::{
     IdentityValue, Input, MembershipEffect as M, MembershipPlatform, ProtocolState,
 };
-use openhelmet_mesh::{adaptive as a, core as c};
-use openhelmet_wire::mesh::{self as wire, Header};
-use std::{vec, vec::Vec};
+pub(super) use openhelmet_mesh::{adaptive as a, core as c};
+pub(super) use openhelmet_wire::mesh::{self as wire, Header};
+pub(super) use std::{vec, vec::Vec};
 
-#[path = "adaptive_tests.rs"]
-mod adaptive_tests;
-
-fn p32(v: &mut Vec<u8>, n: u32) {
+pub(super) fn p32(v: &mut Vec<u8>, n: u32) {
     v.extend(n.to_le_bytes());
 }
-fn p64(v: &mut Vec<u8>, n: u64) {
+pub(super) fn p64(v: &mut Vec<u8>, n: u64) {
     v.extend(n.to_le_bytes());
 }
-fn ident(v: &mut Vec<u8>, n: IdentityValue) {
+pub(super) fn ident(v: &mut Vec<u8>, n: IdentityValue) {
     v.push(n.address_len);
     v.extend(n.address);
 }
-fn slots(v: &mut Vec<u8>, s: c::SlotMap) {
+pub(super) fn slots(v: &mut Vec<u8>, s: c::SlotMap) {
     v.push(s.slot_count);
     v.extend(s.slot_ids);
     v.push(s.active_speaker_count);
     v.extend(s.active_speaker_ids);
     v.extend(s.relay_masks);
 }
-fn adaptive(v: &mut Vec<u8>, s: a::Snapshot) {
+pub(super) fn adaptive(v: &mut Vec<u8>, s: a::Snapshot) {
     v.extend([s.local_id, s.leader_id, s.members]);
     p32(v, s.term);
     p32(v, s.leader_since_ms);
@@ -91,14 +88,14 @@ fn adaptive(v: &mut Vec<u8>, s: a::Snapshot) {
     }
     v.extend([s.queue_head, s.queue_count]);
 }
-fn dedupe(v: &mut Vec<u8>, d: &Dedupe) {
+pub(super) fn dedupe(v: &mut Vec<u8>, d: &Dedupe) {
     let s = d.snapshot();
     for k in s.entries {
         v.extend([k.packet_type, k.src_id, k.seq, k.valid as u8]);
     }
     v.push(s.next);
 }
-fn snapshot(v: &mut Vec<u8>, r: &Runtime) {
+pub(super) fn snapshot(v: &mut Vec<u8>, r: &Runtime) {
     let m = r.membership;
     v.extend([
         b'S',
@@ -172,16 +169,16 @@ fn snapshot(v: &mut Vec<u8>, r: &Runtime) {
     v.push(r.membership_bridge_peer_count());
 }
 
-struct Simulation {
-    bytes: Vec<u8>,
-    now: i64,
-    bind_mask: u8,
-    bind_index: u8,
-    sequence: bool,
-    logs: bool,
+pub(super) struct Simulation {
+    pub(super) bytes: Vec<u8>,
+    pub(super) now: i64,
+    pub(super) bind_mask: u8,
+    pub(super) bind_index: u8,
+    pub(super) sequence: bool,
+    pub(super) logs: bool,
 }
 impl Simulation {
-    fn e(&mut self, id: u8) {
+    pub(super) fn e(&mut self, id: u8) {
         self.bytes.extend([b'E', id]);
     }
 }
@@ -335,9 +332,9 @@ impl MembershipPlatform for Simulation {
 }
 
 #[derive(Clone, Copy)]
-struct Op([u8; 80]);
+pub(super) struct Op(pub(super) [u8; 80]);
 impl Op {
-    fn new(code: u8, now: i64) -> Self {
+    pub(super) fn new(code: u8, now: i64) -> Self {
         let mut x = [0; 80];
         x[0] = code;
         x[8..16].copy_from_slice(&now.to_le_bytes());
@@ -346,23 +343,23 @@ impl Op {
         x[70] = 1;
         Self(x)
     }
-    fn arg(mut self, n: usize, x: u8) -> Self {
+    pub(super) fn arg(mut self, n: usize, x: u8) -> Self {
         self.0[n] = x;
         self
     }
-    fn term(mut self, term: u32) -> Self {
+    pub(super) fn term(mut self, term: u32) -> Self {
         self.0[16..20].copy_from_slice(&term.to_le_bytes());
         self
     }
-    fn identity(mut self, id: wire::Identity) -> Self {
+    pub(super) fn identity(mut self, id: wire::Identity) -> Self {
         id.encode(&mut self.0[20..27]).unwrap();
         self
     }
-    fn addr(mut self, address: [u8; 5]) -> Self {
+    pub(super) fn addr(mut self, address: [u8; 5]) -> Self {
         self.0[36..41].copy_from_slice(&address);
         self
     }
-    fn packet(kind: u8, source: u8, seq: u8, payload: &[u8], now: i64) -> Self {
+    pub(super) fn packet(kind: u8, source: u8, seq: u8, payload: &[u8], now: i64) -> Self {
         let mut x = Self::new(11, now);
         let h = Header {
             version: 5,
@@ -378,13 +375,13 @@ impl Op {
         x
     }
 }
-fn g32(x: &[u8]) -> u32 {
+pub(super) fn g32(x: &[u8]) -> u32 {
     u32::from_le_bytes(x[..4].try_into().unwrap())
 }
-fn g64(x: &[u8]) -> i64 {
+pub(super) fn g64(x: &[u8]) -> i64 {
     i64::from_le_bytes(x[..8].try_into().unwrap())
 }
-fn run_op(r: &mut Runtime, p: &mut Simulation, op: Op) {
+pub(super) fn run_op(r: &mut Runtime, p: &mut Simulation, op: Op) {
     let x = op.0;
     p.now = g64(&x[8..]);
     p.bind_mask = x[68];
@@ -574,19 +571,19 @@ fn run_op(r: &mut Runtime, p: &mut Simulation, op: Op) {
     r.apply_membership_snapshot(s);
 }
 
-fn local() -> wire::Identity {
+pub(super) fn local() -> wire::Identity {
     wire::Identity {
         address_len: 5,
         address: [1, 2, 3, 4, 5, 0],
     }
 }
-fn remote(n: u8) -> wire::Identity {
+pub(super) fn remote(n: u8) -> wire::Identity {
     wire::Identity {
         address_len: 5,
         address: [n, 2, 3, 4, 5, 0],
     }
 }
-fn seed(state: u8, role: u8, count: u8, now: i64) -> Op {
+pub(super) fn seed(state: u8, role: u8, count: u8, now: i64) -> Op {
     Op::new(1, now)
         .arg(1, state)
         .arg(2, role)
@@ -598,7 +595,7 @@ fn seed(state: u8, role: u8, count: u8, now: i64) -> Op {
         .identity(local())
         .addr([1, 2, 3, 4, 5])
 }
-fn peer(index: u8, id: u8, announced: bool, now: i64) -> Op {
+pub(super) fn peer(index: u8, id: u8, announced: bool, now: i64) -> Op {
     Op::new(2, now)
         .arg(1, index)
         .arg(2, id)
@@ -607,7 +604,7 @@ fn peer(index: u8, id: u8, announced: bool, now: i64) -> Op {
         .arg(5, announced as u8)
         .addr([id, 2, 3, 4, 5])
 }
-fn join(origin: wire::Identity, capabilities: u8, seq: u8, now: i64) -> Op {
+pub(super) fn join(origin: wire::Identity, capabilities: u8, seq: u8, now: i64) -> Op {
     let mut payload = [0; wire::JoinV3::SIZE];
     wire::JoinV3 {
         origin,
@@ -618,7 +615,14 @@ fn join(origin: wire::Identity, capabilities: u8, seq: u8, now: i64) -> Op {
     .unwrap();
     Op::packet(15, 0, seq, &payload, now)
 }
-fn ack(target: wire::Identity, node: u8, slot: u8, leader: u8, term: u32, now: i64) -> Op {
+pub(super) fn ack(
+    target: wire::Identity,
+    node: u8,
+    slot: u8,
+    leader: u8,
+    term: u32,
+    now: i64,
+) -> Op {
     let mut payload = [0; wire::JoinAckV3::SIZE];
     wire::JoinAckV3 {
         target,
@@ -632,7 +636,7 @@ fn ack(target: wire::Identity, node: u8, slot: u8, leader: u8, term: u32, now: i
     .unwrap();
     Op::packet(16, leader, 0, &payload, now)
 }
-fn fixtures() -> Vec<Op> {
+fn membership_fixtures() -> Vec<Op> {
     let mut ops = vec![
         Op::new(0, 0),
         Op::new(4, 0),
@@ -983,7 +987,7 @@ fn leave_requires_bound_peer_identity_and_removes_only_that_peer() {
 // bind/sequence failures. They qualify standalone MembershipMockCompatibility,
 // not the owned wrappers tested separately by adaptive_tests.
 fn membership_corpus_never_touches_kernel_command_or_audio_ownership() {
-    let ops = fixtures();
+    let ops = membership_fixtures();
     let mut p = Simulation {
         bytes: Vec::new(),
         now: 0,

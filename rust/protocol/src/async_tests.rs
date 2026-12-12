@@ -1,6 +1,7 @@
+use super::async_support::{finish_after_two_pending as finish, poll};
 use core::future::Future;
 use core::pin::{pin, Pin};
-use core::task::{Context, Poll, Waker};
+use core::task::{Context, Poll};
 use std::vec::Vec;
 
 use crate::platform::{Effect, Integration, Platform, Reply};
@@ -151,18 +152,6 @@ impl AudioPlatform for PendingIo {
 impl RxPlatform for PendingIo {
     fn rx_io(&mut self, _: RxEffect) -> i32 {
         0
-    }
-}
-fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
-    future.poll(&mut Context::from_waker(Waker::noop()))
-}
-fn finish<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    assert!(poll(future.as_mut()).is_pending());
-    assert!(poll(future.as_mut()).is_pending());
-    match poll(future.as_mut()) {
-        Poll::Ready(value) => value,
-        Poll::Pending => panic!("send did not finish on third poll"),
     }
 }
 fn active() -> Runtime {
@@ -500,7 +489,7 @@ fn classified_validation_is_not_submitted_without_awaiting_radio() {
 }
 
 #[test]
-fn local_audio_projects_code_even_when_fault_was_accepted() {
+fn local_audio_defers_only_proven_budget_rejections() {
     for disposition in [
         SubmissionDisposition::Accepted,
         SubmissionDisposition::NotSubmitted,
@@ -515,13 +504,18 @@ fn local_audio_projects_code_even_when_fault_was_accepted() {
                 0
             );
             finish(r.audio_slot_tx_handler_async(1, 1, &mut FullAudioPlatform(&mut io)));
-            assert_eq!(r.audio_state.tx_tail, 1);
+            let deferred = disposition == SubmissionDisposition::NotSubmitted && code == EAGAIN;
+            assert_eq!(r.audio_state.tx_tail, u8::from(!deferred));
+            assert_eq!(
+                r.audio_state.counters.local_prefit_no_time,
+                u32::from(deferred)
+            );
             assert_eq!(r.audio_state.counters.rf_audio_try, 1);
             assert_eq!(r.audio_state.counters.rf_audio_ok, 0);
-            assert_eq!(r.audio_state.counters.rf_audio_fail, 1);
+            assert_eq!(r.audio_state.counters.rf_audio_fail, u32::from(!deferred));
             assert_eq!(r.audio_state.counters.tx_count, 0);
             assert_eq!(r.audio_state.counters.bundle_tx, 0);
-            assert_eq!(r.protocol.stat_tx_fail, 1);
+            assert_eq!(r.protocol.stat_tx_fail, u32::from(!deferred));
             assert_eq!((io.io.sync_calls, io.io.async_calls), (0, 1));
         }
     }
@@ -560,7 +554,15 @@ fn default_optional_audio_preserves_single_request_after_proven_rejection() {
         initial_seq
     );
     assert_eq!(io.io.frames[0].len(), 161);
-    assert_eq!(r.audio_state.counters.rf_audio_fail, 1);
+    assert_eq!(r.audio_state.counters.rf_audio_fail, 0);
+    assert_eq!(r.audio_state.tx_depth(), 1);
+    io.io.result = 0;
+    io.disposition = SubmissionDisposition::Accepted;
+    finish(r.audio_slot_tx_handler_async(1, 2, &mut FullAudioPlatform(&mut io)));
+    assert_eq!(io.io.async_calls, 2);
+    assert_eq!(&io.io.frames[0][9..], &io.io.frames[1][9..]);
+    assert_eq!(r.audio_state.tx_depth(), 0);
+    assert_eq!(r.audio_state.counters.rf_audio_ok, 1);
 }
 
 #[test]
