@@ -17,7 +17,7 @@ static bool periodic_readback_enabled = true;
 
 static void audio_hw_codec_snapshot(const char *phase)
 {
-    static const uint8_t regs[] = {0x00, 0x01, 0x02, 0x09, 0x0D, 0x0E, 0x12, 0x31, 0x32, 0x37};
+    static const uint8_t regs[] = {0x00, 0x01, 0x02, 0x09, 0x0D, 0x0E, 0x12, 0x31, 0x32, 0x37, 0x44};
     char dump[128];
     size_t used = 0;
 
@@ -227,6 +227,7 @@ esp_err_t audio_hw_codec_init(const audio_config_t *config)
         .gpio_if = g_audio.gpio_if,
         .codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH,
         .use_mclk = true,
+        .no_dac_ref = true, /* Mono mic capture does not use a playback reference. */
         .pa_pin = -1, /* The board owns GPIO57. */
     };
     g_audio.codec_if = es8311_codec_new(&es8311_cfg);

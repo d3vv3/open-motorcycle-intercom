@@ -445,11 +445,11 @@ void audio_log_stats(void)
              "PIPE v=1 dev=esp stage=audio part=tx epoch_id=0x%08" PRIx32
              " uptime_ms=%" PRIu64 " tx_handoff=%" PRIu32 " tx_no_cb=%" PRIu32
              " capture_fifo_discard_samples=%" PRIu32
-             " capture_ok=%lu capture_short=%lu capture_timeout=%lu capture_err=%lu"
+             " capture_ok=%lu capture_short=%lu capture_err=%lu"
              " encode_ok=%lu encode_err=%lu vox_skip=%" PRIu32,
              stats.pipeline_epoch, uptime_ms, stats.tx_handoff, stats.tx_no_cb,
              stats.capture_fifo_discard_samples, stats.capture_frames_ok,
-             stats.capture_short_reads, stats.capture_timeouts, stats.capture_errors,
+             stats.capture_short_reads, stats.capture_errors,
              stats.frames_encoded, stats.encode_errors,
              stats.vox_suppressed_frames);
     ESP_LOGI(TAG,
