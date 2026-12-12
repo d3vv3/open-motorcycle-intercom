@@ -869,6 +869,63 @@ fn fixtures(c: &mut Corpus) {
 }
 
 fn edges(c: &mut Corpus) {
+    c.bound(1, 7, 1, 0);
+    let mut invalid = map();
+    invalid.slot_ids[1] = 1;
+    let mut proposal = Handover::default();
+    let proposed = candidate(Some(&mut c.s), 0);
+    assert!(!prepare(
+        Some(&mut c.s),
+        proposed,
+        0,
+        Some(&invalid),
+        0,
+        Some(&mut proposal)
+    ));
+    assert!(prepare(
+        Some(&mut c.s),
+        proposed,
+        0,
+        Some(&map()),
+        0,
+        Some(&mut proposal)
+    ));
+
+    c.bound(2, 7, 1, u32::MAX);
+    let mut join = Vec::new();
+    identity(&mut join, id(4));
+    join.resize(15, 0);
+    assert!(!accepted(&c.forwarding(
+        15,
+        0,
+        1,
+        u32::MAX,
+        join.clone(),
+        Some(id(5))
+    )));
+    assert!(accepted(&c.forwarding(
+        15,
+        0,
+        1,
+        u32::MAX,
+        join,
+        Some(id(4))
+    )));
+    for (source, term, active, valid) in [
+        (0, 1, 1, false),
+        (9, 1, 1, false),
+        (3, 2, 1, false),
+        (3, 1, 2, false),
+        (3, 1, 1, true),
+    ] {
+        let data = request_data(SpeakerRequest {
+            term,
+            active,
+            ..Default::default()
+        });
+        assert_eq!(accepted(&c.forwarding(23, source, 2, 0, data, None)), valid);
+    }
+
     // Equal relay solutions retain numerically first mask; one relay beats two.
     c.bound(1, 15, 1, 0);
     for (n, mask) in [(1, 6), (2, 9), (3, 9), (4, 6)] {

@@ -662,8 +662,7 @@ def test_esp_docker_uses_explicit_shell_entrypoint(tmp_path, monkeypatch):
     assert kwargs["check"] is True
 
 
-@pytest.mark.parametrize("override", [None, "espressif/idf@sha256:" + "0" * 64])
-def test_cli_defaults_to_pinned_idf_and_allows_override(tmp_path, monkeypatch, override):
+def check_builder_args(monkeypatch, args, expected_image):
     class BuildReached(Exception):
         pass
 
@@ -672,13 +671,18 @@ def test_cli_defaults_to_pinned_idf_and_allows_override(tmp_path, monkeypatch, o
         return SHA
 
     def fake_build(scratch, version, sha, esp_image):
-        assert esp_image == (override or build.ESP_IMAGE)
+        assert esp_image == expected_image
         assert version == VERSION and sha == SHA
         raise BuildReached
 
     monkeypatch.setattr(build, "run", fake_run)
     monkeypatch.setattr(build, "snapshot", lambda repo, sha, scratch: scratch / "source")
     monkeypatch.setattr(build, "build", fake_build)
+    with pytest.raises(BuildReached):
+        build.main(args)
+
+
+def test_release_prepare_command_uses_pinned_idf(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     config = json.loads((build.ROOT / ".releaserc.json").read_text())
     assert {"name": "next", "prerelease": "alpha"} in config["branches"]
@@ -689,10 +693,14 @@ def test_cli_defaults_to_pinned_idf_and_allows_override(tmp_path, monkeypatch, o
     assert (python, script) == ("python3", "tools/release/build.py")
     assert args[args.index("--profile") + 1] == "esp32s31"
     assert args[args.index("--output-dir") + 1] == "dist/release"
-    if override:
-        args += ["--esp-image", override]
-    with pytest.raises(BuildReached):
-        build.main(args)
+    check_builder_args(monkeypatch, args, build.ESP_IMAGE)
+
+
+def test_cli_accepts_pinned_image_override(tmp_path, monkeypatch):
+    override = "espressif/idf@sha256:" + "0" * 64
+    check_builder_args(monkeypatch, ["--version", VERSION, "--source-sha", SHA,
+                                     "--output-dir", str(tmp_path / "release"),
+                                     "--esp-image", override], override)
 
 
 @pytest.mark.parametrize("profile", ["esp32s3", "nrf52840"])

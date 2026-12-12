@@ -53,6 +53,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_status_hides_lc3_until_ready() {
+        let mut bridge = openhelmet_protocol::bridge::Bridge::new();
+        let input = *bridge.prepare().bytes();
+        let masked = unsupported_status_tx(&input);
+        assert_eq!(
+            &frame::decode(&input, MAX_PAYLOAD).unwrap().payload[7..10],
+            &[0xa5, 2, 20]
+        );
+        assert_eq!(
+            &frame::decode(&masked, MAX_PAYLOAD).unwrap().payload[7..10],
+            &[0, 0, 0]
+        );
+    }
+
+    #[test]
     fn unsupported_status_crc_valid_and_other_fields_preserved() {
         for seq in [0, 1, 254, 255] {
             let mut input = [0x5a; TRANSFER_SIZE];
