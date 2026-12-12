@@ -27,10 +27,8 @@ from benchtool.report import (
     write_human_report,
     write_summary_json,
 )
-from benchtool.series import _u32_cumulative_series_delta
 from benchtool.stats import (
     PortStats,
-    _nrf_starvation_delta,
     compute_correlated_delivery,
     compute_hop_pct,
 )
@@ -40,10 +38,8 @@ __all__ = [
     "PortStats",
     "_build_port_json",
     "_health_line",
-    "_nrf_starvation_delta",
     "_reconnect_candidates",
     "_report_lines_for_port",
-    "_u32_cumulative_series_delta",
     "compute_correlated_delivery",
     "compute_hop_pct",
     "parse_pipeline_logfmt",

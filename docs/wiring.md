@@ -3,7 +3,7 @@
 This guide describes the bridge/audio wiring tested on two prototype pairs.
 
 - ESP32-S31-Function-CoreBoard-1
-- Seeed XIAO nRF52840 Sense running the Rust nRF firmware (`rust/nrf-embassy-firmware`)
+- Seeed XIAO nRF52840 Sense running the Rust nRF firmware (`rust/firmware`)
 - One passive 4 ohm speaker on the CoreBoard speaker connector
 
 The older ESP32-S3, MAX9814, PCM5102A, and MAX98357A prototype uses different
@@ -181,6 +181,6 @@ When nRF ESB is selected, ESP Wi-Fi and ESP-NOW are disabled; Bluetooth remains 
 - [ESP32-S31 Function CoreBoard-1 schematic](https://dl.espressif.com/schematics/esp32-s31-function-coreboard-1-schematics.pdf)
 - [Seeed XIAO nRF52840 Sense pin map](https://wiki.seeedstudio.com/XIAO_BLE/#xiao-nrf52840-sense-front)
 - [S31 firmware pin definitions](../components/board/include/omi_board_pins.h)
-- [nRF SPI, CS, and ACK pins and the 2 ms poll](../rust/nrf-embassy-firmware/src/main.rs)
-- [nRF bridge queues and 256-byte transfer](../rust/nrf-embassy/src/bridge.rs)
-- [nRF WS input](../rust/nrf-embassy-firmware/src/timing_backend.rs)
+- [nRF SPI, CS, and ACK pins and the 2 ms poll](../rust/firmware/src/main.rs)
+- [nRF bridge queues and 256-byte transfer](../rust/protocol/src/bridge.rs)
+- [nRF WS input](../rust/firmware/src/timing_backend.rs)

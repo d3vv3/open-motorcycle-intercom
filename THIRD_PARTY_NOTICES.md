@@ -96,11 +96,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## embassy-nrf-esb 0.1.0 (vendored, nRF52840 firmware)
 
-Vendored in `rust/vendor/embassy-nrf-esb`, under MIT OR Apache-2.0
+Maintained as `openhelmet-radio` in `rust/radio`, under MIT OR Apache-2.0
 (`LICENSE-MIT`, `LICENSE-APACHE-2.0`). Portions are adapted from
 [esb-ng](https://github.com/jamesmunns/esb), Copyright (c) James Munns and
 esb-ng contributors, licensed under MIT OR Apache-2.0.
-See [its NOTICE](rust/vendor/embassy-nrf-esb/NOTICE.md) for details.
+See [its NOTICE](rust/radio/NOTICE.md) for details.
 
 The vendored copy has no MPSL support, so no Nordic MPSL or SoftDevice
 Controller binaries are linked.
@@ -142,5 +142,5 @@ POSSIBILITY OF SUCH DAMAGE.
 ## Other Rust crates (nRF52840 firmware)
 
 The remaining crates.io dependencies, pinned in
-`rust/nrf-embassy-firmware/Cargo.lock`, are permissively licensed, mainly
+`rust/Cargo.lock`, are permissively licensed, mainly
 MIT OR Apache-2.0. Each crate's license travels with its source.
