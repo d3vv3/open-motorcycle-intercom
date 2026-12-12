@@ -188,7 +188,7 @@ static esp_err_t record_push_result(audio_packet_store_push_result_t result, boo
 
 /* Called by audio_mesh_call_rx_allowed only after its acquire load of the
  * gate word: a reopened word then guarantees this load sees the resume's cutoff. */
-static uint32_t audio_mesh_load_rx_cutoff(void)
+static int64_t audio_mesh_load_rx_cutoff(void)
 {
     return atomic_load_explicit(&g_audio_mesh_rx_cutoff_ms, memory_order_acquire);
 }

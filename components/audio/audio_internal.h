@@ -265,7 +265,7 @@ void audio_rx_reset_source_metadata_locked(void);
 void audio_rx_reset_codecs_and_resamplers(void);
 void audio_rx_service_reset_request(void);
 extern audio_mesh_call_state_t g_audio_mesh_call;
-extern atomic_uint g_audio_mesh_rx_cutoff_ms;
+extern atomic_llong g_audio_mesh_rx_cutoff_ms;
 
 /* audio_notify.c */
 size_t audio_notify_mix_frame(size_t base_present_samples, bool *request_consumed);

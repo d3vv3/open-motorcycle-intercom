@@ -379,19 +379,22 @@ static void bridge_audio_callback(uint8_t src_id, const uint8_t *data, uint16_t 
     }
     e2e_diag_track_rx(src_id, bundle.current_seq);
 
-    audio_frame_t frame;
-    if (nrf_bundle_frame(&bundle, timestamp_us, 2, &frame)) {
-        offer_predecessor(src_id, &frame, (predecessor_counter_targets_t){
-            &pipe->prev2_offer, &pipe->prev2_accept, &pipe->prev2_reject});
-    }
-    if (nrf_bundle_frame(&bundle, timestamp_us, 1, &frame)) {
-        offer_predecessor(src_id, &frame, (predecessor_counter_targets_t){
-            &pipe->prev1_offer, &pipe->prev1_accept, &pipe->prev1_reject});
-    }
+    audio_frame_t frame, previous;
     if (!nrf_bundle_frame(&bundle, timestamp_us, 0, &frame)) {
         pipe->spi_rx_invalid++;
-        ESP_LOGW(TAG, "Audio frame too large: %u bytes", (unsigned)bundle.current_len);
         return;
+    }
+    if (nrf_bundle_frame(&bundle, timestamp_us, 2, &previous)) {
+        offer_predecessor(src_id, &previous, (predecessor_counter_targets_t){
+            .offer_count = &pipe->prev2_offer,
+            .accept_count = &pipe->prev2_accept,
+            .reject_count = &pipe->prev2_reject});
+    }
+    if (nrf_bundle_frame(&bundle, timestamp_us, 1, &previous)) {
+        offer_predecessor(src_id, &previous, (predecessor_counter_targets_t){
+            .offer_count = &pipe->prev1_offer,
+            .accept_count = &pipe->prev1_accept,
+            .reject_count = &pipe->prev1_reject});
     }
 
     bool admitted = false;
