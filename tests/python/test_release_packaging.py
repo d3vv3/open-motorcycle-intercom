@@ -55,8 +55,8 @@ def inputs(tmp_path):
     (esp / "sdkconfig").write_text('CONFIG_IDF_TARGET="esp32s31"\nCONFIG_BOOTLOADER_OFFSET_IN_FLASH=0x2000\nCONFIG_PARTITION_TABLE_OFFSET=0x8000\nCONFIG_ESPTOOLPY_FLASHSIZE="16MB"\n')
     elf = b"ELF\0" + VERSION.encode() + b"\0" + SHA.encode() + b"\0"
     (esp / "omi.elf").write_bytes(elf)
-    (nrf / "zephyr.elf").write_bytes(b"ELF\0" + NRF_IDENTITY)
-    (nrf / "zephyr.uf2").write_bytes(uf2())
+    (nrf / "firmware.elf").write_bytes(b"ELF\0" + NRF_IDENTITY)
+    (nrf / "firmware.uf2").write_bytes(uf2())
     (esp / "project_description.json").write_text(json.dumps({"target": "esp32s31", "project_version": VERSION, "app_bin": "omi.bin"}))
     (esp / "flasher_args.json").write_text(json.dumps({"extra_esptool_args": {"chip": "esp32s31", "before": "default_reset", "after": "hard_reset"}, "flash_settings": {"flash_mode": "dio", "flash_freq": "80m", "flash_size": "16MB"}, "flash_files": {"0x2000": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin", "0xf000": "extra/phy.bin", "0x10000": "omi.bin"}, "bootloader": {"offset": "0x2000", "file": "bootloader/bootloader.bin"}, "partition-table": {"offset": "0x8000", "file": "partition_table/partition-table.bin"}, "app": {"offset": "0x10000", "file": "omi.bin"}}))
     for name in ("rustc-version.txt", "Cargo.lock", "nrf-build-argv.json", "idf-commit.txt", "idf-version.txt", "sdkconfig", "dependencies.lock"):
@@ -95,7 +95,7 @@ def test_package_gates_reconstructed_nrf_policy(inputs, tmp_path, clock, policy)
     data = uf2_with_policy_field(field, clock)
     assert field not in data
     assert field in build.uf2_payload(data)
-    (inputs[2] / "zephyr.uf2").write_bytes(data)
+    (inputs[2] / "firmware.uf2").write_bytes(data)
     output = tmp_path / "release"
     if clock and policy == b"FutureExperimentalPolicy":
         with pytest.raises(ValueError, match="^experimental nRF completion policy is not release-qualified$"):
@@ -112,20 +112,21 @@ def test_package_gates_reconstructed_nrf_policy(inputs, tmp_path, clock, policy)
     b"RetainGuardedCompletion",  # An enum name is not a policy field.
 ])
 def test_package_accepts_strict_or_implicit_nrf_policy(inputs, tmp_path, field):
-    (inputs[2] / "zephyr.uf2").write_bytes(uf2_with_policy_field(field))
+    (inputs[2] / "firmware.uf2").write_bytes(uf2_with_policy_field(field))
     # Debug ELF strings do not describe the executing image's policy.
-    with (inputs[2] / "zephyr.elf").open("ab") as elf:
+    with (inputs[2] / "firmware.elf").open("ab") as elf:
         elf.write(b"\0completion_policy=RetainGuardedCompletion\nRetainGuardedCompletion\0")
     package(inputs, tmp_path / "release")
 
 
-def test_prebuilt_packages_bench_artifacts_without_source_identity(inputs, tmp_path):
+@pytest.mark.parametrize("stem", ["firmware", "zephyr"])
+def test_prebuilt_packages_bench_artifacts_without_source_identity(inputs, tmp_path, stem):
     """Bench images keep their own identity rows; Zephyr/IDF provenance is not required."""
     source, esp, nrf, provenance = inputs
     for name in ("omi.bin", "omi.elf"):
         (esp / name).write_bytes((esp / name).read_bytes().replace(SHA.encode(), b"9" * 40))
-    (nrf / "zephyr.elf").write_bytes(b"ELF\0version=0.1.0 source_HEAD=unavailable\0")
-    (nrf / "zephyr.uf2").write_bytes(uf2_with_policy_field(b"completion_policy=RetainGuardedCompletion"))
+    (nrf / "firmware.elf").write_bytes(b"ELF\0version=0.1.0 source_HEAD=unavailable\0")
+    (nrf / "firmware.uf2").write_bytes(uf2_with_policy_field(b"completion_policy=RetainGuardedCompletion"))
     for path in provenance.iterdir():
         if path.name != "release-tools-source-sha.txt":
             path.unlink()
@@ -133,15 +134,18 @@ def test_prebuilt_packages_bench_artifacts_without_source_identity(inputs, tmp_p
     with pytest.raises(ValueError, match="^Firmware version/source SHA mismatch$"):
         package(inputs, tmp_path / "strict")
     prebuilt = {"esp": esp, "nrf": nrf}
+    if stem == "zephyr":
+        for ext in ("elf", "uf2"):
+            (nrf / f"firmware.{ext}").rename(nrf / f"zephyr.{ext}")
     build.package(*inputs, tmp_path / "release", VERSION, SHA, "esp32s31", {}, prebuilt)
     manifest = json.loads((tmp_path / "release/manifest.json").read_text())
     assert manifest["prebuilt"] == {"esp": str(esp), "nrf": str(nrf)}
     assert manifest["nrf_toolchain"] is None and manifest["idf_version"] == "prebuilt"
     assert manifest["nrf_build"] is None and manifest["esp_identity"] == "app-descriptor-version-only"
     assert manifest["reproducibility"].startswith("Prebuilt bench artifacts")
-    assert (tmp_path / "release" / f"omi-{VERSION}-nrf52840.uf2").read_bytes() == (nrf / "zephyr.uf2").read_bytes()
+    assert (tmp_path / "release" / f"omi-{VERSION}-nrf52840.uf2").read_bytes() == (nrf / f"{stem}.uf2").read_bytes()
     # Experimental gates still apply to prebuilt images.
-    (nrf / "zephyr.uf2").write_bytes(uf2_with_policy_field(b"completion_policy=FutureExperimentalPolicy"))
+    (nrf / f"{stem}.uf2").write_bytes(uf2_with_policy_field(b"completion_policy=FutureExperimentalPolicy"))
     with pytest.raises(ValueError, match="^experimental nRF completion policy is not release-qualified$"):
         build.package(*inputs, tmp_path / "rejected", VERSION, SHA, "esp32s31", {}, prebuilt)
 
@@ -156,7 +160,7 @@ def test_uf2_validation_precedes_completion_policy_gate(inputs, tmp_path, kwargs
     for name, value in kwargs.items():
         offset = {"family": 28, "address": 12, "total": 24}[name]
         struct.pack_into("<I", data, offset, value)
-    (inputs[2] / "zephyr.uf2").write_bytes(data)
+    (inputs[2] / "firmware.uf2").write_bytes(data)
     with pytest.raises(ValueError, match=message):
         package(inputs, tmp_path / "release")
     assert not (tmp_path / "release").exists()
@@ -192,7 +196,7 @@ def uf2_with_experimental_field(field, split=False):
     (SAME_SLOT_REFIT_FIELD, "same-slot audio refit"),
 ])
 def test_package_rejects_experimental_marker_with_strict_completion(inputs, tmp_path, location, split, marker, message):
-    elf = inputs[2] / "zephyr.elf"
+    elf = inputs[2] / "firmware.elf"
     elf.write_bytes(elf.read_bytes() + STRICT_COMPLETION_ROW
                     + (marker + b"\n" if location in ("elf", "both") else b""))
     field = marker if location in ("payload", "both") else b""
@@ -200,7 +204,7 @@ def test_package_rejects_experimental_marker_with_strict_completion(inputs, tmp_
     if split:
         assert marker not in data
         assert marker in build.uf2_payload(data)
-    (inputs[2] / "zephyr.uf2").write_bytes(data)
+    (inputs[2] / "firmware.uf2").write_bytes(data)
     output = tmp_path / "release"
     with pytest.raises(ValueError, match=f"^experimental nRF {message} is not release-qualified$"):
         package(inputs, output)
@@ -244,9 +248,9 @@ def test_package_rejects_experimental_marker_with_strict_completion(inputs, tmp_
     ADMISSION_HEADROOM_FIELD[:-1],
 ])
 def test_package_accepts_strict_completion_without_exact_experimental_marker(inputs, tmp_path, field):
-    elf = inputs[2] / "zephyr.elf"
+    elf = inputs[2] / "firmware.elf"
     elf.write_bytes(elf.read_bytes() + STRICT_COMPLETION_ROW + field + b"\n")
-    (inputs[2] / "zephyr.uf2").write_bytes(uf2_with_experimental_field(field, split=True))
+    (inputs[2] / "firmware.uf2").write_bytes(uf2_with_experimental_field(field, split=True))
     assert len(package(inputs, tmp_path / "release")) == 5
 
 
@@ -255,7 +259,7 @@ def test_experimental_marker_is_not_joined_across_flash_address_gap(inputs, tmp_
     data = bytearray(uf2_with_experimental_field(marker, split=True))
     struct.pack_into("<I", data, 12, 0x27200)
     assert marker not in build.uf2_payload(data)
-    (inputs[2] / "zephyr.uf2").write_bytes(data)
+    (inputs[2] / "firmware.uf2").write_bytes(data)
     package(inputs, tmp_path / "release")
 
 
@@ -265,7 +269,7 @@ def test_policy_field_is_not_joined_across_flash_address_gap(inputs, tmp_path):
     # where the policy key was split, so it is no longer a complete field.
     struct.pack_into("<I", data, 12, 0x27200)
     assert b"completion_policy=FutureExperimentalPolicy" not in build.uf2_payload(data)
-    (inputs[2] / "zephyr.uf2").write_bytes(data)
+    (inputs[2] / "firmware.uf2").write_bytes(data)
     package(inputs, tmp_path / "release")
 
 
@@ -376,7 +380,7 @@ def test_package_preserves_all_flash_paths_offsets_provenance_and_hashes(inputs,
         assert "program_esp omi.bin 0x10000 verify" in readme
         assert "erase_flash is required" in readme
     with zipfile.ZipFile(output / f"omi-{VERSION}-debug.zip") as archive:
-        assert archive.read("nrf/zephyr.elf")
+        assert archive.read("nrf/firmware.elf")
         assert archive.read("esp/omi.elf")
         assert archive.read("provenance/Cargo.lock")
         assert archive.read("provenance/dependencies.lock")
@@ -386,7 +390,7 @@ def test_package_preserves_all_flash_paths_offsets_provenance_and_hashes(inputs,
     assert manifest["release_tools_source_sha"] == "c" * 40
     assert manifest["version"] == VERSION and manifest["profile"] == "esp32s31"
     assert manifest["esp_identity"] == "app-descriptor-version-and-embedded-version-sha"
-    assert manifest["nrf_build"] == {"kind": "rust-embassy-cargo", "crate": "rust/nrf-embassy-firmware",
+    assert manifest["nrf_build"] == {"kind": "rust-embassy-cargo", "crate": "rust/firmware",
                                      "target": "thumbv7em-none-eabihf", "rustc": "rustc 1.95.0 (abc 2026-01-01)",
                                      "argv": ["cargo", "build", "--locked", "--release", "--target", "thumbv7em-none-eabihf"]}
     assert manifest["nrf_toolchain"]["sha256"] == hashlib.sha256((inputs[3] / "rustc-version.txt").read_bytes()).hexdigest()
@@ -486,7 +490,7 @@ def test_wrong_binary_version(inputs, tmp_path):
         package(inputs, tmp_path / "release")
 
 
-@pytest.mark.parametrize("index,name", [(1, "omi.elf"), (1, "omi.bin"), (2, "zephyr.elf"), (2, "zephyr.uf2")])
+@pytest.mark.parametrize("index,name", [(1, "omi.elf"), (1, "omi.bin"), (2, "firmware.elf"), (2, "firmware.uf2")])
 def test_wrong_current_source_sha(inputs, tmp_path, index, name):
     path = inputs[index] / name
     path.write_bytes(path.read_bytes().replace(SHA.encode(), b"b" * 40))
@@ -591,7 +595,7 @@ def test_plain_build_defaults_match_release_options():
 def test_cargo_nrf_builds_archived_crate_with_release_identity_and_records_provenance(tmp_path, monkeypatch):
     crate = tmp_path / "source" / build.NRF_FIRMWARE
     crate.mkdir(parents=True)
-    (crate / "Cargo.lock").write_text("locked\n")
+    (crate.parent / "Cargo.lock").write_text("locked\n")
     (tmp_path / "provenance").mkdir()
     runs = []
 
@@ -600,12 +604,12 @@ def test_cargo_nrf_builds_archived_crate_with_release_identity_and_records_prove
         if argv[0] == "cargo":
             out = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / build.NRF_TARGET / "release"
             out.mkdir(parents=True)
-            (out / "nrf-embassy-firmware").write_bytes(b"ELF\0" + NRF_IDENTITY)
+            (out / "openhelmet-firmware").write_bytes(b"ELF\0" + NRF_IDENTITY)
             return None
         return subprocess.CompletedProcess(argv, 0, stdout="rustc 1.95.0\n")
 
     monkeypatch.setattr(build.subprocess, "run", fake_run)
-    monkeypatch.setattr(build.nrf_proof, "elf_to_uf2", lambda elf: b"uf2:" + elf)
+    monkeypatch.setattr(build.nrf_uf2, "elf_to_uf2", lambda elf: b"uf2:" + elf)
     build.cargo_nrf(tmp_path, VERSION, SHA)
     cargo_argv, cargo_kwargs = runs[0]
     assert cargo_argv == ["cargo", "build", "--locked", "--release", "--target", build.NRF_TARGET]
@@ -613,8 +617,8 @@ def test_cargo_nrf_builds_archived_crate_with_release_identity_and_records_prove
     assert cargo_kwargs["env"]["OMI_FIRMWARE_VERSION"] == VERSION and cargo_kwargs["env"]["OMI_GIT_SHA"] == SHA
     assert cargo_kwargs["env"]["CARGO_TARGET_DIR"] == str(tmp_path / "nrf-target")
     assert runs[1][0] == ["rustc", "-vV"] and runs[1][1]["cwd"] == crate
-    assert (tmp_path / "nrf/zephyr.elf").read_bytes() == b"ELF\0" + NRF_IDENTITY
-    assert (tmp_path / "nrf/zephyr.uf2").read_bytes() == b"uf2:ELF\0" + NRF_IDENTITY
+    assert (tmp_path / "nrf/firmware.elf").read_bytes() == b"ELF\0" + NRF_IDENTITY
+    assert (tmp_path / "nrf/firmware.uf2").read_bytes() == b"uf2:ELF\0" + NRF_IDENTITY
     assert (tmp_path / "provenance/rustc-version.txt").read_text() == "rustc 1.95.0\n"
     assert (tmp_path / "provenance/Cargo.lock").read_text() == "locked\n"
     assert json.loads((tmp_path / "provenance/nrf-build-argv.json").read_text()) == cargo_argv
