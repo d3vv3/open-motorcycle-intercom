@@ -2,7 +2,6 @@
 
 /// ESB operation errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     /// TX buffer full — no space to queue another packet.
     TxFull,

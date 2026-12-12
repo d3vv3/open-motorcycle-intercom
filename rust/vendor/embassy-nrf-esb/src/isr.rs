@@ -82,7 +82,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> DriverParts<T, N, SIZE
 
 // ---- NVIC helpers ----
 
-#[cfg(any(feature = "nrf52840", feature = "nrf52833", feature = "nrf52832"))]
+#[cfg(feature = "nrf52840")]
 fn unpend_radio_irq() {
     cortex_m::peripheral::NVIC::unpend(crate::pac::Interrupt::RADIO);
 }
@@ -348,51 +348,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
         })
     }
 
-    /// Create a new PTX driver for MPSL timeslot-managed mode (S6).
-    ///
-    /// Like [`new`](Self::new) but does **not** unmask the RADIO or TIMER ISRs —
-    /// in timeslot mode the RADIO ISR vector belongs to MPSL (the app receives
-    /// events via `SIGNAL_RADIO`), and the protocol timing comes from TIMER0
-    /// owned by MPSL, not from `EsbTimer<T>`. RADIO is also left un-initialised
-    /// here because each timeslot power-cycles it; `ts_start_tx` does the init.
-    ///
-    /// **NVIC note:** unlike `new()`, this does NOT mask/unmask RADIO or TIMER.
-    /// MPSL owns the RADIO vector; the mpsl layer's TIMER0 callback drives
-    /// retransmit/ACK-timeout timing via `timer_flag` passed to `ts_on_radio`.
-    #[cfg(feature = "mpsl")]
-    pub fn new_timeslot(
-        timer: embassy_nrf::Peri<'static, T>,
-        _radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
-        pool: &'static PacketPool<N, SIZE>,
-        config: &EsbConfig,
-        addresses: &EsbAddresses,
-        tx_pipe: u8,
-    ) -> Result<Self, Error> {
-        config.validate()?;
-        validate_pool::<N, SIZE>(config.payload_length)?;
-        let guard = IrqMask::<T>::new();
-        unpend_irqs::<T>();
-        // SM keeps the config + a fresh radio instance; RADIO registers are
-        // programmed on each slot by `ts_start_tx`.
-        let radio = EsbRadio::new(crate::pac::RADIO);
-        let esb_timer = EsbTimer::new(timer);
-        let mut sm = PtxStateMachine::new(radio, esb_timer, config, tx_pipe);
-        sm.set_addresses(addresses);
-        sm.set_timeslot_managed(true);
-
-        guard.keep_masked();
-        Ok(Self {
-            sm: UnsafeCell::new(sm),
-            _radio,
-            pool,
-            timer_flag: AtomicBool::new(false),
-            max_attempts_flag: AtomicBool::new(false),
-            suspend_requested: AtomicBool::new(false),
-            suspend_signal: AtomicWaker::new(),
-            max_payload_len: config.payload_length as usize,
-        })
-    }
-
     /// Called from the RADIO interrupt handler.
     ///
     /// Processes radio events and advances the PTX state machine.
@@ -421,7 +376,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
 
         // Clear any latched RADIO pending bit to prevent spurious re-entry
         // (esb-ng irq.rs line 149).
-        #[cfg(any(feature = "nrf52840", feature = "nrf52833", feature = "nrf52832"))]
+        #[cfg(feature = "nrf52840")]
         cortex_m::peripheral::NVIC::unpend(crate::pac::Interrupt::RADIO);
     }
 
@@ -662,177 +617,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
             }
         });
     }
-
-    // ---- Timeslot entrypoints (S6) ----
-    //
-    // Thin public wrappers over `PtxStateMachine`'s `ts_*` methods. Called by
-    // the MPSL timeslot callback via the `TimeslotPtxDriver` trait object. Each
-    // method accesses the SM under the same MPSL signal serialization contract
-    // as PRX (single slot at a time, no locking needed inside).
-
-    /// Record addresses + TX pipe so each slot can re-init RADIO.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_configure(&self, addresses: &EsbAddresses, tx_pipe: u8) {
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.set_addresses(addresses);
-        sm.set_tx_pipe(tx_pipe);
-    }
-
-    /// Slot start — power-cycle + re-init RADIO, restore dup-detection, arm TX.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_start_tx(
-        &self,
-        saved_pid: [u8; 8],
-        saved_crc: [u16; 8],
-        saved_valid: [bool; 8],
-    ) -> Result<(), crate::error::Error> {
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.ts_start_tx(self.pool, saved_pid, saved_crc, saved_valid)
-    }
-
-    /// SIGNAL_RADIO — drive one PtxStateMachine event. `timer_flag` is true
-    /// when the mpsl layer's TIMER0 CC[1] (ACK timeout) fired.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_on_radio(&self, timer_flag: bool) -> crate::state_machine::PtxEvent {
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.ts_on_radio(self.pool, timer_flag)
-    }
-
-    /// Slot end — stop radio, release buffers, clear timeslot_managed.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_force_stop(&self) {
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.ts_force_stop(self.pool);
-    }
-
-    /// Snapshot the current duplicate-detection state (for cross-slot
-    /// preservation at slot boundaries).
-    #[cfg(feature = "mpsl")]
-    pub fn ts_snapshot_dup_state(&self) -> ([u8; 8], [u16; 8], [bool; 8]) {
-        let sm = unsafe { &*self.sm.get() };
-        (sm.saved_pid(), sm.saved_crc(), sm.saved_valid())
-    }
-
-    /// Returns the last pipe a TX was sent on (0xFF if none). Diagnostic only.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_last_pipe(&self) -> u8 {
-        let sm = unsafe { &*self.sm.get() };
-        sm.last_pipe()
-    }
-
-    /// Returns the current PID. Diagnostic only.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_pid(&self) -> u8 {
-        let sm = unsafe { &*self.sm.get() };
-        sm.pid()
-    }
-
-    /// Returns the current retransmit attempt count. Diagnostic only.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_attempts(&self) -> u8 {
-        let sm = unsafe { &*self.sm.get() };
-        sm.attempts()
-    }
-
-    /// Returns the current PTX state.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_state(&self) -> crate::state_machine::StatePtx {
-        let sm = unsafe { &*self.sm.get() };
-        sm.state()
-    }
-}
-
-// ---- PTX Timeslot driver trait (S6 / D6) ----
-
-/// Object-safe bridge between the generic `EsbPtx<T,N,SIZE>` and the non-generic
-/// MPSL timeslot callback. Symmetric to [`TimeslotPrxDriver`].
-///
-/// The PTX timeslot callback is a single global `extern "C" fn` that must work
-/// for any `T/N/SIZE`. It stores `Option<&'static dyn TimeslotPtxDriver>` and
-/// dispatches SIGNAL_START / SIGNAL_RADIO / SIGNAL_TIMER0 / slot-end through
-/// this trait.
-///
-/// SAFETY contract: all methods are called from the high-priority MPSL signal
-/// context, serialised by the MPSL session (one slot at a time). No locking is
-/// needed inside the methods.
-#[cfg(feature = "mpsl")]
-pub trait TimeslotPtxDriver: Sync {
-    /// Record addresses + TX pipe before a timeslot session drives this PTX.
-    fn ts_configure(&self, addresses: &crate::addresses::EsbAddresses, tx_pipe: u8);
-
-    /// Slot start: power-cycle + re-init RADIO, restore dup-detection, arm TX.
-    fn ts_start_tx(
-        &self,
-        saved_pid: [u8; 8],
-        saved_crc: [u16; 8],
-        saved_valid: [bool; 8],
-    ) -> Result<(), crate::error::Error>;
-
-    /// SIGNAL_RADIO: drive one PtxStateMachine event. `timer_flag` is true when
-    /// the mpsl layer's TIMER0 CC[1] (ACK timeout) fired.
-    fn ts_on_radio(&self, timer_flag: bool) -> crate::state_machine::PtxEvent;
-
-    /// Slot end / EXTEND_FAILED / OVERSTAYED: stop radio, release buffers.
-    fn ts_force_stop(&self);
-
-    /// Snapshot the current duplicate-detection state.
-    fn ts_snapshot_dup_state(&self) -> ([u8; 8], [u16; 8], [bool; 8]);
-
-    /// Last pipe a TX was sent on (0xFF if none). Diagnostic only.
-    fn ts_last_pipe(&self) -> u8;
-
-    /// Current PID. Diagnostic only.
-    fn ts_pid(&self) -> u8;
-
-    /// Current retransmit attempt count. Diagnostic only.
-    fn ts_attempts(&self) -> u8;
-
-    /// Current PTX state. Diagnostic only.
-    fn ts_state(&self) -> crate::state_machine::StatePtx;
-}
-
-#[cfg(feature = "mpsl")]
-impl<T: TimerInstance, const N: usize, const SIZE: usize> TimeslotPtxDriver for EsbPtx<T, N, SIZE> {
-    fn ts_configure(&self, addresses: &crate::addresses::EsbAddresses, tx_pipe: u8) {
-        EsbPtx::ts_configure(self, addresses, tx_pipe)
-    }
-
-    fn ts_start_tx(
-        &self,
-        saved_pid: [u8; 8],
-        saved_crc: [u16; 8],
-        saved_valid: [bool; 8],
-    ) -> Result<(), crate::error::Error> {
-        EsbPtx::ts_start_tx(self, saved_pid, saved_crc, saved_valid)
-    }
-
-    fn ts_on_radio(&self, timer_flag: bool) -> crate::state_machine::PtxEvent {
-        EsbPtx::ts_on_radio(self, timer_flag)
-    }
-
-    fn ts_force_stop(&self) {
-        EsbPtx::ts_force_stop(self)
-    }
-
-    fn ts_snapshot_dup_state(&self) -> ([u8; 8], [u16; 8], [bool; 8]) {
-        EsbPtx::ts_snapshot_dup_state(self)
-    }
-
-    fn ts_last_pipe(&self) -> u8 {
-        EsbPtx::ts_last_pipe(self)
-    }
-
-    fn ts_pid(&self) -> u8 {
-        EsbPtx::ts_pid(self)
-    }
-
-    fn ts_attempts(&self) -> u8 {
-        EsbPtx::ts_attempts(self)
-    }
-
-    fn ts_state(&self) -> crate::state_machine::StatePtx {
-        EsbPtx::ts_state(self)
-    }
 }
 
 /// Embassy async PRX (Primary Receiver) driver.
@@ -971,53 +755,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
         })
     }
 
-    /// Create a new PRX driver for MPSL timeslot-managed mode (S3).
-    ///
-    /// Like [`new`](Self::new) but does **not** unmask the RADIO or TIMER ISRs —
-    /// in timeslot mode the RADIO ISR vector belongs to MPSL (the app receives
-    /// events via `SIGNAL_RADIO`), and the protocol timing comes from TIMER0
-    /// owned by MPSL, not from `EsbTimer<T>`. RADIO is also left un-initialised
-    /// here because each timeslot power-cycles it; `ts_start_rx` does the init.
-    ///
-    /// **NVIC note:** unlike `new()`, this does NOT mask/unmask RADIO. MPSL
-    /// owns the RADIO vector; masking it here would break MPSL signal delivery.
-    #[cfg(feature = "mpsl")]
-    pub fn new_timeslot(
-        timer: embassy_nrf::Peri<'static, T>,
-        _radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
-        pool: &'static PacketPool<N, SIZE>,
-        config: &EsbConfig,
-        addresses: &EsbAddresses,
-    ) -> Result<Self, Error> {
-        config.validate()?;
-        validate_pool::<N, SIZE>(config.payload_length)?;
-        let guard = IrqMask::<T>::new();
-        unpend_irqs::<T>();
-        // SM keeps the config + a fresh radio instance; RADIO registers are
-        // programmed on each slot by `ts_start_rx`.
-        let radio = EsbRadio::new(crate::pac::RADIO);
-        let esb_timer = EsbTimer::new(timer);
-        let enabled_pipes = addresses.enabled_mask();
-        let mut sm = PrxStateMachine::new(radio, esb_timer, config, enabled_pipes);
-        sm.set_addresses(addresses);
-        sm.set_timeslot_managed(true);
-
-        // Deliberately do NOT touch NVIC RADIO — MPSL owns it in timeslot mode.
-        // TIMER interrupt is also left alone; PRX has no ACK-timeout in either
-        // mode, and the timer token is only consumed to prevent aliasing.
-        guard.keep_masked();
-        Ok(Self {
-            sm: UnsafeCell::new(sm),
-            _radio,
-            receive_auto_ack: config.receive_auto_ack,
-            pool,
-            timer_flag: AtomicBool::new(false),
-            suspend_requested: AtomicBool::new(false),
-            suspend_signal: AtomicWaker::new(),
-            max_payload_len: config.payload_length as usize,
-        })
-    }
-
     /// Called from the RADIO interrupt handler.
     ///
     /// # Safety
@@ -1044,7 +781,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
             }
         }
 
-        #[cfg(any(feature = "nrf52840", feature = "nrf52833", feature = "nrf52832"))]
+        #[cfg(feature = "nrf52840")]
         cortex_m::peripheral::NVIC::unpend(crate::pac::Interrupt::RADIO);
     }
 
@@ -1235,168 +972,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
                 cortex_m::peripheral::NVIC::unmask(crate::timer::timer_interrupt::<T>());
             }
         });
-    }
-
-    // ---- Timeslot entrypoints (S3) ----
-    //
-    // Thin public wrappers over `PrxStateMachine`'s `ts_*` methods. Called by
-    // the MPSL timeslot callback via the `TimeslotPrxDriver` trait object. Each
-    // method takes the RADIO-TIMER IRQ mask guard pattern as read by the caller
-    // (MPSL callback runs with TIMER0 already owned, and the RADIO NVIC line is
-    // *not* used in timeslot mode — MPSL delivers events via SIGNAL_RADIO).
-
-    /// Record addresses + enabled pipes so each slot can re-init RADIO.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_configure(&self, addresses: &EsbAddresses, enabled_pipes: u8) {
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.set_addresses(addresses);
-        sm.set_enabled_pipes(enabled_pipes);
-    }
-
-    /// Slot start — power-cycle + re-init RADIO, restore dup-detection, arm RX.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_start_rx(
-        &self,
-        saved_pid: [u8; 8],
-        saved_crc: [u16; 8],
-        saved_valid: [bool; 8],
-    ) -> Result<(), crate::error::Error> {
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.ts_start_rx(self.pool, saved_pid, saved_crc, saved_valid)
-    }
-
-    /// SIGNAL_RADIO — drive one PrxStateMachine event.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_on_radio(&self) -> (crate::state_machine::PrxEvent, Option<usize>) {
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.ts_on_radio(self.pool)
-    }
-
-    /// Provide diagnostic ACK context for the next in-slot PRX event.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_set_diag_ack_context(&self, context: crate::state_machine::TimeslotDiagAckContext) {
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.set_timeslot_diag_ack_context(context);
-    }
-
-    /// Discard RX packets queued by the timeslot diagnostic driver.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_discard_received(&self) {
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.ts_discard_received(self.pool);
-    }
-
-    /// Slot end — stop radio, release buffers, clear timeslot_managed.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_force_stop(&self) {
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.ts_force_stop(self.pool);
-    }
-
-    /// Snapshot the current duplicate-detection state (for cross-slot
-    /// preservation at slot boundaries).
-    #[cfg(feature = "mpsl")]
-    pub fn ts_snapshot_dup_state(&self) -> ([u8; 8], [u16; 8], [bool; 8]) {
-        let sm = unsafe { &*self.sm.get() };
-        (sm.saved_pid(), sm.saved_crc(), sm.saved_valid())
-    }
-
-    /// Returns the last pipe processed by the state machine (0xFF if none).
-    /// Diagnostic only — used by the timeslot callback to attribute per-pipe
-    /// counters in converged mode.
-    #[cfg(feature = "mpsl")]
-    pub fn ts_last_pipe(&self) -> u8 {
-        let sm = unsafe { &*self.sm.get() };
-        sm.last_pipe()
-    }
-}
-
-// ---- Timeslot driver trait (S3 / D6) ----
-
-/// Object-safe bridge between the generic `EsbPrx<T,N,SIZE>` and the non-generic
-/// MPSL timeslot callback.
-///
-/// The PRX timeslot callback is a single global `extern "C" fn` that must work
-/// for any `T/N/SIZE`. It stores `Option<&'static dyn TimeslotPrxDriver>` and
-/// dispatches SIGNAL_START / SIGNAL_RADIO / slot-end through this trait.
-///
-/// SAFETY contract: all methods are called from the high-priority MPSL signal
-/// context, serialised by the MPSL session (one slot at a time). No locking is
-/// needed inside the methods.
-#[cfg(feature = "mpsl")]
-pub trait TimeslotPrxDriver: Sync {
-    /// Record addresses + enabled pipes before a timeslot session drives this
-    /// PRX. This keeps the shared state machine aligned with the session config.
-    fn ts_configure(&self, addresses: &crate::addresses::EsbAddresses, enabled_pipes: u8);
-
-    /// Slot start: configure addresses (first slot only) + arm RX. The driver
-    /// internally handles RADIO power-cycle / re-init and dup-state restore.
-    fn ts_start_rx(
-        &self,
-        saved_pid: [u8; 8],
-        saved_crc: [u16; 8],
-        saved_valid: [bool; 8],
-    ) -> Result<(), crate::error::Error>;
-
-    /// SIGNAL_RADIO: drive one PrxStateMachine event. Returns the protocol
-    /// event so the timeslot layer can update diagnostic counters.
-    fn ts_on_radio(&self) -> (crate::state_machine::PrxEvent, Option<usize>);
-
-    /// Provide per-slot diagnostic ACK metadata before handling a RADIO event.
-    fn ts_set_diag_ack_context(&self, context: crate::state_machine::TimeslotDiagAckContext);
-
-    /// Discard packets queued for app delivery by diagnostic timeslot sessions.
-    fn ts_discard_received(&self);
-
-    /// Slot end / EXTEND_FAILED / OVERSTAYED: stop radio, release buffers,
-    /// clear timeslot_managed. After return, the driver is quiescent.
-    fn ts_force_stop(&self);
-
-    /// Snapshot the current duplicate-detection state (called at slot end to
-    /// carry into the next slot).
-    fn ts_snapshot_dup_state(&self) -> ([u8; 8], [u16; 8], [bool; 8]);
-
-    /// Last pipe processed (0xFF if none). Diagnostic only.
-    fn ts_last_pipe(&self) -> u8;
-}
-
-#[cfg(feature = "mpsl")]
-impl<T: TimerInstance, const N: usize, const SIZE: usize> TimeslotPrxDriver for EsbPrx<T, N, SIZE> {
-    fn ts_configure(&self, addresses: &crate::addresses::EsbAddresses, enabled_pipes: u8) {
-        EsbPrx::ts_configure(self, addresses, enabled_pipes)
-    }
-
-    fn ts_start_rx(
-        &self,
-        saved_pid: [u8; 8],
-        saved_crc: [u16; 8],
-        saved_valid: [bool; 8],
-    ) -> Result<(), crate::error::Error> {
-        EsbPrx::ts_start_rx(self, saved_pid, saved_crc, saved_valid)
-    }
-
-    fn ts_on_radio(&self) -> (crate::state_machine::PrxEvent, Option<usize>) {
-        EsbPrx::ts_on_radio(self)
-    }
-
-    fn ts_set_diag_ack_context(&self, context: crate::state_machine::TimeslotDiagAckContext) {
-        EsbPrx::ts_set_diag_ack_context(self, context)
-    }
-
-    fn ts_discard_received(&self) {
-        EsbPrx::ts_discard_received(self)
-    }
-
-    fn ts_force_stop(&self) {
-        EsbPrx::ts_force_stop(self)
-    }
-
-    fn ts_snapshot_dup_state(&self) -> ([u8; 8], [u16; 8], [bool; 8]) {
-        EsbPrx::ts_snapshot_dup_state(self)
-    }
-
-    fn ts_last_pipe(&self) -> u8 {
-        EsbPrx::ts_last_pipe(self)
     }
 }
 

@@ -66,7 +66,6 @@ fn transmit_shortcuts(mut value: regs::Shorts, ack: bool) -> regs::Shorts {
 
 /// Result of checking a received PRX packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub(crate) enum RxResult {
     /// Stop reset RADIO; task service must recover without restarting DMA.
     RadioFault,
@@ -308,7 +307,7 @@ impl EsbRadio {
         r.events_bcmatch().write_value(0);
         r.events_crcok().write_value(0);
         r.events_crcerror().write_value(0);
-        #[cfg(any(feature = "nrf52840", feature = "nrf52833"))]
+        #[cfg(feature = "nrf52840")]
         {
             r.events_framestart().write_value(0);
             r.events_edend().write_value(0);
@@ -459,57 +458,6 @@ impl EsbRadio {
         r.tasks_rxen().write_value(1);
     }
 
-    /// Start listening without the automatic RX->TX ACK shortcut.
-    ///
-    /// The MPSL PRX path uses this for multi-pipe ACKs: it must read RXMATCH
-    /// and program TXADDRESS before starting ACK TX. With disabled_txen, the
-    /// radio can begin ACK TX before software switches away from pipe 0.
-    #[cfg(feature = "mpsl")]
-    pub(crate) fn start_receiving_manual_ack(&mut self, enabled_pipes: u8, dma_ptr: *mut u8) {
-        let r = self.radio;
-
-        r.shorts().modify(|w| {
-            w.set_disabled_txen(false);
-            w.set_disabled_rxen(false);
-        });
-        r.intenset().write(|w| w.set_disabled(true));
-        r.rxaddresses()
-            .write_value(regs::Rxaddresses(enabled_pipes as u32));
-        r.packetptr().write_value(dma_ptr as u32);
-
-        r.events_address().write_value(0);
-        self.clear_disabled_event();
-        self.clear_ready_event();
-        self.clear_end_event();
-        r.events_payload().write_value(0);
-
-        compiler_fence(Ordering::Release);
-        r.tasks_rxen().write_value(1);
-    }
-
-    /// Start ACK TX after RXMATCH has selected the ACK pipe.
-    #[cfg(feature = "mpsl")]
-    pub(crate) fn transmit_ack_manual(&mut self, pipe: u8, ack_dma_ptr: *mut u8) {
-        let r = self.radio;
-
-        r.txaddress().write(|w| w.set_txaddress(pipe));
-        r.shorts().modify(|w| {
-            w.set_disabled_txen(false);
-            w.set_disabled_rxen(false);
-        });
-        r.intenset().write(|w| w.set_disabled(true));
-        r.packetptr().write_value(ack_dma_ptr as u32);
-
-        r.events_address().write_value(0);
-        self.clear_disabled_event();
-        self.clear_ready_event();
-        self.clear_end_event();
-        r.events_payload().write_value(0);
-
-        compiler_fence(Ordering::Release);
-        r.tasks_txen().write_value(1);
-    }
-
     /// Check received PRX packet CRC and read metadata.
     ///
     /// Returns `RxResult::BadCrc` if CRC failed and RX restarted. A stop reset
@@ -644,13 +592,6 @@ impl EsbRadio {
     pub(crate) fn setup_ack_tx_fallback(&mut self, pipe: u8) {
         let ptr = self.fallback_ack_ptr();
         self.setup_ack_tx(pipe, ptr);
-    }
-
-    /// Start ACK TX with the fallback empty ACK, manual (MPSL) turnaround.
-    #[cfg(feature = "mpsl")]
-    pub(crate) fn transmit_ack_manual_fallback(&mut self, pipe: u8) {
-        let ptr = self.fallback_ack_ptr();
-        self.transmit_ack_manual(pipe, ptr);
     }
 
     /// Stop PRX TX (NoAck path) — stops radio before TX begins

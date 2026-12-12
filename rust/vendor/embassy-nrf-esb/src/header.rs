@@ -22,7 +22,6 @@
 /// ```
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct EsbHeader {
     /// RSSI value (software-only, filled after receive).
     pub rssi: u8,

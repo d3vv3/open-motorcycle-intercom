@@ -17,10 +17,7 @@
 //!
 //! # Chip selection
 //!
-//! One chip feature must be enabled:
-//! - `nrf52840` (default target)
-//! - `nrf52833`
-//! - `nrf52832`
+//! Only the nRF52840 is supported; the `nrf52840` feature is on by default.
 //!
 //! # Timer selection
 //!
@@ -29,18 +26,9 @@
 
 #![no_std]
 
-#[cfg(feature = "mpsl")]
-compile_error!("MPSL is not supported by this scoped source fork");
-
 // Chip feature guard. Host-side unit tests intentionally compile without a chip.
-#[cfg(all(
-    not(test),
-    not(any(feature = "nrf52840", feature = "nrf52833", feature = "nrf52832"))
-))]
-compile_error!("One chip feature must be enabled: nrf52840, nrf52833, or nrf52832");
-
-#[cfg(all(feature = "mpsl", feature = "_cs-cortex"))]
-compile_error!("features `mpsl` and `_cs-cortex` are mutually exclusive");
+#[cfg(all(not(test), not(feature = "nrf52840")))]
+compile_error!("The nrf52840 chip feature must be enabled");
 
 pub mod addresses;
 pub mod config;
@@ -52,14 +40,6 @@ pub use esb::{
     TxOutcome, TxReport,
 };
 pub mod header;
-#[cfg(any(test, feature = "mpsl"))]
-pub(crate) mod mpsl_common;
-#[cfg(feature = "mpsl")]
-pub mod mpsl_profile;
-#[cfg(feature = "mpsl")]
-pub mod mpsl_radio;
-#[cfg(any(test, feature = "mpsl"))]
-pub mod mpsl_schedule;
 pub mod payload;
 mod rx_metadata;
 pub use rx_metadata::{RxEpoch, RxMetadata};
@@ -68,9 +48,6 @@ pub mod state_machine;
 pub mod suspend;
 pub mod timer;
 pub mod transport;
-
-#[cfg(feature = "mpsl")]
-pub mod mpsl_timeslot;
 
 // Re-export driver types from isr module
 pub mod isr;

@@ -69,7 +69,6 @@ pub const fn validate_payload_length(esb_payload_len: u8, payload_len: usize) ->
 /// byte 5..: serialized higher-level payload
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct TransportHeader {
     /// Framing version. Must match [`TRANSPORT_VERSION`].
     pub version: u8,
@@ -174,7 +173,6 @@ pub fn decode_frame(frame: &[u8]) -> Result<(TransportHeader, &[u8]), Error> {
 
 /// Application-level acknowledgement for one accepted transport frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct TransportAck {
     pub device_id: u8,
     pub sequence: u8,

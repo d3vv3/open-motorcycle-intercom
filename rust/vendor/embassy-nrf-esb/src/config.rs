@@ -6,7 +6,6 @@ use crate::error::Error;
 ///
 /// Maps to nRF RADIO TXPOWER register values (PS §6.17.10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum TxPower {
     Neg40dBm,
     Neg20dBm,
@@ -216,7 +215,6 @@ pub(crate) const EFFECTIVE_RAMP_UP_US: u16 = RAMP_UP_US;
 
 /// ESB protocol bitrate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Bitrate {
     /// 1 Mbps (longer range, lower current).
     Mbps1,
@@ -227,7 +225,6 @@ pub enum Bitrate {
 
 /// ESB RF channel (0–100, maps to 2400–2500 MHz).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Channel(pub u8);
 
 impl Channel {
@@ -249,7 +246,6 @@ impl Default for Channel {
 /// stores its lower 16 bits; the register layer adds the degree bit when
 /// writing the 24-bit CRCPOLY register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct CrcConfig {
     /// CRC length in bytes: 0 (off), 1, or 2.
     pub length: u8,
@@ -271,7 +267,6 @@ impl Default for CrcConfig {
 
 /// Retransmission configuration (PTX only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RetransmitConfig {
     /// Maximum retransmit attempts (0–15).
     pub count: u8,
@@ -292,7 +287,6 @@ impl Default for RetransmitConfig {
 
 /// Top-level ESB configuration.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct EsbConfig {
     /// Bitrate (1 or 2 Mbps).
     pub bitrate: Bitrate,

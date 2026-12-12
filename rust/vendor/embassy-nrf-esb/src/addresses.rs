@@ -28,7 +28,6 @@ pub const MAX_PIPES: usize = 8;
 /// assert!(addr.is_ok());
 /// ```
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct EsbAddresses {
     base0: [u8; 4],
     base1: [u8; 4],
@@ -137,7 +136,6 @@ fn bytewise_bit_swap(value: u32) -> u32 {
 
 /// Address configuration errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum AddressError {
     /// Pipe count must be 1–8.
     InvalidPipeCount(u8),

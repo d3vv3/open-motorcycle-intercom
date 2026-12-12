@@ -102,8 +102,8 @@ Vendored in `rust/vendor/embassy-nrf-esb`, under MIT OR Apache-2.0
 esb-ng contributors, licensed under MIT OR Apache-2.0.
 See [its NOTICE](rust/vendor/embassy-nrf-esb/NOTICE.md) for details.
 
-The nRF firmware does not enable the crate's `mpsl` feature, so no Nordic
-MPSL or SoftDevice Controller binaries are linked.
+The vendored copy has no MPSL support, so no Nordic MPSL or SoftDevice
+Controller binaries are linked.
 
 ## nrf-pac 0.3.0 (nRF52840 firmware)
 

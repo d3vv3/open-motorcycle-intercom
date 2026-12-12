@@ -7,7 +7,6 @@ use crate::addresses::MAX_PIPES;
 /// Stored by the caller (MPSL timeslot handler or BLE/ESB switch code)
 /// between `suspend()` and `restore()` calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct EsbSavedState {
     /// Per-pipe PID counters (2-bit values, for duplicate detection).
     pub pid: [u8; MAX_PIPES],
@@ -38,7 +37,6 @@ impl Default for EsbSavedState {
 
 /// Simplified protocol state for save/restore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SavedProtocolState {
     /// Was idle — clean suspend.
     Idle,
