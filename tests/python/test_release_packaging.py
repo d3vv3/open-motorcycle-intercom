@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shlex
 import struct
 import subprocess
 import zipfile
@@ -560,7 +561,6 @@ def test_build_commands_have_fresh_sdkconfig_and_host_cargo_nrf(tmp_path, monkey
         assert f"-D{name}=OFF" in esp_script
     for name in ("S31_LC3_SERIALIZE", "S31_LC3_INTERNAL_BUFFERS", "S31_LC3_SINGLE_OWNER"):
         assert name not in esp_script
-    assert "-DS31_TASK_CPU_PROFILE=OFF" in esp_script
     # Retired build variants: LC3 is unconditional, Opus and the LC3 bench are gone.
     for name in ("S31_LC3_SPLIT_CORES", "S31_LC3_SKIP_RX", "S31_MESH_COEX_PREFER_WIFI",
                  "S31_MESH_PAIR_UNICAST", "S31_LC3_WIRE", "ESP_LC3_BENCH", "S31_LC3_SELFTEST"):
@@ -582,9 +582,7 @@ def test_plain_build_defaults_match_release_options():
                 name, default = line.split()[0][len("option("):], line.rstrip(")").split()[-1]
                 assert name not in declared, f"{name} declared twice"
                 declared[name] = (default, cmake.relative_to(root).as_posix())
-    for name in build.OFF_OPTIONS:
-        assert declared[name][0] == "OFF"
-    assert set(declared) == set(build.OFF_OPTIONS)
+    assert {name: value for name, (value, _) in declared.items()} == dict.fromkeys(build.OFF_OPTIONS, "OFF")
 
 
 def test_cargo_nrf_builds_archived_crate_with_release_identity_and_records_provenance(tmp_path, monkeypatch):
@@ -664,8 +662,7 @@ def test_esp_docker_uses_explicit_shell_entrypoint(tmp_path, monkeypatch):
     assert kwargs["check"] is True
 
 
-@pytest.mark.parametrize("override", [None, "espressif/idf@sha256:" + "0" * 64])
-def test_cli_defaults_to_pinned_idf_and_allows_override(tmp_path, monkeypatch, override):
+def check_builder_args(monkeypatch, args, expected_image):
     class BuildReached(Exception):
         pass
 
@@ -674,19 +671,36 @@ def test_cli_defaults_to_pinned_idf_and_allows_override(tmp_path, monkeypatch, o
         return SHA
 
     def fake_build(scratch, version, sha, esp_image):
-        assert esp_image == (override or build.ESP_IMAGE)
+        assert esp_image == expected_image
         assert version == VERSION and sha == SHA
         raise BuildReached
 
     monkeypatch.setattr(build, "run", fake_run)
     monkeypatch.setattr(build, "snapshot", lambda repo, sha, scratch: scratch / "source")
     monkeypatch.setattr(build, "build", fake_build)
-    # The release job (.releaserc.json prepareCmd) passes --profile esp32s31.
-    args = ["--version", VERSION, "--source-sha", SHA, "--profile", "esp32s31", "--output-dir", str(tmp_path / "release")]
-    if override:
-        args += ["--esp-image", override]
     with pytest.raises(BuildReached):
         build.main(args)
+
+
+def test_release_prepare_command_uses_pinned_idf(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = json.loads((build.ROOT / ".releaserc.json").read_text())
+    assert {"name": "next", "prerelease": "alpha"} in config["branches"]
+    plugin = next(p[1] for p in config["plugins"] if isinstance(p, list) and p[0] == "@semantic-release/exec")
+    command = plugin["prepareCmd"].split("&&", 1)[0]
+    python, script, *args = shlex.split(command.replace("${nextRelease.version}", VERSION)
+                                       .replace("${nextRelease.gitHead}", SHA))
+    assert (python, script) == ("python3", "tools/release/build.py")
+    assert args[args.index("--profile") + 1] == "esp32s31"
+    assert args[args.index("--output-dir") + 1] == "dist/release"
+    check_builder_args(monkeypatch, args, build.ESP_IMAGE)
+
+
+def test_cli_accepts_pinned_image_override(tmp_path, monkeypatch):
+    override = "espressif/idf@sha256:" + "0" * 64
+    check_builder_args(monkeypatch, ["--version", VERSION, "--source-sha", SHA,
+                                     "--output-dir", str(tmp_path / "release"),
+                                     "--esp-image", override], override)
 
 
 @pytest.mark.parametrize("profile", ["esp32s3", "nrf52840"])
@@ -695,15 +709,3 @@ def test_cli_rejects_retired_or_unknown_profile(tmp_path, profile):
         build.main(["--version", VERSION, "--source-sha", SHA, "--profile", profile, "--output-dir", str(tmp_path / "release")])
     assert error.value.code == 2
     assert not (tmp_path / "release").exists()
-
-
-def test_release_config_invokes_supported_builder_profile():
-    """.releaserc.json prepareCmd must stay parseable by this builder."""
-    root = Path(__file__).resolve().parents[2]
-    config = json.loads((root / ".releaserc.json").read_text())
-    exec_plugin = next(options for plugin in config["plugins"] if isinstance(plugin, list)
-                       for options in plugin[1:] if plugin[0] == "@semantic-release/exec")
-    command = exec_plugin["prepareCmd"]
-    assert command.startswith("python3 tools/release/build.py --version ${nextRelease.version} "
-                              "--source-sha ${nextRelease.gitHead} --profile esp32s31 --output-dir dist/release ")
-    assert {"name": "next", "prerelease": "alpha"} in config["branches"]
