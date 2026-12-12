@@ -17,7 +17,7 @@ static const char *TAG = "audio";
 
 audio_context_t g_audio;
 audio_mesh_call_state_t g_audio_mesh_call;
-atomic_uint g_audio_mesh_rx_cutoff_ms;
+atomic_llong g_audio_mesh_rx_cutoff_ms = -1;
 
 uint32_t audio_mesh_call_update(bool active)
 {
@@ -38,7 +38,7 @@ bool audio_mesh_call_resume(uint32_t expected_epoch)
      * have completed the transport and playout flush before invoking this. */
     if (!audio_mesh_call_blocked() || audio_mesh_call_active() ||
         audio_mesh_call_epoch() != expected_epoch) return false;
-    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    int64_t now_ms = esp_timer_get_time() / 1000;
     atomic_store_explicit(&g_audio_mesh_rx_cutoff_ms, now_ms, memory_order_release);
     return audio_mesh_call_state_resume(&g_audio_mesh_call, expected_epoch);
 }

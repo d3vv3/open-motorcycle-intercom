@@ -24,6 +24,7 @@
 #include "mesh_intent.h"
 #include "runtime_channel_control.h"
 #include "transport_nrf_reconcile.h"
+#include "transport_nrf_audio.h"
 #include "spi_bridge.h"
 
 static const char *TAG = "omi";
@@ -318,37 +319,17 @@ typedef struct {
     uint32_t *reject_count;
 } predecessor_counter_targets_t;
 
-typedef struct {
-    uint8_t src_id;
-    const uint8_t *data;
-    size_t len;
-    uint16_t seq;
-    bool active;
-    uint8_t hop_count;
-    int64_t timestamp_us;
-    predecessor_counter_targets_t counters;
-} predecessor_offer_t;
-
-static void offer_predecessor(const predecessor_offer_t *offer)
+static void offer_predecessor(uint8_t src_id, const audio_frame_t *frame,
+                              predecessor_counter_targets_t counters)
 {
-    audio_frame_t frame;
-
-    (*offer->counters.offer_count)++;
-    memcpy(frame.data, offer->data, offer->len);
-    frame.len = (uint16_t)offer->len;
-    frame.timestamp_ms = offer->timestamp_us / 1000;
-    frame.active = offer->active;
-    frame.hop_count = offer->hop_count;
-    frame.seq = offer->seq;
-    frame.has_seq = true;
-
-    bool queue_succeeded = submit_audio_frame(&frame, offer->src_id, NULL) == ESP_OK;
+    (*counters.offer_count)++;
+    bool queue_succeeded = submit_audio_frame(frame, src_id, NULL) == ESP_OK;
     if (queue_succeeded) {
-        (*offer->counters.accept_count)++;
+        (*counters.accept_count)++;
     } else {
-        (*offer->counters.reject_count)++;
+        (*counters.reject_count)++;
     }
-    e2e_diag_credit_predecessor(offer->src_id, queue_succeeded);
+    e2e_diag_credit_predecessor(src_id, queue_succeeded);
 }
 
 /**
@@ -396,61 +377,25 @@ static void bridge_audio_callback(uint8_t src_id, const uint8_t *data, uint16_t 
         pipe->spi_rx_invalid++;
         return;
     }
-    uint16_t e2e_seq = bundle.current_seq;
-    uint8_t hop_count = (bundle.flags & AUDIO_BUNDLE_FLAG_RELAYED) != 0u ? 1u : 0u;
+    e2e_diag_track_rx(src_id, bundle.current_seq);
 
-    e2e_diag_track_rx(src_id, e2e_seq);
-
-    audio_frame_t frame;
-    if (bundle.current_len > sizeof(frame.data)) {
+    audio_frame_t frame, previous;
+    if (!nrf_bundle_frame(&bundle, timestamp_us, 0, &frame)) {
         pipe->spi_rx_invalid++;
-        ESP_LOGW(TAG, "Audio frame too large: %u bytes", (unsigned)bundle.current_len);
         return;
     }
-
-    if (bundle.previous2_len != 0) {
-        offer_predecessor(&(predecessor_offer_t){
-            .src_id = src_id,
-            .data = bundle.previous2_data,
-            .len = bundle.previous2_len,
-            .seq = (uint16_t)(e2e_seq - 2u),
-            .active = (bundle.flags & AUDIO_BUNDLE_FLAG_PREVIOUS2_ACTIVE) != 0,
-            .hop_count = hop_count,
-            .timestamp_us = timestamp_us - 40000,
-            .counters =
-                {
-                    .offer_count = &pipe->prev2_offer,
-                    .accept_count = &pipe->prev2_accept,
-                    .reject_count = &pipe->prev2_reject,
-                },
-        });
+    if (nrf_bundle_frame(&bundle, timestamp_us, 2, &previous)) {
+        offer_predecessor(src_id, &previous, (predecessor_counter_targets_t){
+            .offer_count = &pipe->prev2_offer,
+            .accept_count = &pipe->prev2_accept,
+            .reject_count = &pipe->prev2_reject});
     }
-    if (bundle.previous1_len != 0) {
-        offer_predecessor(&(predecessor_offer_t){
-            .src_id = src_id,
-            .data = bundle.previous1_data,
-            .len = bundle.previous1_len,
-            .seq = (uint16_t)(e2e_seq - 1u),
-            .active = (bundle.flags & AUDIO_BUNDLE_FLAG_PREVIOUS1_ACTIVE) != 0,
-            .hop_count = hop_count,
-            .timestamp_us = timestamp_us - 20000,
-            .counters =
-                {
-                    .offer_count = &pipe->prev1_offer,
-                    .accept_count = &pipe->prev1_accept,
-                    .reject_count = &pipe->prev1_reject,
-                },
-        });
+    if (nrf_bundle_frame(&bundle, timestamp_us, 1, &previous)) {
+        offer_predecessor(src_id, &previous, (predecessor_counter_targets_t){
+            .offer_count = &pipe->prev1_offer,
+            .accept_count = &pipe->prev1_accept,
+            .reject_count = &pipe->prev1_reject});
     }
-
-    memcpy(frame.data, bundle.current_data, bundle.current_len);
-    frame.len = (uint16_t)bundle.current_len;
-    frame.timestamp_ms = timestamp_us / 1000;
-    frame.active = (bundle.flags & AUDIO_BUNDLE_FLAG_CURRENT_ACTIVE) != 0;
-    frame.hop_count = hop_count;
-    /* Hand the end-to-end sequence to playout so it can conceal missing frames. */
-    frame.seq = e2e_seq;
-    frame.has_seq = true;
 
     bool admitted = false;
     esp_err_t ret = submit_audio_frame(&frame, src_id, &admitted);

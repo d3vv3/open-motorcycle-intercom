@@ -3,15 +3,15 @@
 
 #include "audio_mesh_call.h"
 
-static uint32_t s_cutoff_ms;
+static int64_t s_cutoff_ms;
 static unsigned s_cutoff_loads;
-static uint32_t load_cutoff(void)
+static int64_t load_cutoff(void)
 {
     s_cutoff_loads++;
     return s_cutoff_ms;
 }
 
-static bool rx_allowed(const audio_mesh_call_state_t *state, int64_t timestamp_ms, uint32_t cutoff_ms)
+static bool rx_allowed(const audio_mesh_call_state_t *state, int64_t timestamp_ms, int64_t cutoff_ms)
 {
     s_cutoff_ms = cutoff_ms;
     return audio_mesh_call_rx_allowed(state, timestamp_ms, load_cutoff);
@@ -49,6 +49,7 @@ int main(void)
     audio_mesh_call_state_t state = {0};
     assert(!audio_mesh_call_state_active(&state));
     assert(!audio_mesh_call_state_blocked(&state));
+    assert(rx_allowed(&state, 0, -1));
     assert(audio_mesh_call_state_update(&state, false) == 0u);
     assert(audio_mesh_call_state_tx_allowed(&state, 0u));
     uint32_t call = audio_mesh_call_state_update(&state, true);
@@ -69,6 +70,12 @@ int main(void)
     assert(!rx_allowed(&state, 999, 1000));
     assert(!rx_allowed(&state, 0, 1000));
     assert(rx_allowed(&state, 1001, 1000));
+    assert(!rx_allowed(&state, 0, 0));
+    const int64_t wrap = INT64_C(1) << 32;
+    assert(!rx_allowed(&state, wrap - 20, wrap));
+    assert(!rx_allowed(&state, wrap, wrap));
+    assert(rx_allowed(&state, wrap + 1, wrap));
+    assert(rx_allowed(&state, wrap + 1, 1000));
     /* Predecessors in a redundant bundle must be checked independently. */
     assert(!rx_allowed(&state, 980, 1000));
     uint32_t rapid = audio_mesh_call_state_update(&state, true);
