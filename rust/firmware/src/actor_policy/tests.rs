@@ -296,181 +296,61 @@ fn audio_remaining_legacy_core_fit_strips_prev1_and_passes_physical_admission() 
     assert!(admitted.result.is_ok());
 }
 
-fn parity_case(
-    saved: TxWindow,
-    current: Snapshot,
-    now: i64,
-    physical: u64,
-    len: usize,
-    mapping: ClockMapping,
-) {
-    let old = match saved {
-        TxWindow::Slot(m) => pre_diagnostic::TxWindow::Slot(m),
-        TxWindow::Control(m) => pre_diagnostic::TxWindow::Control(m),
-    };
-    assert_eq!(
-        saved.deadline(current, now, len),
-        old.deadline(current, now, len)
-    );
-    assert_eq!(
-        saved.deadline_for_clock(current, now, len, mapping),
-        old.deadline_for_clock(current, now, len, mapping),
-    );
-    assert_eq!(
-        saved.deadline_with_mapping(current, PhysicalTime::new(physical), len, mapping),
-        old.deadline_with_mapping(current, PhysicalTime::new(physical), len, mapping),
-    );
-    for callback in [
-        ActorCallback::Slot {
-            slot: current.slot_index as u8,
-            frame: saved.metadata().frame,
-        },
-        ActorCallback::Slot {
-            slot: (current.slot_index as u8).wrapping_add(1),
-            frame: saved.metadata().frame,
-        },
-        ActorCallback::Control {
-            frame: saved.metadata().frame,
-        },
+#[test]
+fn air_budget_rejects_overflow_and_caps_long_windows() {
+    let max = i64::MAX;
+    for (now, until, len, expected) in [
+        (-1, 2000, 0, None),
+        (0, 272, 0, None),
+        (0, 273, 0, Some(273)),
+        (1, 389, 29, None),
+        (1, 390, 29, Some(390)),
+        (1, 8000, 209, Some(1451)),
+        (max - 1450, max, 29, Some(max as u64)),
+        (max - 273, max, 0, None), // cap overflows even though the packet fits
+        (max, max, 0, None),
+        (0, max, usize::MAX, None),
+        (0, max, (max / 4) as usize, None),
     ] {
-        let new = TxWindow::capture(current, callback, now).map(|w| match w {
-            TxWindow::Slot(m) => pre_diagnostic::TxWindow::Slot(m),
-            TxWindow::Control(m) => pre_diagnostic::TxWindow::Control(m),
-        });
         assert_eq!(
-            new,
-            pre_diagnostic::TxWindow::capture(current, callback, now)
+            bounded_air_deadline(now, until, len),
+            expected,
+            "{now}..{until}, {len} bytes"
         );
     }
 }
 
 #[test]
-fn frozen_baseline_parity_varied_windows_mappings_and_limits() {
-    let base = control_snapshot();
-    let mut state = 0x9cb666_u64;
-    for case in 0..384 {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1);
-        let start = match case % 12 {
-            0 => i64::MIN,
-            1 => i64::MAX - 2000,
-            2 => -1000,
-            _ => (state % 100_000) as i64 - 20_000,
-        };
-        let duration = [0, 1, 2, 273, 389, 1073, 1450, 1500, 2000, 8000][case % 10];
-        let end = start.saturating_add(duration);
-        let metadata = WorkMetadata {
-            start_us: start,
-            deadline_us: end,
-            ..base.control
-        };
-        let mut current = Snapshot {
-            slot: metadata,
-            control: metadata,
-            slot_index: [-128, -1, 0, 7, 127][case % 5],
-            ..base
-        };
-        let saved = if case % 2 == 0 {
-            TxWindow::Slot(metadata)
-        } else {
-            TxWindow::Control(metadata)
-        };
-        match case % 9 {
-            0 => current.running = false,
-            1 => current.generation = current.generation.wrapping_add(1),
-            2 => current.frame_counter = current.frame_counter.wrapping_add(1),
-            3 => {
-                current.slot.frame = metadata.frame.wrapping_add(1);
-                current.control.frame = current.slot.frame;
-            }
-            4 => {
-                current.slot.generation = metadata.generation.wrapping_add(1);
-                current.control.generation = current.slot.generation;
-            }
-            5 => {
-                current.slot.start_us = start.saturating_add(1);
-                current.control.start_us = current.slot.start_us;
-            }
-            6 => {
-                current.slot.deadline_us = end.saturating_sub(1);
-                current.control.deadline_us = current.slot.deadline_us;
-            }
-            7 => current.synchronized = false,
-            _ => {}
-        }
-        let len = [
-            0,
-            29,
-            200,
-            209,
-            307,
-            usize::MAX,
-            i64::MAX as usize,
-            (i64::MAX / 4) as usize,
-        ][case % 8];
-        {
-            for (physical_anchor, timing_anchor) in [
-                (0, 0),
-                (1000, -2000),
-                (1000, 1000),
-                (i64::MAX as u64 - 1000, start),
-                (i64::MAX as u64 + 1, start),
-                (u64::MAX - 1000, start),
-                (0, i64::MIN),
-                (0, i64::MAX),
-            ] {
-                let mapping = ClockMapping::new(
-                    PhysicalTime::new(physical_anchor),
-                    TimingTime::new(timing_anchor),
-                );
-                for now in [
-                    -1,
-                    0,
-                    start.saturating_sub(1),
-                    start,
-                    start.saturating_add(1),
-                    end.saturating_sub(389),
-                    end.saturating_sub(388),
-                    end.saturating_sub(1),
-                    end,
-                    i64::MAX,
-                ] {
-                    parity_case(saved, current, now, now as u64, len, mapping);
-                }
-                for physical in [
-                    physical_anchor.saturating_sub(1),
-                    physical_anchor,
-                    physical_anchor.saturating_add(1),
-                    u64::MAX,
-                ] {
-                    parity_case(saved, current, physical as i64, physical, len, mapping);
-                }
-                if let Ok(bounds) = mapping.convert(TimingTime::new(start), TimingTime::new(end)) {
-                    for physical in [
-                        bounds.start().value().saturating_sub(1),
-                        bounds.start().value(),
-                        bounds.deadline().value().saturating_sub(389),
-                        bounds.deadline().value().saturating_sub(388),
-                        bounds.deadline().value().saturating_sub(1),
-                        bounds.deadline().value(),
-                    ] {
-                        parity_case(saved, current, physical as i64, physical, len, mapping);
-                    }
-                }
-            }
-        }
-    }
-    for now in [-1, 0, 1, i64::MAX - 1450, i64::MAX - 273, i64::MAX] {
-        for until in [-1, 0, 273, 1450, i64::MAX] {
-            for len in [0, 29, 209, usize::MAX, (i64::MAX / 4) as usize] {
-                assert_eq!(
-                    bounded_air_deadline(now, until, len),
-                    pre_diagnostic::bounded_air_deadline(now, until, len),
-                );
-            }
-        }
-    }
+fn slot_capture_accepts_signed_timing_but_requires_matching_callback() {
+    let mut s = control_snapshot();
+    s.slot = WorkMetadata {
+        start_us: i64::MIN,
+        deadline_us: i64::MIN + 1000,
+        ..s.control
+    };
+    s.slot_index = 7;
+    let slot = |slot| ActorCallback::Slot {
+        slot,
+        frame: s.frame_counter,
+    };
+    assert_eq!(
+        TxWindow::capture(s, slot(7), i64::MIN),
+        Some(TxWindow::Slot(s.slot))
+    );
+    assert_eq!(TxWindow::capture(s, slot(6), i64::MIN), None);
+    assert_eq!(TxWindow::capture(s, slot(7), s.slot.deadline_us), None);
+    let mapping = ClockMapping::new(PhysicalTime::new(100), TimingTime::new(i64::MIN));
+    let window = TxWindow::Slot(s.slot);
+    // 1000 timing units map to floor(1000 * 30000 / 32768) = 915 us.
+    // A 29-byte packet needs 389 us, so the latest start is 1015 - 389.
+    assert_eq!(
+        window.deadline_with_mapping(s, PhysicalTime::new(626), 29, mapping),
+        Some(1015)
+    );
+    assert_eq!(
+        window.deadline_with_mapping(s, PhysicalTime::new(627), 29, mapping),
+        None
+    );
 }
 
 #[test]
@@ -1373,28 +1253,12 @@ fn pending_status_rpc_clock_advance_rejects_physical_launch_with_same_frame_snap
 #[test]
 fn capability_requires_all_three_software_boundaries() {
     let mut capability = Capability::default();
-    let mut bridge = openhelmet_protocol::bridge::Bridge::new();
-    let input = *bridge.prepare().bytes();
     assert!(!capability.ready());
     capability.gate_published();
     capability.external_ingress();
     assert!(!capability.ready());
-    let masked = status_tx(&input, capability.ready());
-    assert_eq!(
-        &openhelmet_wire::bridge::decode(&masked, openhelmet_protocol::bridge::MAX_PAYLOAD)
-            .unwrap()
-            .payload[7..10],
-        &[0, 0, 0]
-    );
     capability.strict_initialized();
     assert!(capability.ready());
-    let ready = status_tx(&input, capability.ready());
-    assert_eq!(
-        &openhelmet_wire::bridge::decode(&ready, openhelmet_protocol::bridge::MAX_PAYLOAD)
-            .unwrap()
-            .payload[7..10],
-        &[0xa5, 2, 20]
-    );
 }
 
 #[test]

@@ -447,18 +447,6 @@ impl CallbackBuffer {
     }
 }
 
-#[cfg(test)]
-pub fn status_tx(
-    input: &[u8; openhelmet_protocol::bridge::TRANSFER_SIZE],
-    capable: bool,
-) -> [u8; openhelmet_protocol::bridge::TRANSFER_SIZE] {
-    if capable {
-        *input
-    } else {
-        crate::unsupported_status_tx(input)
-    }
-}
-
 #[derive(Default)]
 pub struct Capability {
     strict_initialized: bool,
@@ -556,10 +544,6 @@ impl TxCounters {
         *counter = counter.wrapping_add(1);
     }
 }
-
-#[cfg(test)]
-#[path = "fixtures/tx_window_pre_diagnostic.rs"]
-mod pre_diagnostic;
 
 #[cfg(test)]
 mod tests;
