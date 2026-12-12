@@ -1,4 +1,4 @@
-//! Codec replacing the former `shared/bridge_frame.c`:
+//! SPI frame codec paired with `shared/bridge_frame.c`:
 //! AA, length, sequence, type, payload, CRC8.
 
 pub const SYNC_BYTE: u8 = 0xAA;

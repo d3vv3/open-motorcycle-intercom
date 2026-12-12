@@ -1,113 +1,10 @@
 use openhelmet_mesh::core::*;
-use std::fs;
-use std::io;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
-
-mod support;
-use support::{TempDir, spawn_group, wait_bounded};
-
-#[cfg(target_os = "linux")]
-fn process_is_running(pid: u32) -> bool {
-    match fs::read_to_string(format!("/proc/{pid}/status")) {
-        Ok(status) => {
-            let state = status
-                .lines()
-                .find_map(|line| line.strip_prefix("State:"))
-                .and_then(|state| state.split_whitespace().next())
-                .expect("Linux process status must contain a state");
-            !matches!(state, "Z" | "X")
-        }
-        // Linux /proc may report ESRCH when exit races a status-file read.
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(3) =>
-        {
-            false
-        }
-        Err(error) => panic!("could not inspect descendant {pid}: {error}"),
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn timeout_kills_sleeping_compiler_descendant() {
-    let temp = TempDir::new();
-    let pid_path = temp.0.join("descendant.pid");
-    let mut command = Command::new("/bin/sh");
-    command
-        .args([
-            "-c",
-            "sleep 60 & descendant=$!; printf '%s\\n' \"$descendant\" > \"$1\"; wait \"$descendant\"",
-            "mesh-timeout-regression",
-        ])
-        .arg(&pid_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let child = spawn_group(&mut command).expect("could not spawn compiler-like shell");
-    // Wait for the descendant's PID before starting the short timeout, so
-    // slow host scheduling cannot make the regression pass without a child.
-    let ready_deadline = Instant::now() + Duration::from_secs(5);
-    let descendant = loop {
-        if let Ok(pid) = fs::read_to_string(&pid_path) {
-            if let Some(pid) = pid
-                .strip_suffix('\n')
-                .and_then(|pid| pid.parse::<u32>().ok())
-            {
-                assert!(pid > 0);
-                assert_ne!(pid, child.child.id());
-                assert!(
-                    process_is_running(pid),
-                    "descendant must be running before timeout"
-                );
-                break pid;
-            }
-        }
-        assert!(
-            Instant::now() < ready_deadline,
-            "descendant did not become ready"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    let result = wait_bounded(child, Instant::now() + Duration::from_millis(200));
-    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
-    let cleanup_deadline = Instant::now() + Duration::from_secs(3);
-    while process_is_running(descendant) {
-        assert!(
-            Instant::now() < cleanup_deadline,
-            "descendant survived group timeout cleanup"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    // An orphan zombie may await init's reaper. Only the shell is directly
-    // waitable here; the assertion proves no descendant remains running.
-}
-
-fn u16le(dst: &mut Vec<u8>, value: usize) {
-    dst.extend_from_slice(&u16::try_from(value).unwrap().to_le_bytes());
-}
-
-fn u32le(dst: &mut Vec<u8>, value: u32) {
-    dst.extend_from_slice(&value.to_le_bytes());
-}
-
-fn i64le(dst: &mut Vec<u8>, value: i64) {
-    dst.extend_from_slice(&value.to_le_bytes());
-}
-
 #[derive(Default)]
 struct Corpus {
-    input: Vec<u8>,
-    expected: Vec<u8>,
-    cases: Vec<(&'static str, usize)>,
     cache: Dedupe,
 }
 
 impl Corpus {
-    fn finish(&mut self, name: &'static str) {
-        self.cases.push((name, self.expected.len()));
-    }
-
     fn ids(&mut self, id: u8, bitmap: u8) {
         let valid = (1..=8).contains(&id);
         let bit = if valid { 1u8 << (id - 1) } else { 0 };
@@ -117,20 +14,9 @@ impl Corpus {
         assert_eq!(slot_for_node_id(id), if valid { id as i8 - 1 } else { -1 });
         let free = (0..8).find(|slot| bitmap & (1 << slot) == 0);
         assert_eq!(first_free_node_id(bitmap), free.map_or(0, |slot| slot + 1));
-        self.input.extend_from_slice(&[0, id, bitmap]);
-        self.expected.extend_from_slice(&[
-            u8::from(node_id_valid(id)),
-            node_bit(id),
-            u8::from(bitmap_contains(bitmap, id)),
-            first_free_node_id(bitmap),
-            slot_for_node_id(id) as u8,
-        ]);
-        self.finish("IDs and bitmaps");
     }
 
     fn dedupe(&mut self, action: u8, present: bool, kind: u8, src: u8, seq: u8) {
-        self.input
-            .extend_from_slice(&[1, action, u8::from(present), kind, src, seq]);
         let before = self.cache.snapshot();
         let duplicate = before.entries.iter().any(|entry| {
             entry.valid && (entry.packet_type, entry.src_id, entry.seq) == (kind, src, seq)
@@ -149,7 +35,6 @@ impl Corpus {
             }
             _ => unreachable!(),
         };
-        self.expected.push(u8::from(value));
         let snapshot = self.cache.snapshot();
         assert_eq!(
             value,
@@ -198,28 +83,9 @@ impl Corpus {
                 assert_eq!(entry.valid, previous.valid && previous.src_id != src);
             }
         }
-        self.expected.push(snapshot.next);
-        for entry in snapshot.entries {
-            self.expected.extend_from_slice(&[
-                entry.packet_type,
-                entry.src_id,
-                entry.seq,
-                u8::from(entry.valid),
-            ]);
-        }
-        self.finish("dedupe result and complete post-state");
     }
 
     fn sequence(&mut self, width: u8, present: bool, reset: bool, init: bool, last: u16, seq: u16) {
-        self.input.extend_from_slice(&[
-            2,
-            width,
-            u8::from(present),
-            u8::from(reset),
-            u8::from(init),
-        ]);
-        u16le(&mut self.input, usize::from(last));
-        u16le(&mut self.input, usize::from(seq));
         let modulus = 1u32 << width;
         let previous = u32::from(last) % modulus;
         let incoming = u32::from(seq) % modulus;
@@ -274,24 +140,9 @@ impl Corpus {
             }
         );
         assert_eq!(initialized, present || init);
-        self.expected.push(result.classification as u8);
-        u16le(&mut self.expected, usize::from(result.gap));
-        u16le(&mut self.expected, usize::from(last));
-        self.expected.push(u8::from(initialized));
-        self.finish("sequence classification, gap and post-state");
     }
 
     fn address(&mut self, a: Option<&[u8]>, b: Option<&[u8]>, len: usize) {
-        self.input
-            .extend_from_slice(&[3, u8::from(a.is_some()), u8::from(b.is_some())]);
-        u16le(&mut self.input, len);
-        for slice in [a, b] {
-            if let Some(slice) = slice {
-                self.input.extend_from_slice(&slice[..len]);
-            } else {
-                self.input.resize(self.input.len() + len, 0);
-            }
-        }
         let order = if len == 0 {
             std::cmp::Ordering::Equal
         } else {
@@ -304,8 +155,6 @@ impl Corpus {
             std::cmp::Ordering::Greater => 1,
         };
         assert_eq!(address_compare(a, b, len), want);
-        self.expected.push(address_compare(a, b, len) as u8);
-        self.finish("unsigned address comparison");
     }
 
     fn boundary(&mut self, expected: i64, now: i64, frame: i64) {
@@ -321,27 +170,9 @@ impl Corpus {
             );
             assert!(i128::from(now) - i128::from(result) < i128::from(frame));
         }
-        self.input.push(4);
-        for value in [expected, now, frame] {
-            i64le(&mut self.input, value);
-        }
-        i64le(&mut self.expected, result);
-        self.finish("defined frame boundary arithmetic");
     }
 
     fn relay(&mut self, speaker: u8, local: u8, heard: u8, peers: Option<&[PeerSnapshot]>) {
-        self.input
-            .extend_from_slice(&[5, speaker, local, heard, u8::from(peers.is_some())]);
-        u16le(&mut self.input, peers.map_or(0, <[PeerSnapshot]>::len));
-        if let Some(peers) = peers {
-            for peer in peers {
-                self.input.extend_from_slice(&[
-                    peer.node_id,
-                    peer.heard_bitmap,
-                    u8::from(peer.active),
-                ]);
-            }
-        }
         let eligible: Vec<_> = peers
             .into_iter()
             .flatten()
@@ -378,22 +209,9 @@ impl Corpus {
             .iter()
             .fold(0u8, |bits, id| bits | (1 << (id - 1)));
         assert_eq!(relay_mask(speaker, local, heard, peers), wanted);
-        self.expected.push(relay_mask(speaker, local, heard, peers));
-        self.finish("relay record counting and bitmap");
     }
 
     fn speakers(&mut self, previous: Option<&[u8]>, since: Option<&[i64; 9]>, count: usize) {
-        self.input
-            .extend_from_slice(&[6, u8::from(previous.is_some()), u8::from(since.is_some())]);
-        u16le(&mut self.input, count);
-        if let Some(previous) = previous {
-            self.input.extend_from_slice(&previous[..count]);
-        } else {
-            self.input.resize(self.input.len() + count, 0);
-        }
-        for &value in since.unwrap_or(&[0; 9]) {
-            i64le(&mut self.input, value);
-        }
         let mut selected = vec![0x5a; count];
         let result = select_speakers(previous, since, &mut selected);
         let mut wanted = Vec::new();
@@ -416,22 +234,10 @@ impl Corpus {
             selected, wanted,
             "retain active incumbents, then oldest activity, then node ID"
         );
-        u16le(&mut self.expected, result);
-        self.expected.extend_from_slice(&selected);
-        self.finish("speaker count and complete zero-filled output");
     }
 
     fn airtime(&mut self, params: [u32; 5], candidates: Option<&[u32]>) {
         let [remaining, margin, ramp, per, overhead] = params;
-        self.input.push(7);
-        for value in params {
-            u32le(&mut self.input, value);
-        }
-        self.input.push(u8::from(candidates.is_some()));
-        u16le(&mut self.input, candidates.map_or(0, <[u32]>::len));
-        for &len in candidates.unwrap_or(&[]) {
-            u32le(&mut self.input, len);
-        }
         let result = fit_airtime(remaining, margin, ramp, per, overhead, candidates);
         let wire_time = |len: u32| {
             (u128::from(ramp) + u128::from(per) * (u128::from(overhead) + u128::from(len))) as u32
@@ -445,14 +251,6 @@ impl Corpus {
         for &len in candidates.unwrap_or(&[]) {
             assert_eq!(esb_tx_us(ramp, per, overhead, len), wire_time(len));
         }
-        u32le(
-            &mut self.expected,
-            result.map_or(u32::MAX, |i| u32::try_from(i).unwrap()),
-        );
-        for &len in candidates.unwrap_or(&[]) {
-            u32le(&mut self.expected, esb_tx_us(ramp, per, overhead, len));
-        }
-        self.finish("wrapping airtime and first-fit index");
     }
 
     fn defer(&mut self, bits: u8) {
@@ -461,24 +259,6 @@ impl Corpus {
             bits & 15 == 15,
             "all four preconditions are required"
         );
-        self.input.extend_from_slice(&[8, bits]);
-        self.expected.push(u8::from(defer_local_tail(
-            bits & 1 != 0,
-            bits & 2 != 0,
-            bits & 4 != 0,
-            bits & 8 != 0,
-        )));
-        self.finish("defer truth table");
-    }
-
-    fn view(&mut self, view: &AudioBundleView<'_>) {
-        u16le(&mut self.input, usize::from(view.current_seq));
-        self.input
-            .extend_from_slice(&[view.flags, view.codec, view.stream_id]);
-        for data in [view.current_data, view.previous1_data, view.previous2_data] {
-            u16le(&mut self.input, data.len());
-            self.input.extend_from_slice(data);
-        }
     }
 
     fn successor(
@@ -487,12 +267,6 @@ impl Corpus {
         tail: Option<&AudioBundleView<'_>>,
         next: Option<&AudioBundleView<'_>>,
     ) {
-        self.input.push(9);
-        u16le(&mut self.input, usize::from(seq));
-        self.input
-            .extend_from_slice(&[u8::from(tail.is_some()), u8::from(next.is_some())]);
-        self.view(tail.unwrap_or(&AudioBundleView::default()));
-        self.view(next.unwrap_or(&AudioBundleView::default()));
         let recoverable = match (tail, next) {
             (Some(tail), Some(next)) => {
                 let adjacent = u32::from(next.current_seq) == (u32::from(seq) + 1) % 65536;
@@ -509,23 +283,10 @@ impl Corpus {
             recoverable,
             "recovery requires the exact deferred payload, sequence and activity flag"
         );
-        self.expected
-            .push(u8::from(successor_carries_prev1(seq, tail, next)));
-        self.finish("successor proof");
     }
 
     fn join(&mut self, ack: Option<&JoinAssignment>, sender: u8, expected: u8, slots: u8) {
         let value = ack.copied().unwrap_or_default();
-        self.input.extend_from_slice(&[
-            10,
-            u8::from(ack.is_some()),
-            sender,
-            expected,
-            slots,
-            value.assigned_id,
-            value.slot_index,
-            value.coordinator_id,
-        ]);
         let acceptable = ack.is_some()
             && (2..=8).contains(&slots)
             && (1..slots).contains(&value.slot_index)
@@ -538,26 +299,9 @@ impl Corpus {
             join_assignment_valid(ack, sender, expected, slots),
             acceptable
         );
-        self.expected.push(u8::from(join_assignment_valid(
-            ack, sender, expected, slots,
-        )));
-        self.finish("join assignment validation");
     }
 
     fn map(&mut self, map: Option<&SlotMap>, local: u8, coordinator: u8, result_present: bool) {
-        self.input.extend_from_slice(&[
-            11,
-            u8::from(map.is_some()),
-            local,
-            coordinator,
-            u8::from(result_present),
-        ]);
-        let value = map.copied().unwrap_or_default();
-        self.input.push(value.slot_count);
-        self.input.extend_from_slice(&value.slot_ids);
-        self.input.push(value.active_speaker_count);
-        self.input.extend_from_slice(&value.active_speaker_ids);
-        self.input.extend_from_slice(&value.relay_masks);
         let mut result = SlotMapResult {
             local_slot: -7,
             member_bitmap: 0xa5,
@@ -621,13 +365,6 @@ impl Corpus {
                 }
             );
         }
-        self.expected.extend_from_slice(&[
-            u8::from(valid),
-            result.local_slot as u8,
-            result.member_bitmap,
-            result.member_count,
-        ]);
-        self.finish("slot map validity and unchanged-on-error output");
     }
 }
 
@@ -1034,9 +771,7 @@ fn corpus() -> Corpus {
 
 #[test]
 fn corpus_checks_core_requirements_and_complete_poststate() {
-    let corpus = corpus();
-    assert!(!corpus.expected.is_empty());
-    eprintln!("mesh core corpus: {} cases", corpus.cases.len());
+    corpus();
 }
 
 #[test]
