@@ -1,0 +1,21 @@
+[package]
+name = "openhelmet-radio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "OpenHelmet nRF52840 no-ACK ESB driver"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/d3vv3/open-motorcycle-intercom"
+
+[dependencies]
+embassy-nrf = { version = "=0.10.0", features = ["unstable-pac"] }
+embassy-sync = "0.8"
+embassy-time = { version = "=0.5.1", default-features = false }
+cortex-m = { version = "0.7", default-features = false }
+
+[features]
+default = ["nrf52840"]
+nrf52840 = ["embassy-nrf/nrf52840"]
+
+[target.'cfg(not(target_arch = "arm"))'.dev-dependencies]
+critical-section = { version = "1", features = ["std"] }

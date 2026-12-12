@@ -10,8 +10,8 @@ idf_component_register(
         "mesh_audio.c"
         "mesh_session.c"
         "mesh_adaptive_esp.c"
-        "../../shared/mesh_core.c"
-        "../../shared/mesh_adaptive.c"
+        "mesh_core.c"
+        "mesh_adaptive.c"
     INCLUDE_DIRS "include" "../../shared"
     REQUIRES 
         esp_wifi

@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include "shared/mesh_jitter_buffer.h"
+#include "components/mesh/mesh_jitter_buffer.h"
 
 static void push(mesh_jitter_buffer_t *buffer, char c, int64_t enqueued_us)
 {
