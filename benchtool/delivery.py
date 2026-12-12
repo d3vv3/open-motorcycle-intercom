@@ -92,7 +92,7 @@ def compute_correlated_delivery(all_stats):
         trace = port.trace
         if not trace.nodes:
             continue
-        if trace.invalid or port.reconnects or len(trace.nodes) != 1:
+        if trace.invalid or len(trace.nodes) != 1:
             return unknown
         node = next(iter(trace.nodes))
         target = radio if {"rf_audio_ok", "rf_rx_audio_ok"} & trace.samples.keys() else esp
