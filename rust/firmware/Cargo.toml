@@ -7,6 +7,7 @@ publish = false
 build = "build.rs"
 
 [dependencies]
+embassy-nrf-esb = { path = "../radio" }
 pin-project-lite = "=0.2.16"
 nrf-embassy = { path = "../protocol" }
 openhelmet-wire = { path = "../wire" }
@@ -17,7 +18,6 @@ openhelmet-mesh = { path = "../mesh" }
 critical-section = { version = "=1.2.0", features = ["std"] }
 
 [target.'cfg(target_arch = "arm")'.dependencies]
-embassy-nrf-esb = { path = "../radio" }
 embassy-nrf = { version = "=0.10.0", default-features = false, features = ["nrf52840", "gpiote", "rt", "time-driver-rtc1", "reset-pin-as-gpio", "unstable-pac"] }
 embassy-executor = { version = "=0.10.0", default-features = false, features = ["platform-cortex-m", "executor-thread"] }
 embassy-time = { version = "=0.5.1", default-features = false }

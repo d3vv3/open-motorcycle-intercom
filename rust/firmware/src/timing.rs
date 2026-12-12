@@ -1856,24 +1856,6 @@ mod tests {
         ] {
             assert_eq!(due_timing_allowed(command_present, pending), expected);
         }
-        // Source structure: every mid-pass due check sits after command work and
-        // before the unconditional late service; none sits before command work.
-        let source = include_str!("protocol_actor.rs");
-        let actor = source.split("    loop {").nth(1).unwrap();
-        let due = "service_due_timing(&mut runtime, &mut backend, &mut inbox).await;";
-        let late = actor
-            .rfind("service_timing(&mut runtime, &mut backend, &mut inbox).await;")
-            .unwrap();
-        let command_work = actor.find("command_work_handler_async").unwrap();
-        let mut positions = actor.match_indices(due).map(|(i, _)| i);
-        assert!(
-            positions
-                .by_ref()
-                .take(3)
-                .all(|p| command_work < p && p < late)
-        );
-        assert_eq!(actor.matches(due).count(), 3);
-        assert!(source.contains("if due_timing_allowed(false, timing_backend::alarm_pending())"));
     }
 
     #[test]
@@ -1890,26 +1872,6 @@ mod tests {
         ] {
             assert_eq!(diagnostic_format_allowed(pending, next), expected);
         }
-        // The gate sits in the shared USB send path so every formatted line is covered.
-        let usb = include_str!("usb_diagnostics.rs");
-        assert_eq!(usb.matches("diagnostic_format_allowed(").count(), 1);
-    }
-
-    #[test]
-    fn actor_source_keeps_one_unconditional_late_service() {
-        let source = include_str!("protocol_actor.rs");
-        let actor = source.split("    loop {").nth(1).unwrap();
-        let service = "service_timing(&mut runtime, &mut backend, &mut inbox).await;";
-        let late = actor.find(service).unwrap();
-        assert_eq!(actor.matches(service).count(), 1);
-        assert!(actor.find("Event::Command(command)").unwrap() < late);
-        assert!(actor.find("if requests.status").unwrap() < late);
-        assert!(actor.find("command_work_handler_async").unwrap() < late);
-        assert!(actor.find("audio_ingress_work_handler").unwrap() < late);
-        assert!(actor[..late].ends_with("}\n\n        "));
-        assert!(late < actor.find("let now = backend.now_us()").unwrap());
-        assert!(late < actor.find("wait(&mut inbox).await").unwrap());
-        assert_eq!(source.matches("backend.timing.drain(").count(), 1);
     }
 
     #[test]

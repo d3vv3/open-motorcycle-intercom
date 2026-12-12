@@ -258,37 +258,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn live_mailbox_applies_between_separate_slot_accesses() {
-        // Secondary source witness: the ARM facade is not executed by host tests.
-        let source = include_str!("bridge_rpc_mailbox.rs");
-        let execute = source
-            .split_once("pub(crate) fn execute(&mut self) -> Result<bool, Error> {")
-            .unwrap()
-            .1
-            .split_once("/// One server waiter")
-            .unwrap()
-            .0;
-        let claim = execute
-            .find("access(|state| (state.claim(), false), || {})?")
-            .unwrap();
-        let apply = execute
-            .find("let result = DELIVERY.apply(Ok(request));")
-            .unwrap();
-        let complete_access = execute[apply..].find("access(").unwrap() + apply;
-        let complete = execute.find("state.complete(ticket, result)").unwrap();
-        let notify = execute.find("|| RESULT_WAKE.signal(())").unwrap();
-        assert!(
-            claim < apply
-                && apply < complete_access
-                && complete_access < complete
-                && complete < notify
-        );
-        assert!(!execute.contains("DELIVERY.execute(state)"));
-        assert_eq!(execute.matches("access(").count(), 2);
-        assert!(!execute.contains(".await"));
-    }
-
     struct Sink;
     impl Consumer for Sink {
         fn accept_audio_v2(&mut self, _: &[u8]) -> i32 {

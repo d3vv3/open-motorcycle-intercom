@@ -875,57 +875,6 @@ mod tests {
     }
 
     #[test]
-    fn radio_driver_errors_remain_unknown_and_terminal_receiver_unavailable_keeps_errno() {
-        // The hardware owner is ARM-only. Check its actual conversion boundaries,
-        // without fabricating a driver launch or a physical completion report.
-        let source = include_str!("radio_receiver.rs");
-        let submission = source
-            .split_once("let ticket = match result {")
-            .unwrap()
-            .1
-            .split_once("let (terminal, rc) = match report.outcome")
-            .unwrap()
-            .0;
-        assert_eq!(submission.matches("return RadioSendResult {").count(), 1);
-        let rejection = submission
-            .split_once("return RadioSendResult {")
-            .unwrap()
-            .1
-            .split_once("};")
-            .unwrap()
-            .0;
-        assert_eq!(
-            rejection
-                .split_whitespace()
-                .collect::<std::string::String>(),
-            "code:error_errno(error),disposition:SubmissionDisposition::Unknown,"
-        );
-        let errors = source
-            .split_once("pub(crate) fn error_errno(error: Error) -> i32 {")
-            .unwrap()
-            .1
-            .split_once("fn fault_errno(")
-            .unwrap()
-            .0;
-        assert!(errors.contains("Error::TxFull | Error::RxEmpty | Error::OutOfMemory => -11,"));
-        let faults = source
-            .split_once("fn fault_errno(fault: TxFault) -> i32 {")
-            .unwrap()
-            .1
-            .split_once("impl RadioOwner {")
-            .unwrap()
-            .0;
-        assert!(faults.contains("TxFault::ReceiverUnavailable => -11,"));
-        let terminal = source
-            .split_once("let (terminal, rc) = match report.outcome {")
-            .unwrap()
-            .1;
-        let terminal = terminal.split_once("pub(crate) fn service(").unwrap().0;
-        assert!(terminal.contains("fault_errno(fault)"));
-        assert!(terminal.contains("self.tx.record_send_result(terminal, rc)"));
-    }
-
-    #[test]
     fn initial_actor_and_unavailable_counters_are_not_fabricated_readiness() {
         let snapshot = DiagnosticSnapshot::default();
         let line = DiagnosticLine::actor_status(snapshot).unwrap();

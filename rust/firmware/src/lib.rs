@@ -10,6 +10,7 @@ pub mod cancel;
 pub mod clock;
 pub mod deadline;
 pub mod diagnostics;
+pub mod radio_result;
 pub mod receiver;
 pub mod reset_diagnostics;
 
