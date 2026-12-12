@@ -147,7 +147,6 @@ typedef struct {
     audio_vox_config_t vox_config; /**< VOX detection configuration */
     bool enable_hpf;               /**< Enable high-pass filter */
     float hpf_cutoff_hz;           /**< HPF cutoff frequency (default: 80 Hz) */
-    bool force_tx_always;          /**< Test mode: always TX mic frame (ignore VOX gating) */
     audio_mode_t mode;             /**< Operating mode (default: LOOPBACK) */
 } audio_config_t;
 
@@ -159,7 +158,7 @@ typedef struct {
         .sample_rate = 16000, .channels = 1, .bits_per_sample = 16, .frame_size_ms = 20,           \
         .i2s_pins = AUDIO_I2S_PINS_DEFAULT(),                                                      \
         .vox_config = AUDIO_VOX_CONFIG_DEFAULT(),                                                  \
-        .enable_hpf = true, .hpf_cutoff_hz = 80.0f, .force_tx_always = false,                      \
+        .enable_hpf = true, .hpf_cutoff_hz = 80.0f,                      \
         .mode = AUDIO_MODE_LOOPBACK,                                                               \
     }
 

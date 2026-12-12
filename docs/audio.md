@@ -59,6 +59,10 @@ Predecessor frames can recover missing audio; remaining gaps use concealment bef
 These decoder slots are separate from the mesh's two active-speaker relay grants.
 
 Packet and PCM buffers provide startup prefill and absorb timing variation.
+Once sequenced playback starts, a missing packet can wait while the PCM reserve
+covers the next speaker block. If the reserve runs low, playout conceals the gap.
+An empty queue leaves that sequence advance provisional until a newer packet
+arrives, so a delayed speech burst can resume without losing its first frames.
 Their presence means codec frame duration alone does not describe end-to-end latency.
 
 Outside phone calls, remote voice, Bluetooth music, and notification tones can mix locally.

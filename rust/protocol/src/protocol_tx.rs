@@ -146,15 +146,12 @@ impl<P: AdaptivePlatform> AdaptivePlatform for CombinedFullTxPlatform<'_, P> {
     }
 }
 
-async fn radio_impl<const ASYNC_SEND: bool>(p: &mut impl AdaptivePlatform, bytes: &[u8]) -> i32 {
-    crate::corefuture::radio_send::<ASYNC_SEND>(
-        p,
-        RadioSend {
-            bytes,
-            pipe: 0,
-            address: [0xe7; 5],
-        },
-    )
+async fn radio_impl(p: &mut impl AdaptivePlatform, bytes: &[u8]) -> i32 {
+    p.radio_send_async(RadioSend {
+        bytes,
+        pipe: 0,
+        address: [0xe7; 5],
+    })
     .await
 }
 fn header(t: u8, src: u8, seq: u8, ttl: u8, flags: u8, channel: u8, len: usize) -> w::Header {
@@ -200,20 +197,7 @@ impl Runtime {
     }
 
     #[allow(clippy::too_many_arguments)] // Preserve the source entry-point arguments.
-    pub fn tx_send_packet_ex(
-        &mut self,
-        t: u8,
-        payload: &[u8],
-        ttl: u8,
-        flags: u8,
-        src: u8,
-        seq: u8,
-        p: &mut impl AdaptivePlatform,
-    ) -> i32 {
-        crate::corefuture::ready(
-            self.tx_send_packet_ex_impl::<false>(t, payload, ttl, flags, src, seq, p),
-        )
-    }
+    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     pub async fn tx_send_packet_ex_async(
         &mut self,
@@ -225,27 +209,13 @@ impl Runtime {
         seq: u8,
         p: &mut impl AdaptivePlatform,
     ) -> i32 {
-        self.tx_send_packet_ex_impl::<true>(t, payload, ttl, flags, src, seq, p)
-            .await
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn tx_send_packet_ex_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        t: u8,
-        payload: &[u8],
-        ttl: u8,
-        flags: u8,
-        src: u8,
-        seq: u8,
-        p: &mut impl AdaptivePlatform,
-    ) -> i32 {
-        self.tx_send_packet_ex_classified_impl::<ASYNC_SEND>(t, payload, ttl, flags, src, seq, p)
+        self.tx_send_packet_ex_classified_impl(t, payload, ttl, flags, src, seq, p)
             .await
             .code
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn tx_send_packet_ex_classified_impl<const ASYNC_SEND: bool>(
+    pub(crate) async fn tx_send_packet_ex_classified_impl(
         &mut self,
         t: u8,
         payload: &[u8],
@@ -276,29 +246,15 @@ impl Runtime {
         let mut raw = [0; 209];
         let h = header(t, src, seq, ttl, flags, self.talk_channel, payload.len());
         let len = w::encode(&h, payload, &mut raw, 200).expect("bounded TX envelope");
-        crate::corefuture::radio_send_classified::<ASYNC_SEND>(
-            p,
-            RadioSend {
-                bytes: &raw[..len],
-                pipe: 0,
-                address: [0xe7; 5],
-            },
-        )
+        p.radio_send_classified_async(RadioSend {
+            bytes: &raw[..len],
+            pipe: 0,
+            address: [0xe7; 5],
+        })
         .await
     }
 
-    pub fn tx_send_packet(&mut self, t: u8, payload: &[u8], p: &mut impl AdaptivePlatform) -> i32 {
-        crate::corefuture::ready(self.tx_send_packet_impl::<false>(t, payload, p))
-    }
     pub async fn tx_send_packet_async(
-        &mut self,
-        t: u8,
-        payload: &[u8],
-        p: &mut impl AdaptivePlatform,
-    ) -> i32 {
-        self.tx_send_packet_impl::<true>(t, payload, p).await
-    }
-    async fn tx_send_packet_impl<const ASYNC_SEND: bool>(
         &mut self,
         t: u8,
         payload: &[u8],
@@ -308,7 +264,7 @@ impl Runtime {
             return ENOTSUP;
         }
         let seq = self.tx_next_seq();
-        self.tx_send_packet_ex_impl::<ASYNC_SEND>(t, payload, 0, 0, self.membership.node_id, seq, p)
+        self.tx_send_packet_ex_async(t, payload, 0, 0, self.membership.node_id, seq, p)
             .await
     }
 
@@ -384,16 +340,7 @@ impl Runtime {
         0
     }
 
-    pub fn tx_send_join_request(&mut self, p: &mut impl AdaptivePlatform) -> i32 {
-        crate::corefuture::ready(self.tx_send_join_request_impl::<false>(p))
-    }
     pub async fn tx_send_join_request_async(&mut self, p: &mut impl AdaptivePlatform) -> i32 {
-        self.tx_send_join_request_impl::<true>(p).await
-    }
-    async fn tx_send_join_request_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        p: &mut impl AdaptivePlatform,
-    ) -> i32 {
         if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
             return ENOTSUP;
         }
@@ -405,7 +352,7 @@ impl Runtime {
         let mut payload = [0; w::JoinV3::SIZE];
         join.encode(&mut payload).expect("JOIN layout");
         let seq = self.tx_next_seq();
-        self.tx_send_packet_ex_impl::<ASYNC_SEND>(15, &payload, 2, 0, 0, seq, p)
+        self.tx_send_packet_ex_async(15, &payload, 2, 0, 0, seq, p)
             .await
     }
 
@@ -487,16 +434,7 @@ impl Runtime {
         self.tx_queue_priority(16, &payload)
     }
 
-    pub fn tx_send_sync(&mut self, p: &mut impl AdaptivePlatform) -> i32 {
-        crate::corefuture::ready(self.tx_send_sync_impl::<false>(p))
-    }
     pub async fn tx_send_sync_async(&mut self, p: &mut impl AdaptivePlatform) -> i32 {
-        self.tx_send_sync_impl::<true>(p).await
-    }
-    async fn tx_send_sync_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        p: &mut impl AdaptivePlatform,
-    ) -> i32 {
         if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
             return ENOTSUP;
         }
@@ -526,15 +464,7 @@ impl Runtime {
         sync.encode(&mut payload).expect("SYNC layout");
         let seq = self.tx_next_seq();
         let ret = self
-            .tx_send_packet_ex_impl::<ASYNC_SEND>(
-                17,
-                &payload,
-                2,
-                0,
-                self.membership.node_id,
-                seq,
-                p,
-            )
+            .tx_send_packet_ex_async(17, &payload, 2, 0, self.membership.node_id, seq, p)
             .await;
         if ret == 0 {
             self.protocol.last_sync_time = p.uptime_ms() as u32;
@@ -542,27 +472,17 @@ impl Runtime {
         ret
     }
 
-    pub fn tx_control_handler(&mut self, frame: u32, p: &mut impl AdaptivePlatform) {
-        crate::corefuture::ready(self.tx_control_handler_impl::<false>(frame, p))
-    }
     pub async fn tx_control_handler_async(&mut self, frame: u32, p: &mut impl AdaptivePlatform) {
-        self.tx_control_handler_impl::<true>(frame, p).await
-    }
-    async fn tx_control_handler_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        frame: u32,
-        p: &mut impl AdaptivePlatform,
-    ) {
         if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
             return;
         }
-        self.adaptive_frame_tick_impl::<ASYNC_SEND>(frame, p).await;
-        if ASYNC_SEND && !p.tx_window_valid() {
+        self.adaptive_frame_tick_async(frame, p).await;
+        if !p.tx_window_valid() {
             return;
         }
         if frame.is_multiple_of(10) {
             if self.membership.role == Role::Coordinator {
-                self.tx_send_sync_impl::<ASYNC_SEND>(p).await;
+                self.tx_send_sync_async(p).await;
             }
             return;
         }
@@ -573,12 +493,12 @@ impl Runtime {
             return;
         }
         if self.adaptive_converging(p.uptime_ms() as u32) && (frame / 8).is_multiple_of(2) {
-            self.tx_send_sync_impl::<ASYNC_SEND>(p).await;
+            self.tx_send_sync_async(p).await;
             return;
         }
         if self.protocol.priority_pending {
             let entry = &self.protocol.priority_control;
-            if radio_impl::<ASYNC_SEND>(p, &entry.data[..usize::from(entry.len)]).await == 0 {
+            if radio_impl(p, &entry.data[..usize::from(entry.len)]).await == 0 {
                 self.protocol.priority_pending = false;
             }
             return;
@@ -640,7 +560,7 @@ impl Runtime {
                     200,
                 )
                 .expect("forward envelope");
-                if radio_impl::<ASYNC_SEND>(p, &raw[..len]).await != 0 {
+                if radio_impl(p, &raw[..len]).await != 0 {
                     self.protocol.stat_tx_fail = self.protocol.stat_tx_fail.wrapping_add(1);
                 }
             }
@@ -685,7 +605,7 @@ impl Runtime {
                 .copy_from_slice(&frame.to_le_bytes());
         }
         let entry = &self.session.control_ring[usize::from(tail)];
-        let ret = radio_impl::<ASYNC_SEND>(p, &entry.data[..usize::from(entry.len)]).await;
+        let ret = radio_impl(p, &entry.data[..usize::from(entry.len)]).await;
         if ret == 0 {
             if entry.data[1] == 14 {
                 self.protocol.air_report_seq = self.protocol.air_report_seq.wrapping_add(1);
@@ -777,19 +697,33 @@ mod tests {
         let mut r = active();
         let mut p = Backend::default();
         r.protocol.tx_seq = 255;
-        assert_eq!(r.tx_send_packet(1, &[0; 201], &mut p), EINVAL);
+        assert_eq!(
+            crate::test_support::finish(r.tx_send_packet_async(1, &[0; 201], &mut p)),
+            EINVAL
+        );
         assert_eq!(r.protocol.tx_seq, 0);
-        assert_eq!(r.tx_send_packet(13, &[0; 201], &mut p), EINVAL);
-        assert_eq!(r.tx_send_packet(255, &[0; 201], &mut p), EMSGSIZE);
+        assert_eq!(
+            crate::test_support::finish(r.tx_send_packet_async(13, &[0; 201], &mut p)),
+            EINVAL
+        );
+        assert_eq!(
+            crate::test_support::finish(r.tx_send_packet_async(255, &[0; 201], &mut p)),
+            EMSGSIZE
+        );
         assert!(p.frames.is_empty());
         assert_eq!(
-            r.tx_send_packet_ex(255, &[42; 200], 254, 253, 252, 251, &mut p),
+            crate::test_support::finish(
+                r.tx_send_packet_ex_async(255, &[42; 200], 254, 253, 252, 251, &mut p)
+            ),
             0
         );
         assert_eq!(&p.frames[0][..9], &[5, 255, 252, 251, 254, 253, 1, 200, 0]);
         assert_eq!(p.frames[0].len(), 209);
         p.result = -5;
-        assert_eq!(r.tx_send_packet(2, &[9], &mut p), -5);
+        assert_eq!(
+            crate::test_support::finish(r.tx_send_packet_async(2, &[9], &mut p)),
+            -5
+        );
         assert_eq!(r.protocol.tx_seq, 3);
     }
 
@@ -861,13 +795,13 @@ mod tests {
         assert_eq!(r.tx_queue_priority(16, &[0]), ENOBUFS);
         assert_eq!(r.tx_queue_priority(16, &[0; 201]), ENOBUFS);
         assert_eq!(r.protocol.tx_seq, 1);
-        r.tx_control_handler(1, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(1, &mut p));
         assert_eq!(r.protocol.priority_control, entry);
         assert!(r.protocol.priority_pending);
         assert_eq!(r.protocol.tx_seq, 1);
         assert_eq!(r.protocol.stat_tx_fail, 0);
         p.result = 0;
-        r.tx_control_handler(9, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(9, &mut p));
         assert!(!r.protocol.priority_pending);
         assert_eq!(p.frames[0], p.frames[1]);
     }
@@ -882,19 +816,19 @@ mod tests {
         r.protocol.air_report_seq = u32::MAX;
         r.protocol.tx_seq = 255;
         assert_eq!(r.tx_queue_control(14, &[55; w::Topology::SIZE]), 0);
-        r.tx_control_handler(1, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(1, &mut p));
         assert_eq!(&p.frames[0][9..13], &0u32.to_le_bytes());
         assert_eq!(p.frames[0][3], 255);
         assert_eq!(r.session.control_ring[0].data[3], 0);
         assert_eq!(r.protocol.air_report_seq, u32::MAX);
         p.result = 0;
-        r.tx_control_handler(9, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(9, &mut p));
         assert_eq!(&p.frames[1][9..13], &0u32.to_le_bytes());
         assert_eq!(r.protocol.air_report_seq, 0);
         assert_eq!(r.protocol.stat_topology_tx_ok, 1);
         assert_eq!(r.protocol.stat_tx_fail, 1);
         assert_eq!(r.tx_queue_control(23, &[0; w::SpeakerRequest::SIZE]), 0);
-        r.tx_control_handler(17, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(17, &mut p));
         assert_eq!(&p.frames[2][17..21], &99u32.to_le_bytes());
     }
 
@@ -912,13 +846,19 @@ mod tests {
             clock: None,
             ..Backend::default()
         };
-        assert_eq!(r.tx_send_sync(&mut p), EAGAIN);
+        assert_eq!(
+            crate::test_support::finish(r.tx_send_sync_async(&mut p)),
+            EAGAIN
+        );
         assert_eq!(r.protocol.tx_seq, 0);
         p.clock = Some(ClockSnapshot {
             frame: 3,
             phase_us: 20000,
         });
-        assert_eq!(r.tx_send_sync(&mut p), EINVAL);
+        assert_eq!(
+            crate::test_support::finish(r.tx_send_sync_async(&mut p)),
+            EINVAL
+        );
         assert_eq!(r.protocol.tx_seq, 0);
         p.clock = Some(ClockSnapshot {
             frame: 123,
@@ -926,7 +866,7 @@ mod tests {
         });
         r.membership.slot_index = 2;
         assert_eq!(r.tx_queue_priority(16, &[42]), 0);
-        r.tx_control_handler(10, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(10, &mut p));
         assert!(r.protocol.priority_pending);
         let sync = w::SyncV3::decode(&p.frames[0][9..]).unwrap();
         assert_eq!(sync.frame_counter, 123);
@@ -937,12 +877,12 @@ mod tests {
         assert_eq!(r.protocol.last_sync_time, 1000);
         p.result = -5;
         p.now_ms = 2000;
-        r.tx_control_handler(20, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(20, &mut p));
         assert_eq!(r.protocol.last_sync_time, 1000);
         assert_eq!(r.protocol.tx_seq, 3);
         assert!(r.protocol.priority_pending);
         p.clock = None;
-        r.tx_control_handler(30, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(30, &mut p));
         assert_eq!(r.protocol.tx_seq, 3);
         assert_eq!(p.frames.len(), 2);
         assert_eq!(r.protocol.last_sync_time, 1000);
@@ -955,7 +895,10 @@ mod tests {
         let mut backend = Backend::default();
         assert!(!backend.owned_tx_wrappers());
         let mut p = CombinedFullTxPlatform(&mut backend);
-        assert!(p.dispatch_membership(MembershipEffect::JoinRequest, &mut r));
+        assert!(crate::test_support::finish(p.dispatch_membership_async(
+            MembershipEffect::JoinRequest,
+            &mut r
+        )));
         let h = w::decode(&p.0.frames[0], 200).unwrap().header;
         assert_eq!((h.packet_type, h.src_id, h.ttl), (15, 0, 2));
         assert!(p.dispatch_membership(
@@ -1032,10 +975,10 @@ mod tests {
             clock: None,
             ..Backend::default()
         };
-        r.tx_control_handler(1, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(1, &mut p));
         assert_eq!(r.protocol.control_turn, 0);
         assert_eq!(p.frames[0][1], 8);
-        r.tx_control_handler(9, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(9, &mut p));
         assert_eq!(r.protocol.control_turn, 1);
         let queue = &r.protocol.adaptive;
         assert_eq!(queue.forward_queue_len(), 3);
@@ -1048,7 +991,7 @@ mod tests {
             phase_us: 10,
         });
         p.result = -5;
-        r.tx_control_handler(17, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(17, &mut p));
         assert_eq!(r.protocol.adaptive.forward_queue_len(), 2);
         assert_eq!(r.protocol.stat_tx_fail, 1);
         assert_eq!(p.frames[1][3], 11);
@@ -1114,7 +1057,7 @@ mod tests {
         let before = r.protocol.adaptive.snapshot();
         assert_eq!(before.queue_count, 1);
         p.now_ms += i64::from(a::SYNC_MAX_AGE_MS) + 1;
-        r.tx_control_handler(1, &mut p);
+        crate::test_support::finish(r.tx_control_handler_async(1, &mut p));
         let after = r.protocol.adaptive.snapshot();
         assert_eq!(after.queue_count, 0);
         assert_eq!(after.queue_head, (before.queue_head + 1) % 8);
@@ -1136,7 +1079,7 @@ mod tests {
         assert_eq!(r.tx_queue_control(6, &[3; w::SlotMap::SIZE]), 0);
         let mut p = Backend::default();
         for frame in [1, 9, 17, 25] {
-            r.tx_control_handler(frame, &mut p);
+            crate::test_support::finish(r.tx_control_handler_async(frame, &mut p));
         }
         assert_eq!(
             p.frames.iter().map(|x| x[1]).collect::<Vec<_>>(),

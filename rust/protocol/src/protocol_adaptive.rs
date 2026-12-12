@@ -499,7 +499,7 @@ impl Runtime {
                     return AdaptiveReply::SlotMap(self.tx_slot_snapshot())
                 }
                 AdaptiveEffect::JoinRequest => {
-                    return AdaptiveReply::Accepted(self.tx_send_join_request(p))
+                    return AdaptiveReply::Accepted(crate::runtime::ENOTSUP)
                 }
                 AdaptiveEffect::JoinAck { id, slot, address } => {
                     return AdaptiveReply::Accepted(self.tx_send_join_ack(id, slot, address));
@@ -916,10 +916,7 @@ impl Runtime {
             self.protocol.last_request_ms = now;
         }
     }
-    async fn apply_transition_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        p: &mut impl AdaptivePlatform,
-    ) {
+    async fn apply_transition_impl(&mut self, p: &mut impl AdaptivePlatform) {
         let s = self.protocol.adaptive.snapshot();
         let old = self.membership.coordinator_id;
         let mut snapshot = self.membership_snapshot();
@@ -953,23 +950,9 @@ impl Runtime {
             self.adaptive_publish_membership(p);
         }
         self.protocol.last_sync_time = p.uptime_ms() as u32;
-        if ASYNC_SEND {
-            p.adaptive_status_async(self.membership).await;
-        } else {
-            self.ae(p, AdaptiveEffect::Status(self.membership));
-        }
-    }
-    pub fn adaptive_frame_tick(&mut self, frame: u32, p: &mut impl AdaptivePlatform) {
-        crate::corefuture::ready(self.adaptive_frame_tick_impl::<false>(frame, p))
+        p.adaptive_status_async(self.membership).await;
     }
     pub async fn adaptive_frame_tick_async(&mut self, frame: u32, p: &mut impl AdaptivePlatform) {
-        self.adaptive_frame_tick_impl::<true>(frame, p).await
-    }
-    pub(crate) async fn adaptive_frame_tick_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        frame: u32,
-        p: &mut impl AdaptivePlatform,
-    ) {
         if self.membership.state != State::Active || self.protocol.adaptive.snapshot().local_id == 0
         {
             return;
@@ -981,7 +964,7 @@ impl Runtime {
             && self.membership.role == Role::Coordinator
             && (now.wrapping_sub(before.deadline_ms) as i32) > 0;
         if a::tick(Some(&mut self.protocol.adaptive), frame, now) {
-            self.apply_transition_impl::<ASYNC_SEND>(p).await;
+            self.apply_transition_impl(p).await;
         }
         if self.membership.state == State::Active {
             if self.membership.role == Role::Participant && self.protocol.local_request_active {
@@ -1146,34 +1129,7 @@ impl Runtime {
     /// Recognized invalid controls return true; unknown types/wrong sizes return
     /// false. Short backing slices and C signed overflow are explicit errors.
     /// Call with CombinedMembershipPlatform to close nested membership wrappers.
-    pub fn adaptive_control_rx(
-        &mut self,
-        h: Header,
-        payload: &[u8],
-        rssi: i8,
-        timestamp_us: i64,
-        p: &mut impl AdaptivePlatform,
-    ) -> Result<bool, Error> {
-        crate::corefuture::ready(self.adaptive_control_rx_impl::<false>(
-            h,
-            payload,
-            rssi,
-            timestamp_us,
-            p,
-        ))
-    }
     pub async fn adaptive_control_rx_async(
-        &mut self,
-        h: Header,
-        payload: &[u8],
-        rssi: i8,
-        timestamp_us: i64,
-        p: &mut impl AdaptivePlatform,
-    ) -> Result<bool, Error> {
-        self.adaptive_control_rx_impl::<true>(h, payload, rssi, timestamp_us, p)
-            .await
-    }
-    pub(crate) async fn adaptive_control_rx_impl<const ASYNC_SEND: bool>(
         &mut self,
         h: Header,
         payload: &[u8],
@@ -1276,7 +1232,7 @@ impl Runtime {
                 }
                 self.protocol.leader_identity = identity(x.leader);
                 self.protocol.term = x.term;
-                self.membership_handle_impl::<ASYNC_SEND>(Input::Discover(x.leader_id), p)
+                self.membership_handle_async(Input::Discover(x.leader_id), p)
                     .await?;
                 return Ok(true);
             }
@@ -1302,7 +1258,7 @@ impl Runtime {
                     now,
                 )
             {
-                self.apply_transition_impl::<ASYNC_SEND>(p).await;
+                self.apply_transition_impl(p).await;
             }
             if self.membership.state == State::Active
                 && self.membership.role == Role::Coordinator
@@ -1320,7 +1276,7 @@ impl Runtime {
                         x.member_count,
                     )
                 {
-                    self.membership_handle_impl::<ASYNC_SEND>(
+                    self.membership_handle_async(
                         Input::Demote {
                             leader: x.leader_id,
                             term: x.term,
@@ -1454,7 +1410,7 @@ impl Runtime {
                     if removes_local {
                         let s = self.protocol.adaptive.snapshot();
                         let leader = s.nodes[usize::from(s.leader_id - 1)].identity;
-                        self.membership_handle_impl::<ASYNC_SEND>(
+                        self.membership_handle_async(
                             Input::Rejoin {
                                 leader: s.leader_id,
                                 term: s.term,
@@ -1489,11 +1445,7 @@ impl Runtime {
                 }
                 self.ae(p, AdaptiveEffect::ApplySlotMap(map.slot_map));
                 if authoritative != self.protocol.adaptive.snapshot().members {
-                    if ASYNC_SEND {
-                        p.adaptive_status_async(self.membership).await;
-                    } else {
-                        self.ae(p, AdaptiveEffect::Status(self.membership));
-                    }
+                    p.adaptive_status_async(self.membership).await;
                 }
             }
             Message::JoinAckV3(x)
@@ -1592,7 +1544,7 @@ impl Runtime {
                 self.protocol.sync_member_mismatch_since = since;
                 if rejoin && bit(s.leader_id) != 0 {
                     let leader = s.nodes[usize::from(s.leader_id - 1)].identity;
-                    self.membership_handle_impl::<ASYNC_SEND>(
+                    self.membership_handle_async(
                         Input::Rejoin {
                             leader: s.leader_id,
                             term: s.term,
@@ -1604,7 +1556,7 @@ impl Runtime {
                 }
             }
             Message::JoinV3(_) | Message::JoinAckV3(_) => {
-                self.membership_handle_impl::<ASYNC_SEND>(Input::Packet { header: h, payload }, p)
+                self.membership_handle_async(Input::Packet { header: h, payload }, p)
                     .await?;
             }
             Message::SlotMap(x) => {
@@ -1665,7 +1617,7 @@ impl Runtime {
                 h.seq,
             )
         {
-            self.membership_handle_impl::<ASYNC_SEND>(Input::NotePresence(h.src_id), p)
+            self.membership_handle_async(Input::NotePresence(h.src_id), p)
                 .await?;
         }
         if self.membership.state == State::Active

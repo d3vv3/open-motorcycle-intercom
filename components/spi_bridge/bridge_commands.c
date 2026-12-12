@@ -21,16 +21,16 @@ void bridge_commands_note_ack(const bridge_command_ack_payload_t *ack)
     __atomic_store_n(&g_bridge.command_ack_received, true, __ATOMIC_RELEASE);
 }
 
-bool uart_bridge_probe(uint32_t timeout_ms)
+bool spi_bridge_probe(uint32_t timeout_ms)
 {
     if (!g_bridge.initialized) {
         return false;
     }
 
     const int MAX_PROBE_ATTEMPTS = 3;
-    uart_bridge_status_t initial_status;
+    spi_bridge_status_t initial_status;
     uint32_t initial_generation =
-        uart_bridge_get_status(&initial_status) == ESP_OK ? initial_status.generation : 0;
+        spi_bridge_get_status(&initial_status) == ESP_OK ? initial_status.generation : 0;
 
     for (int attempt = 1; attempt <= MAX_PROBE_ATTEMPTS; attempt++) {
         ESP_LOGI(TAG, "Probing for nRF52840 (attempt %d/%d)...", attempt, MAX_PROBE_ATTEMPTS);
@@ -42,8 +42,8 @@ bool uart_bridge_probe(uint32_t timeout_ms)
 
         int64_t start_time = esp_timer_get_time();
         while ((esp_timer_get_time() - start_time) < ((int64_t)timeout_ms * 1000)) {
-            uart_bridge_status_t status;
-            if (uart_bridge_get_status(&status) == ESP_OK &&
+            spi_bridge_status_t status;
+            if (spi_bridge_get_status(&status) == ESP_OK &&
                 status.generation != initial_generation) {
                 ESP_LOGI(TAG, "nRF52840 probe response received!");
                 return true;
@@ -58,9 +58,9 @@ bool uart_bridge_probe(uint32_t timeout_ms)
          * leaving the SPI peripheral desynced. */
         if (attempt < MAX_PROBE_ATTEMPTS) {
             ESP_LOGI(TAG, "Reinitializing SPI bus...");
-            uart_bridge_deinit();
+            spi_bridge_deinit();
             vTaskDelay(pdMS_TO_TICKS(100)); /* Let bus settle */
-            esp_err_t err = uart_bridge_init();
+            esp_err_t err = spi_bridge_init();
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "SPI reinit failed: %s", esp_err_to_name(err));
                 return false;
@@ -120,24 +120,24 @@ done:
     return result;
 }
 
-esp_err_t uart_bridge_mesh_enable(uint8_t talk_channel)
+esp_err_t spi_bridge_mesh_enable(uint8_t talk_channel)
 {
     ESP_LOGI(TAG, "Requesting mesh enable from nRF52840");
     return send_mesh_command(BRIDGE_COMMAND_MESH_START, talk_channel);
 }
 
-esp_err_t uart_bridge_mesh_disable(void)
+esp_err_t spi_bridge_mesh_disable(void)
 {
     ESP_LOGI(TAG, "Requesting mesh disable from nRF52840");
     return send_mesh_command(BRIDGE_COMMAND_MESH_STOP, MESH_CHANNEL_DEFAULT);
 }
 
-esp_err_t uart_bridge_mesh_audio_pause(void)
+esp_err_t spi_bridge_mesh_audio_pause(void)
 {
     return send_mesh_command(BRIDGE_COMMAND_AUDIO_PAUSE, 0);
 }
 
-esp_err_t uart_bridge_mesh_audio_resume(void)
+esp_err_t spi_bridge_mesh_audio_resume(void)
 {
     return send_mesh_command(BRIDGE_COMMAND_AUDIO_RESUME, 0);
 }

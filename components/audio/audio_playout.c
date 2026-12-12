@@ -160,7 +160,14 @@ static bool pop_due_events(audio_rx_source_t *source, uint64_t now_ms,
         uint32_t popped = 0u;
         for (count = 0; count < event_limit; ++count) {
             audio_playout_event_t *event = &events[count];
-            event->result = audio_packet_store_pop(&source->packet_store, now_ms, &event->packet);
+            size_t buffered = audio_pcm_resampler_depth(&source->resampler) +
+                              count * AUDIO_FRAME_SAMPLES;
+            audio_gap_policy_t gap = AUDIO_GAP_STARTUP;
+            if (source->resampler.started) {
+                gap = buffered >= AUDIO_PCM_RESAMPLER_RENDER_RESERVE
+                          ? AUDIO_GAP_CAN_WAIT : AUDIO_GAP_NEED_PCM;
+            }
+            event->result = audio_packet_store_pop(&source->packet_store, now_ms, &event->packet, gap);
             if (event->result == AUDIO_PACKET_STORE_POP_NOT_DUE) {
                 break;
             }

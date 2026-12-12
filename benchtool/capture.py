@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import serial
 from serial.tools import list_ports
 
+from benchtool.delivery import Trace
 from benchtool.parsers import (
     _PIPE_CPU_GAUGE_KEYS,
     _PIPE_CPU_SPAN_GAUGE_KEYS,
@@ -132,6 +133,11 @@ class PortReader(threading.Thread):
                 self.stats.open_error = None
                 if connected_once:
                     self.stats.reconnects += 1
+                    # A reconnect can reboot the board. Never join samples
+                    # or multipart audio snapshots across the outage.
+                    self.stats.trace = Trace()
+                    self._sample_id = None
+                    self._audio.clear()
                 return ser, True
             except Exception as exc:
                 last_error = exc

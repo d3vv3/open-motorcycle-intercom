@@ -59,7 +59,7 @@ static void handle_rx_packet(uint8_t type, const uint8_t *payload, uint16_t len)
             bridge_commands_note_ack(&ack);
         }
         if (g_bridge.event_cb && len > 0) {
-            uart_bridge_event_t event = (uart_bridge_event_t)payload[0];
+            spi_bridge_event_t event = (spi_bridge_event_t)payload[0];
             g_bridge.event_cb(event, payload + 1, len - 1);
         }
         break;
