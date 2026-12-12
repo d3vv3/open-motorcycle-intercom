@@ -7,10 +7,7 @@ use embassy_nrf::interrupt::typelevel::{Interrupt, RADIO, TIMER4};
 use embassy_nrf::ppi::{Ppi, PpiGroup, Task};
 use embassy_nrf::timer::{Frequency, Timer};
 use embassy_nrf::{Peri, pac, peripherals};
-use embassy_nrf_esb::{
-    CompletionPolicy as VendorCompletionPolicy, DeadlineGuardError, OperationEpoch,
-    TxDeadlineGuard, TxLaunch,
-};
+use embassy_nrf_esb::{DeadlineGuardError, OperationEpoch, TxDeadlineGuard, TxLaunch};
 use nrf_embassy_firmware::deadline::{Error, Registers, State};
 
 use crate::shared_clock::SharedClock;
@@ -149,14 +146,8 @@ fn error(error: Error) -> DeadlineGuardError {
 // arm enables launch gating. The existing disarm samples latched compare expiry
 // before clearing events and retains it until the next arm. These source mappings
 // and protocol checks do not prove physical propagation latency, clock agreement,
-// or expiry preservation in actual hardware races. Hardware qualification of the
-// strengthened obligation remains unmet. This feature is for controlled
-// experimental validation, not release qualification or an attested timing proof.
+// or expiry preservation in actual hardware races.
 unsafe impl TxDeadlineGuard for Provider {
-    fn completion_policy(&self) -> VendorCompletionPolicy {
-        VendorCompletionPolicy::RetainGuardedCompletion
-    }
-
     fn arm(&self, epoch: OperationEpoch, deadline_us: u64) -> Result<(), DeadlineGuardError> {
         with_owner(|owner| owner.state.arm(&mut owner.hardware, epoch, deadline_us)).map_err(error)
     }
@@ -167,8 +158,6 @@ unsafe impl TxDeadlineGuard for Provider {
     }
     fn disarm(&self) {
         with_owner(|owner| {
-            // Guard routes/expiry first. Compare-event clearing preserves CC2;
-            // diagnostic freeze still finishes before the facade restores RX.
             owner.state.disarm(&mut owner.hardware);
         });
     }

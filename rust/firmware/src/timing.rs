@@ -828,8 +828,8 @@ mod tests {
         assert_eq!(model.registers.allocations, 3);
     }
 
-    fn source_mapping(profile: crate::timing_clock::ClockProfile) -> ClockMapping {
-        ClockMapping::new(profile, PhysicalTime::new(0), TimingTime::new(0))
+    fn source_mapping() -> ClockMapping {
+        ClockMapping::new(PhysicalTime::new(0), TimingTime::new(0))
     }
 
     fn mapped_record(
@@ -933,18 +933,15 @@ mod tests {
 
     #[test]
     fn mapped_core_start_uses_absolute_target_and_fresh_physical_sample() {
-        use crate::timing_clock::ClockProfile;
-        for (profile, expected, hint) in [
-            (ClockProfile::Normalized, 20_000, 19_900),
-            (ClockProfile::LegacyNrfRtc10000, 18_311, 19_891),
-        ] {
+        {
+            let (expected, hint) = (18_311, 19_891);
             let mut model = DefaultSourceClockModel {
                 inner: AbsoluteModel {
                     registers: absolute_registers(200),
                     clock_samples: 0,
                     hint: None,
                 },
-                mapping: source_mapping(profile),
+                mapping: source_mapping(),
             };
             let mut tdma = nrf_embassy::tdma::Tdma::new();
             tdma.init(&mut model);
@@ -955,21 +952,15 @@ mod tests {
             assert_eq!(model.inner.registers.cc, expected as u32);
             assert_eq!(model.inner.registers.allocations, 1);
             // A physical RF end at 20 ms remains distinct from the legacy alarm.
-            assert_eq!(
-                20_000 - expected,
-                if expected == 20_000 { 0 } else { 1_689 }
-            );
+            assert_eq!(20_000 - expected, 1_689);
         }
     }
 
     #[test]
     fn mapped_slot_and_control_keep_actual_due_physical_targets() {
-        use crate::timing_clock::ClockProfile;
-        for (profile, control) in [
-            (ClockProfile::Normalized, 16_000),
-            (ClockProfile::LegacyNrfRtc10000, 14_649),
-        ] {
-            let mapping = source_mapping(profile);
+        {
+            let control = 14_649;
+            let mapping = source_mapping();
             for (now, target, expected, result) in [
                 (0, 0, 0, Programmed::Pending),
                 (100, 16_000, control, Programmed::Enabled),
@@ -981,7 +972,7 @@ mod tests {
                 assert_eq!(registers.callbacks, 0);
             }
         }
-        let mapping = source_mapping(ClockProfile::LegacyNrfRtc10000);
+        let mapping = source_mapping();
         assert_eq!(
             mapping
                 .timing_at(PhysicalTime::new(15_000))
@@ -997,11 +988,9 @@ mod tests {
 
     #[test]
     fn mapped_signed_anchors_only_fall_back_for_proven_before_anchor_due() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
+        {
             for anchor in [5_000, -5_000] {
-                let mapping =
-                    ClockMapping::new(profile, PhysicalTime::new(1_000), TimingTime::new(anchor));
+                let mapping = ClockMapping::new(PhysicalTime::new(1_000), TimingTime::new(anchor));
                 for (target, expected) in [(anchor - 1_000, 1_100), (anchor, 1_000)] {
                     let mut registers = absolute_registers(1_100);
                     let record =
@@ -1043,34 +1032,25 @@ mod tests {
 
     #[test]
     fn mapped_current_faults_and_negative_physical_now_precede_epoch_allocation() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let anchored =
-                ClockMapping::new(profile, PhysicalTime::new(1_000), TimingTime::new(5_000));
+        {
+            let anchored = ClockMapping::new(PhysicalTime::new(1_000), TimingTime::new(5_000));
             assert_failed_mapped_arm(999, 4_000, anchored, ArmResult::MappingFault);
-            let overflow =
-                ClockMapping::new(profile, PhysicalTime::new(0), TimingTime::new(i64::MAX));
+            let overflow = ClockMapping::new(PhysicalTime::new(0), TimingTime::new(i64::MAX));
             assert_failed_mapped_arm(1, i64::MIN, overflow, ArmResult::MappingFault);
-            assert_failed_mapped_arm(-1, 0, source_mapping(profile), ArmResult::InvalidDeadline);
+            assert_failed_mapped_arm(-1, 0, source_mapping(), ArmResult::InvalidDeadline);
         }
-        assert_failed_mapped_arm(
-            i64::MAX,
-            0,
-            source_mapping(ClockProfile::LegacyNrfRtc10000),
-            ArmResult::MappingFault,
-        );
+        assert_failed_mapped_arm(i64::MAX, 0, source_mapping(), ArmResult::MappingFault);
     }
 
     #[test]
     fn mapped_half_range_guard_uses_physical_gap_after_ceiling() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mapping = source_mapping(profile);
+        {
+            let mapping = source_mapping();
             let now = 123;
             for gap in [HALF_RANGE_US - 1, HALF_RANGE_US] {
                 let physical_target = now + gap;
                 // First timing unit strictly above the preceding physical tick
-                // inverts to this exact physical tick under either profile.
+                // inverts to this exact physical tick.
                 let target = mapping
                     .timing_at(PhysicalTime::new((physical_target - 1) as u64))
                     .unwrap()
@@ -1088,7 +1068,7 @@ mod tests {
                     let record =
                         mapped_record(&mut registers, target, mapping, Programmed::Enabled);
                     assert_eq!(record.deadline, physical_target);
-                    if profile == ClockProfile::LegacyNrfRtc10000 {
+                    {
                         assert!(
                             target
                                 - mapping
@@ -1103,26 +1083,15 @@ mod tests {
                 }
             }
         }
-        let normalized = source_mapping(ClockProfile::Normalized);
-        assert_failed_mapped_arm(1, i64::MAX, normalized, ArmResult::InvalidDeadline);
-        assert_eq!(
-            mapped_absolute_deadline(i64::MAX - 1, i64::MAX, normalized),
-            Ok(i64::MAX)
-        );
     }
 
     #[test]
     fn mapped_inverse_overflow_and_signed_narrowing_are_mapping_faults() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let narrowing = ClockMapping::new(
-                profile,
-                PhysicalTime::new(i64::MAX as u64 - 10),
-                TimingTime::new(0),
-            );
+        {
+            let narrowing =
+                ClockMapping::new(PhysicalTime::new(i64::MAX as u64 - 10), TimingTime::new(0));
             assert_failed_mapped_arm(i64::MAX - 10, 100, narrowing, ArmResult::MappingFault);
             let overflow = ClockMapping::new(
-                profile,
                 PhysicalTime::new(i64::MAX as u64),
                 TimingTime::new(i64::MIN),
             );
@@ -1185,14 +1154,10 @@ mod tests {
 
     #[test]
     fn mapped_deadlines_are_first_physical_tick_not_before_timing_target() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
+        {
             for timing_anchor in [-100, 0, 5_000] {
-                let mapping = ClockMapping::new(
-                    profile,
-                    PhysicalTime::new(1_000),
-                    TimingTime::new(timing_anchor),
-                );
+                let mapping =
+                    ClockMapping::new(PhysicalTime::new(1_000), TimingTime::new(timing_anchor));
                 for offset in 1..=1_024 {
                     let target = timing_anchor + offset;
                     let physical = mapped_absolute_deadline(1_000, target, mapping).unwrap();
@@ -1397,11 +1362,11 @@ mod tests {
     }
 
     impl DrainModel {
-        fn new(profile: crate::timing_clock::ClockProfile) -> Self {
+        fn new() -> Self {
             Self {
                 now: 0,
                 epoch: 0,
-                mapping: source_mapping(profile),
+                mapping: source_mapping(),
                 registers: core::array::from_fn(|_| absolute_registers(0)),
                 work: WorkFifo::default(),
                 callbacks: crate::actor_policy::CallbackBuffer::default(),
@@ -1554,9 +1519,8 @@ mod tests {
     #[test]
     fn drain_frame_publishes_slot_zero_in_same_call_for_both_clock_profiles() {
         use crate::actor_policy::{ActorCallback, AdmissionRejection, TxWindow};
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(0);
             let frame = model.registers[0].active.unwrap();
             model.advance(frame.deadline + 20);
@@ -1577,10 +1541,7 @@ mod tests {
                     TimingTime::new(snapshot.slot.deadline_us),
                 )
                 .unwrap();
-            let expected_window = match profile {
-                ClockProfile::Normalized => (20_000, 21_500),
-                ClockProfile::LegacyNrfRtc10000 => (18_311, 19_683),
-            };
+            let expected_window = (18_311, 19_683);
             assert_eq!(
                 (physical.start().value(), physical.deadline().value()),
                 expected_window
@@ -1616,9 +1577,7 @@ mod tests {
         }
     }
 
-    // Model the experimental actor's two service points using production drain
-    // policies, real TDMA work execution, and consuming callback buffer. These
-    // models do not approve the experiment for default use or qualify RF timing.
+    // Model both actor service points using the production drain logic.
     fn service_actor_model(model: &mut DrainModel, engine: &mut nrf_embassy::tdma::Tdma) -> usize {
         use crate::actor_policy::TxWindow;
         let callbacks = model.drain(engine);
@@ -1641,16 +1600,15 @@ mod tests {
     }
 
     #[test]
-    fn experimental_actor_due_callback_precedes_pending_background_and_is_not_dispatched_twice() {
-        use crate::timing_clock::ClockProfile;
+    fn actor_due_callback_precedes_pending_background_and_is_not_dispatched_twice() {
         use core::{
             future::Future,
             future::poll_fn,
             pin::pin,
             task::{Context, Poll, Waker},
         };
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(0);
             model.advance(model.registers[0].active.unwrap().deadline);
             let mut emitted = 0;
@@ -1683,10 +1641,9 @@ mod tests {
     }
 
     #[test]
-    fn experimental_actor_alarm_arriving_during_background_is_serviced_late_once() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+    fn actor_alarm_arriving_during_background_is_serviced_late_once() {
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(1);
             model.advance(model.registers[0].active.unwrap().deadline);
             assert_eq!(service_actor_model(&mut model, &mut engine), 0);
@@ -1700,11 +1657,10 @@ mod tests {
     }
 
     #[test]
-    fn experimental_actor_stop_before_early_service_and_stale_generation_emit_nothing() {
+    fn actor_stop_before_early_service_and_stale_generation_emit_nothing() {
         use crate::actor_policy::ActorCallback;
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(0);
             model.advance(model.registers[0].active.unwrap().deadline);
             engine.stop(&mut model);
@@ -1734,9 +1690,8 @@ mod tests {
     }
 
     #[test]
-    fn experimental_actor_early_and_late_drains_remain_bounded_with_pending_next_pass() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+    fn actor_early_and_late_drains_remain_bounded_with_pending_next_pass() {
+        let mut model = DrainModel::new();
         for index in 0..3 {
             model.arm(index, 0);
         }
@@ -1763,7 +1718,6 @@ mod tests {
 
     #[test]
     fn actor_queued_runtime_stop_skips_early_tx_and_invalidates_before_late_service() {
-        use crate::timing_clock::ClockProfile;
         use nrf_embassy::platform::{Effect, Integration, Platform, Reply};
         use nrf_embassy::runtime::{Command, CommandKind, Event, Runtime, State};
 
@@ -1790,8 +1744,8 @@ mod tests {
             }
         }
 
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(0);
             model.advance(model.registers[0].active.unwrap().deadline);
             let generation = engine.snapshot().generation;
@@ -1833,11 +1787,8 @@ mod tests {
 
     #[test]
     fn actor_keeps_due_callback_for_late_service() {
-        for profile in [
-            crate::timing_clock::ClockProfile::Normalized,
-            crate::timing_clock::ClockProfile::LegacyNrfRtc10000,
-        ] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(0);
             model.advance(model.registers[0].active.unwrap().deadline);
             assert_eq!(model.collections, 0);
@@ -1877,9 +1828,8 @@ mod tests {
     #[test]
     fn drain_participant_slot_one_waits_for_physical_compare() {
         use crate::actor_policy::ActorCallback;
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(1);
             model.advance(model.registers[0].active.unwrap().deadline);
             assert_eq!(model.drain(&mut engine), [None; 3]);
@@ -1899,8 +1849,7 @@ mod tests {
 
     #[test]
     fn drain_rejects_canceled_and_stale_records_without_consuming_current_arm() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         let mut engine = model.start(1);
         let old = model.arm(1, 100);
         let current = model.arm(1, 200);
@@ -1919,8 +1868,7 @@ mod tests {
 
     #[test]
     fn drain_early_repair_crossing_compare_is_accepted_in_second_batch_once() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         let mut engine = model.start(1);
         model.advance(model.registers[0].active.unwrap().deadline);
         assert_eq!(model.drain(&mut engine), [None; 3]);
@@ -1949,8 +1897,7 @@ mod tests {
 
     #[test]
     fn drain_two_batch_cap_preserves_new_pending_epochs_and_wake() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         for index in 0..3 {
             model.arm(index, 0);
         }
@@ -1984,8 +1931,7 @@ mod tests {
 
     #[test]
     fn drain_orders_full_deadlines_and_rejects_same_kind_rearm_collision() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         let frame = model.arm(0, 20);
         let slot = model.arm(1, 30);
         let control = model.arm(2, 10);
@@ -2011,11 +1957,10 @@ mod tests {
 
     #[test]
     fn drain_batches_coalesce_all_work_before_one_callback_buffer_take() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         let mut engine = model.start(0);
         engine.set_clock_source(true);
-        model.advance(36_000);
+        model.advance(32_959); // First physical tick at 36,000 TDMA units.
         for index in [1, 2] {
             model.arm(index, 0);
         }
@@ -2038,17 +1983,16 @@ mod tests {
 
     #[test]
     fn drain_expired_work_and_skipped_frames_do_not_create_slot_catchup() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         let mut engine = model.start(0);
-        model.advance(20_000);
+        model.advance(18_311);
         model.alarms(&mut engine);
         assert_eq!(model.work.len, 1);
-        model.advance(21_501);
+        model.advance(19_685);
         model.execute_work(&mut engine);
         assert_eq!(model.callbacks.take(), [None; 3]);
         assert_eq!(engine.stats().slot_late_drop, 1);
-        model.advance(63_000);
+        model.advance(57_679);
         assert_eq!(model.drain(&mut engine), [None; 3]);
         assert_eq!(engine.stats().skipped_frame_count, 1);
         assert_eq!(model.registers[1].active, None);

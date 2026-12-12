@@ -1080,6 +1080,32 @@ mod tests {
     }
 
     #[test]
+    fn identity_matches_wire_versions() {
+        let header = include_str!("../../../shared/bridge_protocol_defs.h");
+        let bridge = header
+            .lines()
+            .find_map(|line| {
+                let mut fields = line.split_ascii_whitespace();
+                if fields.next()? == "#define" && fields.next()? == "BRIDGE_PROTOCOL_VERSION" {
+                    fields.next()?.parse::<u8>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let identity = core::str::from_utf8(IDENTITY).unwrap();
+        for (key, version) in [("bridge", bridge), ("mesh", openhelmet_wire::mesh::VERSION)] {
+            let actual = identity
+                .split_ascii_whitespace()
+                .filter_map(|field| field.split_once('='))
+                .find(|(name, _)| *name == key)
+                .unwrap()
+                .1;
+            assert_eq!(actual.parse::<u8>(), Ok(version));
+        }
+    }
+
+    #[test]
     fn absent_rx_record_is_ascii_none_not_a_fake_zero_or_readiness() {
         let line = DiagnosticLine::from_snapshot(DiagnosticSnapshot::default()).unwrap();
         let text = core::str::from_utf8(line.as_bytes()).unwrap();
