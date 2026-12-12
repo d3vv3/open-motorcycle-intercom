@@ -160,7 +160,14 @@ static bool pop_due_events(audio_rx_source_t *source, uint64_t now_ms,
         uint32_t popped = 0u;
         for (count = 0; count < event_limit; ++count) {
             audio_playout_event_t *event = &events[count];
-            event->result = audio_packet_store_pop(&source->packet_store, now_ms, &event->packet);
+            size_t buffered = audio_pcm_resampler_depth(&source->resampler) +
+                              count * AUDIO_FRAME_SAMPLES;
+            audio_gap_policy_t gap = AUDIO_GAP_STARTUP;
+            if (source->resampler.started) {
+                gap = buffered >= AUDIO_PCM_RESAMPLER_RENDER_RESERVE
+                          ? AUDIO_GAP_CAN_WAIT : AUDIO_GAP_NEED_PCM;
+            }
+            event->result = audio_packet_store_pop(&source->packet_store, now_ms, &event->packet, gap);
             if (event->result == AUDIO_PACKET_STORE_POP_NOT_DUE) {
                 break;
             }
@@ -399,79 +406,35 @@ void audio_log_stats(void)
         stats.music_rate_hz = 0u;
         stats.music_channels = 0u;
     }
-    ESP_LOGI(TAG, "Audio loops capture=%lu playout=%lu encoded=%lu decoded=%lu", stats.task_loops,
-             stats.playout_task_loops, stats.frames_encoded, stats.frames_decoded);
-    ESP_LOGI(TAG, "  Encoded: %lu frames", stats.frames_encoded);
-    ESP_LOGI(TAG, "  Decoded: %lu frames", stats.frames_decoded);
-    ESP_LOGI(TAG, "  VOX activations: %lu (active: %s)", stats.vox_activations,
-             stats.vox_active ? "YES" : "no");
-    ESP_LOGI(TAG, "  Encode time: avg=%lu us, max=%lu us", stats.encode_time_us_avg,
-             stats.encode_time_us_max);
-    ESP_LOGI(TAG, "  Decode time: avg=%lu us, max=%lu us", stats.decode_time_us_avg,
-             stats.decode_time_us_max);
-    ESP_LOGI(TAG, "  TX pipeline: avg=%lu us, max=%lu us", stats.tx_pipe_us_avg,
-             stats.tx_pipe_us_max);
-    ESP_LOGI(TAG, "  RX pipeline: avg=%lu us, max=%lu us", stats.rx_pipe_us_avg,
-             stats.rx_pipe_us_max);
-    ESP_LOGI(TAG, "  Capture reads: timeouts=%lu errors=%lu", stats.capture_timeouts,
-             stats.capture_errors);
-    ESP_LOGI(TAG, "  Latency: avg=%lu ms, max=%lu ms", stats.latency_ms_avg, stats.latency_ms_max);
-    ESP_LOGI(TAG, "  Glitches: %lu (rx_und=%lu i2s_inc=%lu), ADC overruns: %lu",
-             stats.glitches_detected, stats.rx_queue_underruns, stats.i2s_write_incomplete,
-             stats.adc_overruns);
     ESP_LOGI(TAG,
-             "  Concealment: plc=%lu grace_empty=%lu conceal=%lu seq_gap=%lu "
-             "seq_reset=%lu seq_stale=%lu",
-             stats.plc_frames, stats.grace_empty_polls, stats.conceal_loss_frames,
-             stats.seq_gap_frames, stats.seq_resets, stats.seq_stale_drops);
-    ESP_LOGI(TAG, "  Adaptive playout: hold=%lu catchup=%lu sources=%u", stats.hold_frames,
-             stats.catchup_frames, stats.active_rx_sources);
-    ESP_LOGI(TAG, "  RX queue depth/source: min=%u avg=%u max=%u (total now=%u)",
-             stats.rx_q_depth_min, stats.rx_q_depth_avg, stats.rx_q_depth_max,
-             stats.jitter_buffer_depth);
-    ESP_LOGI(TAG, "Packet drops duplicate=%lu late=%lu future=%lu full=%lu source=%lu lock=%lu",
-             stats.packet_duplicate_drops, stats.packet_late_drops, stats.packet_future_drops,
-             stats.rx_queue_overflows, stats.rx_source_rejections, stats.rx_lock_drops);
+             "PIPE v=1 dev=esp stage=audio_stats epoch_id=0x%08" PRIx32 " uptime_ms=%" PRIu64
+             " vox_activations=%lu vox_active=%d"
+             " enc_avg_us=%lu enc_max_us=%lu dec_avg_us=%lu dec_max_us=%lu"
+             " tx_pipe_avg_us=%lu tx_pipe_max_us=%lu rx_pipe_avg_us=%lu rx_pipe_max_us=%lu"
+             " lat_avg_ms=%lu lat_max_ms=%lu rx_und=%lu i2s_inc=%lu adc_overruns=%lu"
+             " rx_q_min=%u rx_q_avg=%u rx_q_max=%u rx_q_total=%u",
+             stats.pipeline_epoch, uptime_ms, stats.vox_activations, stats.vox_active, stats.encode_time_us_avg,
+             stats.encode_time_us_max, stats.decode_time_us_avg, stats.decode_time_us_max,
+             stats.tx_pipe_us_avg, stats.tx_pipe_us_max, stats.rx_pipe_us_avg,
+             stats.rx_pipe_us_max, stats.latency_ms_avg, stats.latency_ms_max,
+             stats.rx_queue_underruns, stats.i2s_write_incomplete, stats.adc_overruns,
+             stats.rx_q_depth_min, stats.rx_q_depth_avg, stats.rx_q_depth_max, stats.jitter_buffer_depth);
     ESP_LOGI(TAG,
-             "Playout plc=%lu conceal=%lu seq_gap=%lu pcm_overflow=%lu pcm_underrun=%lu "
-             "asrc_ppm=%ld asrc_abs_max=%lu",
-             stats.plc_frames, stats.conceal_loss_frames, stats.seq_gap_frames,
-              stats.pcm_fifo_overflows, stats.pcm_underruns, (long)stats.asrc_correction_ppm,
-              stats.asrc_correction_abs_max_ppm);
-    ESP_LOGI(TAG,
-              "Bluetooth route music_overflow=%lu music_underrun=%lu music_convert_err=%lu music_lock=%lu "
-              "call_overflow=%lu call_underrun=%lu call_lock=%lu playout_lock=%lu "
-              "mic_overflow=%lu mic_underrun=%lu mic_write_lock=%lu mic_read_lock=%lu",
-              stats.bluetooth_music_overflows, stats.bluetooth_music_underruns,
-              stats.bluetooth_music_conversion_errors,
-              stats.bluetooth_music_enqueue_route_lock_misses, stats.bluetooth_call_overflows,
-             stats.bluetooth_call_underruns, stats.bluetooth_call_enqueue_route_lock_misses,
-             stats.bluetooth_playout_route_lock_misses, stats.bluetooth_mic_overflows,
-              stats.bluetooth_mic_underruns, stats.bluetooth_mic_capture_write_route_lock_misses,
-              stats.bluetooth_mic_read_route_lock_misses);
-      ESP_LOGI(TAG,
-              "audio_log_stats music_converter_fail=%lu music_fifo_overflow=%lu music_render_us_avg=%lu music_render_us_max=%lu playout_work_us_avg=%lu playout_work_us_max=%lu capture_ok=%lu capture_err=%lu",
-               stats.bluetooth_music_converter_failures,
-               stats.bluetooth_music_output_fifo_overflows,
-               stats.bluetooth_music_conversion_us_avg,
-               stats.bluetooth_music_conversion_us_max,
-               stats.playout_work_us_avg, stats.playout_work_us_max,
-               stats.capture_frames_ok, stats.capture_errors);
-      ESP_LOGI(TAG,
-               "Audio timing read avg=%" PRIu32 "us max=%" PRIu32 "us count=%" PRIu32
-               " convert avg=%" PRIu32 "us max=%" PRIu32 "us count=%" PRIu32
-               " aec avg=%" PRIu32 "us max=%" PRIu32 "us count=%" PRIu32
-               " loop avg=%" PRIu32 "us max=%" PRIu32 "us count=%" PRIu32
-               " work avg=%" PRIu32 "us max=%" PRIu32 "us count=%" PRIu32
-               " write avg=%" PRIu32 "us max=%" PRIu32 "us count=%" PRIu32,
-               stats.capture_read_us_avg, stats.capture_read_us_max, stats.capture_read_count,
-               stats.capture_convert_us_avg, stats.capture_convert_us_max,
-               stats.capture_convert_count, stats.capture_aec_us_avg, stats.capture_aec_us_max,
-               stats.capture_aec_count, stats.capture_loop_us_avg, stats.capture_loop_us_max,
-              stats.capture_loop_count, stats.playout_work_us_avg, stats.playout_work_us_max,
-              stats.playout_work_count, stats.playout_write_us_avg,
-               stats.playout_write_us_max, stats.playout_write_count);
-      if (music_snapshot_valid) {
+             "PIPE v=1 dev=esp stage=audio_timing part=capture epoch_id=0x%08" PRIx32
+             " uptime_ms=%" PRIu64 " read_avg_us=%" PRIu32 " read_max_us=%" PRIu32 " read_count=%" PRIu32
+             " convert_avg_us=%" PRIu32 " convert_max_us=%" PRIu32 " convert_count=%" PRIu32
+             " aec_avg_us=%" PRIu32 " aec_max_us=%" PRIu32 " aec_count=%" PRIu32
+             " loop_avg_us=%" PRIu32 " loop_max_us=%" PRIu32 " loop_count=%" PRIu32
+             " work_avg_us=%" PRIu32 " work_max_us=%" PRIu32 " work_count=%" PRIu32
+             " write_avg_us=%" PRIu32 " write_max_us=%" PRIu32 " write_count=%" PRIu32,
+             stats.pipeline_epoch, uptime_ms, stats.capture_read_us_avg, stats.capture_read_us_max,
+             stats.capture_read_count, stats.capture_convert_us_avg, stats.capture_convert_us_max,
+             stats.capture_convert_count, stats.capture_aec_us_avg, stats.capture_aec_us_max,
+             stats.capture_aec_count, stats.capture_loop_us_avg, stats.capture_loop_us_max,
+             stats.capture_loop_count, stats.playout_work_us_avg, stats.playout_work_us_max,
+             stats.playout_work_count, stats.playout_write_us_avg, stats.playout_write_us_max,
+             stats.playout_write_count);
+    if (music_snapshot_valid) {
           ESP_LOGD(TAG, "music_converter count=%" PRIu32 " total_us=%" PRIu64
                    " max_us=%" PRIu32 " src_hz=%" PRIu32 " dst_hz=%" PRIu32 " rc=%" PRId32,
                    music_cvt.count, music_cvt.total_us, music_cvt.max_us,
@@ -509,12 +472,13 @@ void audio_log_stats(void)
              stats.packet_late_drops, stats.packet_future_drops);
     ESP_LOGI(TAG,
              "PIPE v=1 dev=esp stage=audio part=playout epoch_id=0x%08" PRIx32
-             " uptime_ms=%" PRIu64 " decode_ok=%lu decode_err=%lu plc=%lu"
+             " uptime_ms=%" PRIu64 " grace_empty=%lu sources=%u decode_ok=%lu decode_err=%lu plc=%lu"
              " hold=%lu catchup=%lu conceal=%lu seq_gap=%lu glitch=%lu"
              " play_ok=%lu i2s_err=%lu notify_drop=%lu pcm_overflow=%lu"
              " pcm_underrun=%lu asrc_ppm=%ld asrc_abs_max_ppm=%lu"
              " asrc_recovery=%u playout_loops=%lu",
-             stats.pipeline_epoch, uptime_ms, stats.frames_decoded, stats.decode_errors,
+             stats.pipeline_epoch, uptime_ms, stats.grace_empty_polls, stats.active_rx_sources,
+             stats.frames_decoded, stats.decode_errors,
              stats.plc_frames, stats.hold_frames, stats.catchup_frames,
              stats.conceal_loss_frames, stats.seq_gap_frames, stats.glitches_detected,
              stats.playback_frames, stats.i2s_write_incomplete,

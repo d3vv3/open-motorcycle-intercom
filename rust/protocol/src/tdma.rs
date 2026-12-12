@@ -437,14 +437,6 @@ impl Tdma {
             add(sub(s.next_frame_deadline_us, now)?.max(0), offset)?
         } as i32)
     }
-    pub fn current_slot_remaining_us(&self, p: &mut impl TimingPlatform) -> Result<u32> {
-        let now = p.now_us();
-        let s = &self.state;
-        if !s.running || s.slot_index < 0 || now < s.slot.start_us {
-            return Ok(0);
-        }
-        Ok(sub(s.slot.deadline_us, now)?.clamp(0, i64::from(u32::MAX)) as u32)
-    }
     pub fn tune_timing(&mut self, offset: i32) {
         if !self.state.running {
             return;

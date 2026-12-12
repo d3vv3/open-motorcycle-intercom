@@ -1,4 +1,4 @@
-//! Portable owner of the queues and RX policy in `nrf_mesh/src/uart_bridge.c`.
+//! Portable SPI bridge queues and receive policy.
 //! Hardware performs one fixed-size transfer while holding a [`Prepared`] token.
 //! `detached-bridge-transfer` additionally supports a coordinator-owned attempt
 //! whose bytes outlive the synchronous owner loan.

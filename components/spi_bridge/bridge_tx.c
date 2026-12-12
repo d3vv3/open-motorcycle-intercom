@@ -90,7 +90,7 @@ void bridge_tx_discard_pending_audio(void)
     xSemaphoreGive(g_bridge.tx_mutex);
 }
 
-void uart_bridge_discard_pending_audio(void)
+void spi_bridge_discard_pending_audio(void)
 {
     bridge_tx_discard_pending_audio();
 }
@@ -258,7 +258,7 @@ esp_err_t bridge_tx_queue_control(uint8_t type, const uint8_t *payload, uint16_t
     return ESP_OK;
 }
 
-void uart_bridge_log_audio_pipe_stats(void)
+void spi_bridge_log_audio_pipe_stats(void)
 {
     if (!g_bridge.initialized) return;
     bridge_status_log_telemetry(esp_timer_get_time());
@@ -269,19 +269,11 @@ void uart_bridge_log_audio_pipe_stats(void)
     }
 
     ESP_LOGI(TAG,
-             "Audio pipe: tx_queued=%lu tx_overwr=%lu rx_from_nrf=%lu tx_q=%u ctrl_pending=%d "
-             "bad_sync=%lu bad_len=%lu trunc=%lu crc_fail=%lu seq_gap=%lu ack_irq=%lu ack_rel=%lu "
-             "ack_spur=%lu ack_to=%lu waiting=%d",
-             g_bridge.audio_tx_queued, g_bridge.audio_tx_overwrite, g_bridge.audio_rx_count,
-             bridge_tx_audio_depth(), g_bridge.ctrl_pending_valid ? 1 : 0, g_bridge.rx_bad_sync,
-             g_bridge.rx_bad_len, g_bridge.rx_trunc, g_bridge.rx_crc_fail, g_bridge.rx_seq_gaps,
-             g_bridge.ack_irq_count, g_bridge.ack_release_count, g_bridge.ack_spurious_count,
-             g_bridge.ack_timeout_count, g_bridge.waiting_ack ? 1 : 0);
-    ESP_LOGI(TAG,
              "PIPE v=1 dev=esp stage=spi tx_q_ok=%lu tx_q_timeout=%lu tx_size_drop=%lu "
              "tx_q_full=%lu tx_q_mutex=%lu tx_stale_drop=%lu tx_wait_avg_us=%lu tx_wait_max_us=%lu "
              "rx_ok=%lu crc_drop=%lu sync_drop=%lu len_drop=%lu trunc_drop=%lu seq_gap=%lu "
-             "ack_timeout=%lu q_depth=%u",
+             "ack_timeout=%lu q_depth=%u tx_overwr=%lu ctrl_pending=%d ack_irq=%lu"
+             " ack_rel=%lu ack_spur=%lu waiting=%d",
              g_bridge.audio_tx_queued, g_bridge.audio_tx_enqueue_timeout,
              g_bridge.audio_tx_invalid_size, g_bridge.audio_tx_enqueue_full,
              g_bridge.audio_tx_enqueue_mutex, g_bridge.audio_tx_stale_drop,
@@ -290,7 +282,9 @@ void uart_bridge_log_audio_pipe_stats(void)
                  : 0,
              g_bridge.audio_tx_wait_max_us, g_bridge.audio_rx_count, g_bridge.rx_crc_fail,
              g_bridge.rx_bad_sync, g_bridge.rx_bad_len, g_bridge.rx_trunc, g_bridge.rx_seq_gaps,
-             g_bridge.ack_timeout_count, bridge_tx_audio_depth());
+             g_bridge.ack_timeout_count, bridge_tx_audio_depth(), g_bridge.audio_tx_overwrite,
+             g_bridge.ctrl_pending_valid, g_bridge.ack_irq_count, g_bridge.ack_release_count,
+             g_bridge.ack_spurious_count, g_bridge.waiting_ack);
     last_log = now;
 }
 
@@ -301,7 +295,7 @@ static esp_err_t send_audio_packet(uint8_t type, const uint8_t *data, uint16_t l
     if (!g_bridge.initialized) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (!uart_bridge_is_mesh_ready()) {
+    if (!spi_bridge_is_mesh_ready()) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -347,11 +341,11 @@ static esp_err_t send_audio_packet(uint8_t type, const uint8_t *data, uint16_t l
     g_bridge.audio_tx_queued++;
     xSemaphoreGive(g_bridge.tx_mutex);
 
-    /* No logging on this audio-task path; see uart_bridge_log_audio_pipe_stats. */
+    /* No logging on this audio-task path; see spi_bridge_log_audio_pipe_stats. */
     return ESP_OK;
 }
 
-esp_err_t uart_bridge_send_audio_v2(const uint8_t *data, uint16_t len)
+esp_err_t spi_bridge_send_audio_v2(const uint8_t *data, uint16_t len)
 {
     audio_bundle_view_t bundle;
 

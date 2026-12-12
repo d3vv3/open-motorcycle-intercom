@@ -1,12 +1,9 @@
 //! Separate full-audio replay. Historical mock corpora remain separate tests.
 use super::*;
-use crate::protocol_audio::{AudioEntry, IngressToken};
-use openhelmet_wire::audio_bundle as b;
+pub(super) use crate::protocol_audio::{AudioEntry, IngressToken};
+pub(super) use openhelmet_wire::audio_bundle as b;
 
-#[path = "rx_differential.rs"]
-mod rx_differential;
-
-fn audio_snapshot(v: &mut Vec<u8>, r: &Runtime) {
+pub(super) fn audio_snapshot(v: &mut Vec<u8>, r: &Runtime) {
     let s = &r.audio_state;
     v.push(s.boundary.enabled as u8);
     p32(v, s.boundary.epoch);
@@ -91,7 +88,7 @@ fn audio_snapshot(v: &mut Vec<u8>, r: &Runtime) {
     }
     v.push(s.tx_depth_dbg);
 }
-fn configure(p: &mut Joint, x: &[u8; 256]) {
+pub(super) fn configure(p: &mut Joint, x: &[u8; 256]) {
     p.inner.now = g64(&x[8..]);
     p.inner.logs = x[255] != 0;
     p.frame = g32(&x[240..]);
@@ -103,7 +100,7 @@ fn configure(p: &mut Joint, x: &[u8; 256]) {
     p.time_to_slot = g32(&x[20..]) as i32;
     p.bridge_result = g32(&x[24..]) as i32;
 }
-fn run_audio(
+pub(super) fn run_audio(
     r: &mut Runtime,
     p: &mut Joint,
     token: &mut Option<IngressToken>,
@@ -154,7 +151,7 @@ fn run_audio(
             &mut io,
         )),
         68 => {
-            r.audio_slot_tx_handler(x[1], io.0.frame, &mut io);
+            crate::test_support::finish(r.audio_slot_tx_handler_async(x[1], io.0.frame, &mut io));
             None
         }
         69 => {
@@ -165,9 +162,13 @@ fn run_audio(
             // untouched, including legacy/unknown types and declared lengths.
             packet[..9].copy_from_slice(&x[27..36]);
             packet[9..9 + len].copy_from_slice(&x[36..36 + len]);
-            handled = r
-                .audio_process_rx_packet(&packet[..9 + len], x[2] as i8, g64(&x[232..]), &mut io)
-                .unwrap();
+            handled = crate::test_support::finish(r.audio_process_rx_packet_async(
+                &packet[..9 + len],
+                x[2] as i8,
+                g64(&x[232..]),
+                &mut io,
+            ))
+            .unwrap();
             None
         }
         70 => {
@@ -225,7 +226,6 @@ fn run_audio(
             r.audio_reset_all_rf_trackers();
             None
         }
-        82 => Some(r.audio_send_legacy(data, x[1])),
         83 => {
             let mut entry = AudioEntry {
                 len: x[7],
@@ -248,7 +248,9 @@ fn run_audio(
             r.audio_state.boundary.epoch = g32(&x[4..]);
             None
         }
-        87 => Some(r.audio_test_transmit_probe(data, x[1], x[2], g32(&x[226..]), &mut io)),
+        87 => Some(crate::test_support::finish(
+            r.audio_test_transmit_probe_async(data, x[1], x[2], g32(&x[226..]), &mut io),
+        )),
         88 => {
             let c = &mut r.audio_state.counters;
             c.bundle_bad = u32::MAX;
@@ -269,7 +271,7 @@ fn run_audio(
     audio_snapshot(&mut io.0.inner.bytes, r);
     ret
 }
-fn bundle(seq: u16, history: usize, active: bool) -> Vec<u8> {
+pub(super) fn bundle(seq: u16, history: usize, active: bool) -> Vec<u8> {
     let current = [seq as u8; 48];
     let prev1 = [seq.wrapping_sub(1) as u8; 48];
     let prev2 = [seq.wrapping_sub(2) as u8; 48];
@@ -288,7 +290,7 @@ fn bundle(seq: u16, history: usize, active: bool) -> Vec<u8> {
     let len = b::audio_bundle_encode(&view, &mut bytes);
     bytes[..len].to_vec()
 }
-fn audio_op(code: u8, data: &[u8], now: i64) -> JointOp {
+pub(super) fn audio_op(code: u8, data: &[u8], now: i64) -> JointOp {
     assert!(data.len() <= 200);
     let mut op = JointOp::new(code, now)
         .arg(7, data.len() as u8)
@@ -304,7 +306,7 @@ fn receive(src: u8, outer_seq: u8, seq: u16, history: usize, now: i64) -> JointO
     op.0[232..240].copy_from_slice(&(now * 1000).to_le_bytes());
     op
 }
-fn audio_setup(ops: &mut Vec<JointOp>, local: u8, now: i64) {
+pub(super) fn audio_setup(ops: &mut Vec<JointOp>, local: u8, now: i64) {
     setup(ops, local, now);
     ops.push(audio_op(60, &[], now));
     ops.push(audio_op(62, &[], now).arg(1, 1));
@@ -454,12 +456,11 @@ struct RuntimeRelayCheck {
     bitmap: u8,
 }
 
-fn audio_fixtures() -> Vec<JointOp> {
+pub(super) fn audio_fixtures() -> Vec<JointOp> {
     // Retain all 52 earlier original function entry targets in this separate
     // real-audio replay. Legacy checks of scripted grant replies are not reused.
-    let mut ops: Vec<_> = fixtures().into_iter().map(|x| x.0).collect();
+    let mut ops = tx_operations();
     audio_setup(&mut ops, 2, 100);
-    ops.push(audio_op(82, &[1, 2, 3], 100));
     for invalid in [&[][..], &[0; 8][..], &[0; 200][..]] {
         ops.push(audio_op(64, invalid, 100));
     }

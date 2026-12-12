@@ -148,8 +148,6 @@ _IDENTITY_KEYS = {
     "part",
 }
 
-_PIPE_TX_COUNTERS = ("sent", "tx", "tx_ok", "rf_tx_ok", "spi_out_ok")
-_PIPE_RX_COUNTERS = ("received", "rx", "rx_ok", "rf_rx_ok", "ingress_ok")
 
 _SNAPSHOT_GAUGE_KEYS = {
     "adaptive": {"sources"},
@@ -162,87 +160,6 @@ _SNAPSHOT_GAUGE_KEYS = {
     "rx_depth": {"rx_q_min", "rx_q_avg", "rx_q_max", "rx_q_total"},
     "e2e_esp": {"effective_gap"},
 }
-
-ESP_AUDIO_PIPE_RE = re.compile(
-    r"Audio pipe: tx_queued=(?P<tx_queued>\d+) tx_overwr=(?P<tx_overwr>\d+) "
-    r"rx_from_nrf=(?P<rx_from_nrf>\d+)"
-    r"(?: tx_q=(?P<tx_q>\d+) ctrl_pending=(?P<ctrl_pending>\d+) "
-    r"bad_sync=(?P<bad_sync>\d+) bad_len=(?P<bad_len>\d+) "
-    r"trunc=(?P<trunc>\d+) crc_fail=(?P<crc_fail>\d+) seq_gap=(?P<seq_gap>\d+))?"
-)
-
-ESP_CRC_WARN_RE = re.compile(r"crc_fail=(?P<crc_fail>\d+)")
-
-ESP_AUDIO_GLITCH_RE = re.compile(
-    r"Glitches:\s*(?P<glitches>\d+)\s*\(rx_und=(?P<rx_und>\d+)\s+"
-    r"i2s_inc=(?P<i2s_inc>\d+)\),\s*ADC overruns:\s*(?P<adc_overruns>\d+)"
-)
-
-ESP_AUDIO_CONCEAL_RE = re.compile(
-    r"Concealment:\s*plc=(?P<plc>\d+)\s*grace_empty=(?P<grace_empty>\d+)"
-    r"(?:\s*conceal=(?P<conceal>\d+)\s*seq_gap=(?P<seq_gap_frames>\d+)\s*"
-    r"seq_reset=(?P<seq_reset>\d+)\s*seq_stale=(?P<seq_stale>\d+))?"
-)
-
-ESP_AUDIO_ADAPTIVE_RE = re.compile(
-    r"Adaptive playout:\s*hold=(?P<hold>\d+)\s*catchup=(?P<catchup>\d+)\s*"
-    r"sources=(?P<sources>\d+)"
-)
-
-ESP_AUDIO_LATENCY_RE = re.compile(
-    r"Latency:\s*avg=(?P<lat_avg_ms>\d+)\s*ms,\s*max=(?P<lat_max_ms>\d+)\s*ms"
-)
-
-ESP_AUDIO_ENCODE_TIME_RE = re.compile(
-    r"Encode time:\s*avg=(?P<enc_avg_us>\d+)\s*us,\s*max=(?P<enc_max_us>\d+)\s*us"
-)
-
-ESP_AUDIO_DECODE_TIME_RE = re.compile(
-    r"Decode time:\s*avg=(?P<dec_avg_us>\d+)\s*us,\s*max=(?P<dec_max_us>\d+)\s*us"
-)
-
-ESP_AUDIO_TX_PIPE_RE = re.compile(
-    r"TX pipeline:\s*avg=(?P<tx_pipe_avg_us>\d+)\s*us,\s*max=(?P<tx_pipe_max_us>\d+)\s*us"
-)
-
-ESP_AUDIO_RX_PIPE_RE = re.compile(
-    r"RX pipeline:\s*avg=(?P<rx_pipe_avg_us>\d+)\s*us,\s*max=(?P<rx_pipe_max_us>\d+)\s*us"
-)
-
-ESP_AUDIO_VOX_RE = re.compile(
-    r"VOX activations:\s*(?P<vox_activations>\d+)\s*"
-    r"\(active:\s*(?P<vox_active>YES|yes|no)\)"
-)
-
-ESP_AUDIO_RX_DEPTH_RE = re.compile(
-    r"RX queue depth/source:\s*min=(?P<rx_q_min>\d+)\s*avg=(?P<rx_q_avg>\d+)\s*"
-    r"max=(?P<rx_q_max>\d+)\s*\(total now=(?P<rx_q_total>\d+)\)"
-)
-
-ESP_AUDIO_ENCODED_RE = re.compile(r"Encoded:\s*(?P<encoded_frames>\d+)\s*frames")
-ESP_AUDIO_DECODED_RE = re.compile(r"Decoded:\s*(?P<decoded_frames>\d+)\s*frames")
-
-ESP_E2E_RE = re.compile(
-    r"\[E2E_ESP\]\s*tx=(?P<tx>\d+)\s*rx=(?P<rx>\d+)\s*gap_evt=(?P<gap_evt>\d+)\s*"
-    r"gap_fr=(?P<gap_fr>\d+)\s*reset_evt=(?P<reset_evt>\d+)"
-    r"(?:\s*recovered=(?P<recovered>\d+)\s*effective_gap=(?P<effective_gap>\d+))?"
-)
-
-# All regex + snapshot-name pairs for simple "first/last int dict" parsing.
-_SIMPLE_PARSERS: list[tuple[re.Pattern, str]] = [
-    (ESP_AUDIO_PIPE_RE, "audio_pipe"),
-    (ESP_AUDIO_GLITCH_RE, "glitch"),
-    (ESP_AUDIO_CONCEAL_RE, "conceal"),
-    (ESP_AUDIO_ADAPTIVE_RE, "adaptive"),
-    (ESP_AUDIO_LATENCY_RE, "latency"),
-    (ESP_AUDIO_ENCODE_TIME_RE, "encode"),
-    (ESP_AUDIO_DECODE_TIME_RE, "decode"),
-    (ESP_AUDIO_TX_PIPE_RE, "tx_pipeline"),
-    (ESP_AUDIO_RX_PIPE_RE, "rx_pipeline"),
-    (ESP_AUDIO_RX_DEPTH_RE, "rx_depth"),
-    (ESP_E2E_RE, "e2e_esp"),
-]
-
 
 def parse_pipeline_logfmt(line: str) -> dict[str, int | str] | None:
     """Parse one versioned PIPE logfmt record from a prefixed serial line."""

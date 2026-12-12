@@ -128,9 +128,10 @@ fn setup(blocking: bool) -> (Runtime, Io, [u8; 65]) {
     assert_eq!(runtime.start(&mut FullProtocolPlatform(&mut io)), 0);
     let timer = runtime.timer(Timer::Scan).unwrap();
     io.now = timer.deadline_us;
-    runtime
-        .membership_handle(Input::Timer(timer), &mut FullProtocolPlatform(&mut io))
-        .unwrap();
+    crate::test_support::finish(
+        runtime.membership_handle_async(Input::Timer(timer), &mut FullProtocolPlatform(&mut io)),
+    )
+    .unwrap();
     assert_eq!(runtime.snapshot().membership.role, Role::Coordinator);
     let join = w::JoinV3 {
         origin: w::Identity {
@@ -145,24 +146,23 @@ fn setup(blocking: bool) -> (Runtime, Io, [u8; 65]) {
     };
     let mut payload = [0; w::JoinV3::SIZE];
     join.encode(&mut payload).unwrap();
-    runtime
-        .membership_handle(
-            Input::Packet {
-                header: w::Header {
-                    version: w::VERSION,
-                    packet_type: 15,
-                    src_id: 0,
-                    seq: 1,
-                    ttl: 1,
-                    flags: 0,
-                    talk_channel: runtime.snapshot().talk_channel,
-                    payload_len: payload.len() as u16,
-                },
-                payload: &payload,
+    crate::test_support::finish(runtime.membership_handle_async(
+        Input::Packet {
+            header: w::Header {
+                version: w::VERSION,
+                packet_type: 15,
+                src_id: 0,
+                seq: 1,
+                ttl: 1,
+                flags: 0,
+                talk_channel: runtime.snapshot().talk_channel,
+                payload_len: payload.len() as u16,
             },
-            &mut FullProtocolPlatform(&mut io),
-        )
-        .unwrap();
+            payload: &payload,
+        },
+        &mut FullProtocolPlatform(&mut io),
+    ))
+    .unwrap();
     assert_eq!(runtime.snapshot().membership.peer_count, 1);
     let mut packet = [0; 65];
     assert_eq!(

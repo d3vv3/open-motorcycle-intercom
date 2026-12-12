@@ -36,9 +36,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
 
 Use a fresh `build-s31` directory for this configuration.
 Its separate `sdkconfig` uses the project's defaults instead of an existing root configuration.
-LC3 is always built in. The codec options `S31_LC3_SERIALIZE`, `S31_LC3_INTERNAL_BUFFERS`, and
-`S31_LC3_SINGLE_OWNER` default ON and `S31_TASK_CPU_PROFILE` defaults OFF, so a plain build is the release image.
-`tools/release/build.py` passes the same values explicitly.
+LC3 is always built in. Task CPU profiling defaults off, as in the release build.
 
 The pinned image contains ESP-IDF commit `9a97f6c54ec638111ce55cd36581b3c192f15207`.
 Do not substitute a moving SDK tag when comparing results.

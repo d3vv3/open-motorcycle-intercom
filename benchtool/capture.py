@@ -10,15 +10,11 @@ from datetime import datetime, timezone
 import serial
 from serial.tools import list_ports
 
+from benchtool.delivery import Trace
 from benchtool.parsers import (
     _PIPE_CPU_GAUGE_KEYS,
     _PIPE_CPU_SPAN_GAUGE_KEYS,
     _IDENTITY_KEYS,
-    _SIMPLE_PARSERS,
-    ESP_AUDIO_DECODED_RE,
-    ESP_AUDIO_ENCODED_RE,
-    ESP_AUDIO_VOX_RE,
-    ESP_CRC_WARN_RE,
     parse_pipeline_logfmt,
 )
 from benchtool.stats import PortStats, _pipe_key
@@ -88,6 +84,8 @@ class PortReader(threading.Thread):
         self.stop_event = stop_event
         self.out_path = out_path
         self.stats = stats
+        self._sample_id = None
+        self._audio = {}
 
     def run(self) -> None:
         identity = _serial_identity(self.port)
@@ -115,8 +113,9 @@ class PortReader(threading.Thread):
                 self.stats.bytes_rx += len(raw)
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
                 self.stats.lines += 1
-                fh.write(f"{_now_iso()} {line}\n")
-                self._parse_line(line)
+                timestamp = _now_iso()
+                fh.write(f"{timestamp} {line}\n")
+                self._parse_line(line, datetime.fromisoformat(timestamp).timestamp())
         if ser is not None:
             ser.close()
 
@@ -134,16 +133,23 @@ class PortReader(threading.Thread):
                 self.stats.open_error = None
                 if connected_once:
                     self.stats.reconnects += 1
+                    # A reconnect can reboot the board. Never join samples
+                    # or multipart audio snapshots across the outage.
+                    self.stats.trace = Trace()
+                    self._sample_id = None
+                    self._audio.clear()
                 return ser, True
             except Exception as exc:
                 last_error = exc
         self.stats.open_error = f"Open error: {last_error}"
         return None, connected_once
 
-    def _parse_line(self, line: str) -> None:
+    def _parse_line(self, line: str, timestamp: float | None = None) -> None:
         s = self.stats
 
         pipe = parse_pipeline_logfmt(line)
+        if timestamp is not None:
+            s.trace.record(timestamp, line, pipe)
         if pipe is not None:
             name = _pipe_key(pipe)
             if pipe["stage"] == "cpu" and pipe.get("part") == "task":
@@ -173,47 +179,46 @@ class PortReader(threading.Thread):
                 if key in _IDENTITY_KEYS or key in {"dev", "stage", "node_id", "role"}
                 or (pipe["stage"] == "cpu" and key in {"task_id", "task_handle", "name_hint"})
             }
+            if pipe["dev"] == "esp":
+                self._snapshots(pipe, values)
 
-        # Simple first/last int-dict parsers
-        for regex, name in _SIMPLE_PARSERS:
-            m = regex.search(line)
-            if m:
-                vals = {k: int(v) for k, v in m.groupdict().items() if v is not None}
-                s._record(name, vals)
+    def _snapshots(self, pipe, values):
+        """Project PIPE fields into the compact per-port summaries."""
+        s = self.stats
 
-        # VOX (needs bool coercion)
-        m = ESP_AUDIO_VOX_RE.search(line)
-        if m:
-            vals = {
-                "vox_activations": int(m.group("vox_activations")),
-                "vox_active": 1 if m.group("vox_active").lower() == "yes" else 0,
-            }
-            s._record("vox", vals)
+        def record(name, fields, **aliases):
+            keys = {k: k for k in fields.split()} | aliases
+            if all(key in values for key in keys.values()):
+                s._record(name, {k: values[v] for k, v in keys.items()})
 
-        # Frame counts (incremental merge - encoded/decoded on separate lines)
-        enc_m = ESP_AUDIO_ENCODED_RE.search(line)
-        dec_m = ESP_AUDIO_DECODED_RE.search(line)
-        if enc_m or dec_m:
-            vals = dict(s.last_frame_counts) if s.last_frame_counts else {}
-            if enc_m:
-                vals["encoded_frames"] = int(enc_m.group("encoded_frames"))
-            if dec_m:
-                vals["decoded_frames"] = int(dec_m.group("decoded_frames"))
-            if vals:
-                if not s.first_frame_counts:
-                    s.first_frame_counts = vals.copy()
-                s.last_frame_counts = vals
-                s.frame_counts_samples += 1
-                s.sample_history.setdefault("frame_counts", []).append(vals.copy())
-
-        # Latency peak tracking
-        if s.last_latency:
-            s.latency_max_peak_ms = max(
-                s.latency_max_peak_ms, s.last_latency.get("lat_max_ms", 0)
-            )
-
-        # ESP bridge CRC warning
-        if "Bridge RX CRC mismatch" in line:
-            m = ESP_CRC_WARN_RE.search(line)
-            if m:
-                s.last_crc_warn = int(m.group("crc_fail"))
+        stage = pipe["stage"]
+        if stage in ("audio_stats", "audio"):
+            sample = pipe.get("epoch_id"), pipe.get("uptime_ms")
+            if sample != self._sample_id:
+                self._audio.clear()
+                self._sample_id = sample
+            self._audio.update(values)
+        if stage == "audio_stats":
+            record("vox", "vox_activations vox_active")
+            record("rx_depth", "rx_q_min rx_q_avg rx_q_max rx_q_total")
+            record("latency", "lat_avg_ms lat_max_ms")
+            record("encode", "enc_avg_us enc_max_us")
+            record("decode", "dec_avg_us dec_max_us")
+            record("tx_pipeline", "tx_pipe_avg_us tx_pipe_max_us")
+            record("rx_pipeline", "rx_pipe_avg_us rx_pipe_max_us")
+            s.latency_max_peak_ms = max(s.latency_max_peak_ms, values.get("lat_max_ms", 0))
+        elif stage == "audio" and pipe.get("part") == "playout":
+            values = self._audio
+            record("adaptive", "hold catchup sources")
+            if "plc" in values and "grace_empty" in values:
+                counters = {k: values[k] for k in ("plc", "grace_empty", "conceal", "seq_reset", "seq_stale") if k in values}
+                if "seq_gap" in values:
+                    counters["seq_gap_frames"] = values["seq_gap"]
+                s._record("conceal", counters)
+            record("frame_counts", "", encoded_frames="encode_ok", decoded_frames="decode_ok")
+            record("glitch", "rx_und i2s_inc adc_overruns", glitches="glitch")
+            self._audio.clear()
+        elif stage == "spi":
+            record("audio_pipe", "tx_overwr", tx_queued="tx_q_ok", rx_from_nrf="rx_ok")
+        elif stage == "e2e" and {"tx", "rx", "gap_evt", "gap_fr", "reset_evt"} <= values.keys():
+            s._record("e2e_esp", {k: v for k, v in values.items() if k != "v"})

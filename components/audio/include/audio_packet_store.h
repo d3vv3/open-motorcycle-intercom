@@ -52,6 +52,12 @@ typedef enum {
     AUDIO_PACKET_STORE_POP_NOT_DUE
 } audio_packet_store_pop_result_t;
 
+typedef enum {
+    AUDIO_GAP_STARTUP,
+    AUDIO_GAP_CAN_WAIT,
+    AUDIO_GAP_NEED_PCM,
+} audio_gap_policy_t;
+
 typedef struct {
     audio_packet_t packets[AUDIO_PACKET_STORE_CAPACITY];
     bool occupied[AUDIO_PACKET_STORE_CAPACITY];
@@ -77,6 +83,6 @@ size_t audio_packet_store_depth(const audio_packet_store_t *store);
 audio_packet_store_push_result_t
 audio_packet_store_push(audio_packet_store_t *store, const audio_packet_t *packet, uint64_t now_ms);
 audio_packet_store_pop_result_t audio_packet_store_pop(audio_packet_store_t *store, uint64_t now_ms,
-                                                       audio_packet_t *packet);
+                                                       audio_packet_t *packet, audio_gap_policy_t gap);
 
 #endif
