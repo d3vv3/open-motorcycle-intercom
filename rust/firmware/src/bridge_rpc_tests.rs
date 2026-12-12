@@ -1,3 +1,4 @@
+extern crate std;
 use super::*;
 use openhelmet_protocol::bridge::{Consumer, EAGAIN, TRANSFER_SIZE};
 use openhelmet_protocol::runtime::{Role, State as RuntimeState};
@@ -352,35 +353,71 @@ fn repeated_delivery_and_discard_flush_and_invalidate_real_ingress_dedupe() {
     assert_eq!(bridge.snapshot().ingress_ok, 5);
 }
 
+#[path = "bridge_rpc_call.rs"]
+mod call;
+
+struct Actor;
+struct Signal;
+static REQUEST_WAKE: Signal = Signal;
+static RESULT_WAKE: Signal = Signal;
+impl Signal {
+    fn signal(&self, _: ()) {}
+}
+std::thread_local!(static SLOT: core::cell::RefCell<State> = core::cell::RefCell::new(ready()));
+
+fn access<T>(op: impl FnOnce(&mut State) -> (T, bool), notify: impl FnOnce()) -> Result<T, Error> {
+    let (result, wake) = SLOT.with_borrow_mut(op);
+    if wake {
+        notify();
+    }
+    Ok(result)
+}
+
+async fn wait(_: &Signal) -> Result<(), Error> {
+    core::future::poll_fn(|_| {
+        if SLOT.with_borrow(|s| s.snapshot().phase) == Phase::Completed {
+            core::task::Poll::Ready(Ok(()))
+        } else {
+            core::task::Poll::Pending
+        }
+    })
+    .await
+}
+
 #[test]
-fn drop_model_cancels_each_phase_once() {
-    struct Call<'a> {
-        state: &'a mut State,
-        ticket: Ticket,
-    }
-    impl Drop for Call<'_> {
-        fn drop(&mut self) {
-            self.state.cancel(self.ticket).unwrap();
+fn dropping_pending_call_cancels_uncollected_results_only() {
+    use core::task::{Context, Poll, Waker};
+    use std::boxed::Box;
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut actor = Actor;
+    for phase in [
+        Phase::Requested,
+        Phase::Claimed,
+        Phase::Completed,
+        Phase::Idle,
+    ] {
+        let mut call = Box::pin(actor.call(Request::Delivery(false)));
+        assert_eq!(call.as_mut().poll(&mut cx), Poll::Pending);
+        let claim =
+            (phase != Phase::Requested).then(|| SLOT.with_borrow_mut(State::claim).unwrap().0);
+        if matches!(phase, Phase::Completed | Phase::Idle) {
+            assert_eq!(
+                SLOT.with_borrow_mut(|s| s.complete(claim.unwrap(), 17)),
+                Ok(true)
+            );
         }
-    }
-    for phase in [Phase::Requested, Phase::Claimed, Phase::Completed] {
-        let mut state = ready();
-        let ticket = state.reserve(Request::Delivery(false)).unwrap();
-        if phase != Phase::Requested {
-            state.claim().unwrap();
+        if phase == Phase::Idle {
+            assert_eq!(call.as_mut().poll(&mut cx), Poll::Ready(Ok(17)));
         }
-        if phase == Phase::Completed {
-            state.complete(ticket, 0).unwrap();
-        }
-        drop(Call {
-            state: &mut state,
-            ticket,
-        });
+        assert_eq!(SLOT.with_borrow(|s| s.snapshot().phase), phase);
+        drop(call);
         if phase == Phase::Claimed {
-            assert_eq!(state.snapshot().phase, Phase::Claimed);
-            assert_eq!(state.complete(ticket, 0), Ok(false));
+            assert_eq!(
+                SLOT.with_borrow_mut(|s| s.complete(claim.unwrap(), 17)),
+                Ok(false)
+            );
         }
-        assert_eq!(state.snapshot().phase, Phase::Idle);
+        assert_eq!(SLOT.with_borrow(|s| s.snapshot().phase), Phase::Idle);
     }
 }
 

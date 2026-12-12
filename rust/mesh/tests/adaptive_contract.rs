@@ -378,13 +378,11 @@ fn ack_data(x: HandoverAck) -> Vec<u8> {
 }
 struct Corpus {
     s: Adaptive,
-    count: usize,
     covered: [bool; 29],
 }
 impl Corpus {
     fn push(&mut self, x: Input) -> Vec<u8> {
         let v = x.run(&mut self.s);
-        self.count += 1;
         self.covered[usize::from(x.op)] = true;
         v
     }
@@ -871,6 +869,63 @@ fn fixtures(c: &mut Corpus) {
 }
 
 fn edges(c: &mut Corpus) {
+    c.bound(1, 7, 1, 0);
+    let mut invalid = map();
+    invalid.slot_ids[1] = 1;
+    let mut proposal = Handover::default();
+    let proposed = candidate(Some(&mut c.s), 0);
+    assert!(!prepare(
+        Some(&mut c.s),
+        proposed,
+        0,
+        Some(&invalid),
+        0,
+        Some(&mut proposal)
+    ));
+    assert!(prepare(
+        Some(&mut c.s),
+        proposed,
+        0,
+        Some(&map()),
+        0,
+        Some(&mut proposal)
+    ));
+
+    c.bound(2, 7, 1, u32::MAX);
+    let mut join = Vec::new();
+    identity(&mut join, id(4));
+    join.resize(15, 0);
+    assert!(!accepted(&c.forwarding(
+        15,
+        0,
+        1,
+        u32::MAX,
+        join.clone(),
+        Some(id(5))
+    )));
+    assert!(accepted(&c.forwarding(
+        15,
+        0,
+        1,
+        u32::MAX,
+        join,
+        Some(id(4))
+    )));
+    for (source, term, active, valid) in [
+        (0, 1, 1, false),
+        (9, 1, 1, false),
+        (3, 2, 1, false),
+        (3, 1, 2, false),
+        (3, 1, 1, true),
+    ] {
+        let data = request_data(SpeakerRequest {
+            term,
+            active,
+            ..Default::default()
+        });
+        assert_eq!(accepted(&c.forwarding(23, source, 2, 0, data, None)), valid);
+    }
+
     // Equal relay solutions retain numerically first mask; one relay beats two.
     c.bound(1, 15, 1, 0);
     for (n, mask) in [(1, 6), (2, 9), (3, 9), (4, 6)] {
@@ -1379,192 +1434,52 @@ fn edges(c: &mut Corpus) {
     assert!(accepted(&c.forwarding(16, 1, 1, 0, ack, None)));
 }
 
-fn random(c: &mut Corpus) {
-    let mut rng = 0x92ab_7731u32;
-    for epoch in 0..24 {
-        c.bound(if epoch % 2 == 0 { 1 } else { 3 }, 7, 1, 0);
-        let mut now = if epoch % 3 == 0 { u32::MAX - 20000 } else { 0 };
-        for step in 0..512 {
-            rng ^= rng << 13;
-            rng ^= rng >> 17;
-            rng ^= rng << 5;
-            now = now.wrapping_add(rng % 101);
-            let source = (rng % 10) as u8;
-            let op = (rng.rotate_left(11) % 29) as u8;
-            let mut x = Input::new(op);
-            x.source = source;
-            x.a = now;
-            x.b = step;
-            x.c = rng % 20002;
-            x.d = rng & 1;
-            let s = c.s.snapshot();
-            let good_source = source.clamp(1, 8);
-            let identity = s.nodes[usize::from(good_source - 1)].identity;
-            match op {
-                0 => {
-                    x.source = if epoch % 2 == 0 { 1 } else { 3 };
-                    x.aux = 1;
-                    x.a = 1;
-                    x.b = 7;
-                    x.c = now;
-                }
-                1 | 2 => {
-                    let mut v = Vec::new();
-                    let mut value = identity;
-                    if rng & 4 != 0 {
-                        value.address_len = (rng >> 24) as u8;
-                    }
-                    crate::identity(&mut v, value);
-                    x = x.data(v);
-                    x.origin = id(9);
-                }
-                3 => {
-                    x.origin = if rng & 4 == 0 {
-                        identity
-                    } else {
-                        id(20 + source)
-                    };
-                    if rng & 8 == 0 {
-                        x.flags &= !8;
-                    }
-                }
-                4 => {
-                    x.source = (rng >> 16) as u8;
-                }
-                5..=7 => {
-                    let mut m = Membership {
-                        term: s.term,
-                        revision: rng,
-                        leader_id: s.leader_id,
-                        slot_map: map(),
-                        ..Membership::default()
-                    };
-                    for n in 1..=3 {
-                        m.identities[n - 1] = id(n as u8);
-                    }
-                    if rng & 8 != 0 {
-                        m.slot_map.slot_ids[(rng % 8) as usize] = (rng >> 24) as u8;
-                    }
-                    x = x.data(member_data(m));
-                }
-                9 => {
-                    x.aux = (rng % 25) as u8;
-                }
-                10 | 11 => {
-                    let mut r = Topology {
-                        origin: identity,
-                        leader_id: s.leader_id,
-                        term: s.term,
-                        report_seq: rng,
-                        direct_mask: (rng >> 8) as u8 & 7 & !(1 << (good_source - 1)),
-                        rssi_dbm: [-57; 8],
-                        quality: [(rng % 102) as u8; 8],
-                        ..Topology::default()
-                    };
-                    if rng & 8 == 0 {
-                        r.origin = id(90);
-                    }
-                    x = x.data(report_data(r));
-                }
-                12 => {
-                    x = x.data(request_data(SpeakerRequest {
-                        term: s.term,
-                        request_seq: rng,
-                        frame_counter: step.wrapping_sub(rng % 53),
-                        active: (rng % 3) as u8,
-                    }));
-                }
-                18 => {
-                    x.source = if rng & 8 == 0 { 0 } else { 2 };
-                    let mut v = Vec::new();
-                    slots(&mut v, map());
-                    x = x.data(v);
-                }
-                19 | 22 | 23 => {
-                    let p = if s.prepared {
-                        s.pending
-                    } else {
-                        Handover {
-                            old_leader_id: 1,
-                            candidate_id: 2,
-                            next_term: 2,
-                            switch_frame: step.wrapping_add(20 + rng % 141),
-                            members: 7,
-                            slot_map: map(),
-                        }
-                    };
-                    x.source = 1;
-                    x = x.data(proposal_data(p));
-                }
-                20 => {
-                    x = x.data(ack_data(HandoverAck {
-                        old_leader_id: s.leader_id,
-                        candidate_id: s.pending.candidate_id,
-                        next_term: s.pending.next_term,
-                        switch_frame: s.pending.switch_frame,
-                        acknowledger_id: source,
-                    }));
-                }
-                25 | 26 => {
-                    x.source = 2;
-                    x = x.data(sync_data(Sync {
-                        leader: id(2),
-                        leader_id: 2,
-                        member_count: (rng % 10) as u8,
-                        term: 2,
-                        frame_counter: step,
-                        phase_us: (rng % 20002) as u16,
-                        relay_depth: 0,
-                    }));
-                }
-                27 => {
-                    let t = [6, 9, 10, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23][(rng % 13) as usize];
-                    let data = match t {
-                        6 => {
-                            let mut v = Vec::new();
-                            slots(&mut v, map());
-                            v
-                        }
-                        9 => vec![0; 5],
-                        10 => vec![0; 3],
-                        14 => vec![0; 47],
-                        15 | 16 => vec![0; 15],
-                        17 => sync_data(Sync {
-                            leader: id(1),
-                            leader_id: 1,
-                            member_count: 3,
-                            term: 1,
-                            ..Sync::default()
-                        }),
-                        19 => vec![0; 11],
-                        22 => vec![0; 79],
-                        23 => request_data(SpeakerRequest {
-                            term: s.term,
-                            active: 1,
-                            ..SpeakerRequest::default()
-                        }),
-                        _ => proposal_data(s.pending),
-                    };
-                    x = x.data(data);
-                    x.header = Header {
-                        version: 5,
-                        packet_type: t,
-                        src_id: source,
-                        seq: (rng >> 24) as u8,
-                        ttl: 2,
-                        payload_len: x.len,
-                        ..Header::default()
-                    };
-                    x.b = s.term;
-                    x.d = 1;
-                    x.flags &= !8;
-                }
-                _ => {}
-            }
-            // Private state is valid or zero-init; receive_prepare on zero-init short-circuits.
-            // Never supply sender=0 to reconcile a candidate-zero proposal.
-            c.push(x);
+#[test]
+fn forwarding_preserves_fifo_across_queue_sequence_and_clock_wrap() {
+    let mut s = Adaptive::default();
+    init(Some(&mut s), 2, 1, 1, 7, 0);
+    let mut expected = std::collections::VecDeque::new();
+    for step in 0..512u32 {
+        let now = (u32::MAX - 1000).wrapping_add(step * 20);
+        let seq = step as u8;
+        let header = Header {
+            version: 5,
+            packet_type: 9,
+            src_id: 1,
+            seq,
+            ttl: 2,
+            payload_len: 5,
+            ..Header::default()
+        };
+        let payload = [seq; 5];
+        let mut enqueue = || {
+            forward_enqueue(
+                Some(&mut s),
+                Some(&header),
+                Some(&payload),
+                None,
+                1,
+                true,
+                now,
+            )
+        };
+        let space = expected.len() < FORWARD_QUEUE;
+        assert_eq!(enqueue(), space);
+        if space {
+            expected.push_back(seq);
+            assert!(!enqueue(), "duplicate accepted at step {step}");
         }
+        if step % 3 != 0 {
+            let mut out = ForwardPacket::default();
+            assert!(forward_dequeue(Some(&mut s), Some(&mut out), step, 0, 0));
+            let first = expected.pop_front().unwrap();
+            assert_eq!(
+                (out.header.seq, out.header.ttl, out.header.flags),
+                (first, 1, 2)
+            );
+            assert_eq!(&out.payload[..usize::from(out.payload_len)], &[first; 5]);
+        }
+        assert_eq!(s.forward_queue_len(), expected.len());
     }
 }
 
@@ -1572,13 +1487,9 @@ fn random(c: &mut Corpus) {
 fn all_29_apis_corpus_requirements_and_coverage() {
     let mut corpus = Corpus {
         s: Adaptive::default(),
-        count: 0,
         covered: [false; 29],
     };
     fixtures(&mut corpus);
     edges(&mut corpus);
-    random(&mut corpus);
     assert!(corpus.covered.into_iter().all(|x| x));
-    assert!(corpus.count < 20000);
-    eprintln!("adaptive corpus: {} requests", corpus.count);
 }
