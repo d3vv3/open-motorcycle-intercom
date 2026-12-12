@@ -100,7 +100,7 @@ ESP-NOW completion callbacks have separate MAC-layer semantics; they do not prov
 
 The nRF is SPI master; the S31 is slave. Transfers are 256 bytes, mode 0, at 4 MHz.
 The polling loop has a nominal 2 ms interval, not a guaranteed transaction deadline.
-See [wiring](wiring.md) for connections. The `uart_bridge` name is historical; this link uses SPI.
+See [wiring](wiring.md) for connections. The `spi_bridge` component handles this link.
 
 ```text
 0xAA | LEN | SEQ | TYPE | PAYLOAD... | CRC8 | zero padding...

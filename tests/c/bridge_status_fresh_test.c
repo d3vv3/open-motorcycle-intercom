@@ -1,9 +1,9 @@
 /* Real bridge_status.c against a fake clock: a status committed after the
  * reader sampled its clock is newer, not expired. Build from the repo root:
  * cc -std=c11 -Wall -Wextra -Werror -pedantic -pthread -D_GNU_SOURCE \
- *    -Itests/c/host_sdk -Icomponents/uart_bridge \
- *    -Icomponents/uart_bridge/include -Icomponents/board/include -Ishared -I. \
- *    tests/c/bridge_status_fresh_test.c components/uart_bridge/bridge_status.c */
+ *    -Itests/c/host_sdk -Icomponents/spi_bridge \
+ *    -Icomponents/spi_bridge/include -Icomponents/board/include -Ishared -I. \
+ *    tests/c/bridge_status_fresh_test.c components/spi_bridge/bridge_status.c */
 #include <assert.h>
 #include <stdatomic.h>
 #include "bridge_internal.h"
@@ -28,24 +28,24 @@ int main(void)
         .node_id = 1, .slot_index = 0, .coordinator_id = 1, .peer_count = 1,
         .audio_codec = MESH_AUDIO_CODEC_LC3, .audio_frame_ms = MESH_AUDIO_V2_FRAME_MS,
     };
-    uart_bridge_status_t status;
+    spi_bridge_status_t status;
     bridge_status_apply_v2(&payload);
-    assert(uart_bridge_get_status(&status) == ESP_OK && status.generation == 1);
+    assert(spi_bridge_get_status(&status) == ESP_OK && status.generation == 1);
 
     /* Reader sampled now_us = 1000, a status landed at 1500 before it locked. */
     atomic_store(&clock_us, 1500);
     bridge_status_apply_v2(&payload);
     atomic_store(&clock_us, 1000);
-    assert(uart_bridge_get_status(&status) == ESP_OK && status.generation == 2);
+    assert(spi_bridge_get_status(&status) == ESP_OK && status.generation == 2);
     assert(g_bridge.status_expiration_count == 0 && expired_discards == 0);
     assert(bridge_status_is_fresh_locked(1000));
 
     /* Genuine staleness still expires exactly once. */
     atomic_store(&clock_us, 1500 + BRIDGE_STATUS_STALE_TIMEOUT_US);
-    assert(uart_bridge_get_status(&status) == ESP_OK);
+    assert(spi_bridge_get_status(&status) == ESP_OK);
     atomic_store(&clock_us, 1501 + BRIDGE_STATUS_STALE_TIMEOUT_US);
-    assert(uart_bridge_get_status(&status) == ESP_ERR_NOT_FOUND);
-    assert(uart_bridge_get_status(&status) == ESP_ERR_NOT_FOUND);
+    assert(spi_bridge_get_status(&status) == ESP_ERR_NOT_FOUND);
+    assert(spi_bridge_get_status(&status) == ESP_ERR_NOT_FOUND);
     assert(g_bridge.status_expiration_count == 1 && expired_discards == 1);
     assert(g_bridge.status_expired_generation == 2);
     return 0;

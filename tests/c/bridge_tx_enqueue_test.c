@@ -1,6 +1,6 @@
 /* Native FreeRTOS shim; the included producer body is extracted from bridge_tx.c:
  *   mkdir -p /tmp/bridge_tx_enqueue && awk '/^static esp_err_t send_audio_packet\(/,/^}/' \
- *     components/uart_bridge/bridge_tx.c > /tmp/bridge_tx_enqueue/bridge_tx_enqueue.inc
+ *     components/spi_bridge/bridge_tx.c > /tmp/bridge_tx_enqueue/bridge_tx_enqueue.inc
  *   cc -std=c11 -Wall -Wextra -Werror -pedantic -I/tmp/bridge_tx_enqueue tests/c/bridge_tx_enqueue_test.c
  * The tx_mutex wait must be one tick and the producer must not log. */
 #include <assert.h>
@@ -35,7 +35,7 @@ static void xSemaphoreGive(int semaphore)
     else if (semaphore == 2) mutex_gives++;
     else { assert(semaphore == 3); used_gives++; }
 }
-static bool uart_bridge_is_mesh_ready(void) { return ready; }
+static bool spi_bridge_is_mesh_ready(void) { return ready; }
 static int64_t esp_timer_get_time(void) { return 123; }
 /* No logging shim: any producer logging call must fail this host build. */
 static size_t bridge_frame_encode(uint8_t *buf, size_t cap, size_t max,

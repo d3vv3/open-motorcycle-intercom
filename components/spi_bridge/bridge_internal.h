@@ -3,7 +3,7 @@
  * @brief Private state and interfaces of the SPI bridge component.
  *
  * Module ownership:
- *   uart_bridge.c      - facade: SPI slave lifecycle, transfer task, callbacks
+ *   spi_bridge.c      - facade: SPI slave lifecycle, transfer task, callbacks
  *   bridge_tx.c        - TX rings, ACK stop-and-wait flow, DMA buffer staging
  *   bridge_rx.c        - received frame validation and dispatch
  *   bridge_status.c    - nRF status registry, freshness gating, telemetry
@@ -28,7 +28,7 @@
 #include "freertos/task.h"
 
 #include "bridge_frame.h"
-#include "uart_bridge.h"
+#include "spi_bridge.h"
 
 #define BRIDGE_RX_TASK_STACK_SIZE 4096
 #define BRIDGE_RX_TASK_PRIORITY   5
@@ -54,12 +54,12 @@ typedef struct {
     TaskHandle_t rx_task;
 
     /* Application callbacks */
-    uart_bridge_audio_cb_t audio_cb;
-    uart_bridge_event_cb_t event_cb;
-    uart_bridge_status_cb_t status_cb;
+    spi_bridge_audio_cb_t audio_cb;
+    spi_bridge_event_cb_t event_cb;
+    spi_bridge_status_cb_t status_cb;
 
     /* Status registry (g_bridge_status_lock) */
-    uart_bridge_status_t status;
+    spi_bridge_status_t status;
     bool connected;
     bool status_expired;
     uint32_t status_expired_generation;
@@ -137,7 +137,7 @@ extern bridge_context_t g_bridge;
 extern portMUX_TYPE g_bridge_status_lock;
 extern portMUX_TYPE g_bridge_ack_lock;
 
-/* DMA-facing buffers, defined in uart_bridge.c (word-aligned, internal RAM) */
+/* DMA-facing buffers, defined in spi_bridge.c (word-aligned, internal RAM) */
 extern uint8_t g_bridge_tx_staging[BRIDGE_SPI_MAX_XFER];
 extern uint8_t g_bridge_tx_dma[BRIDGE_SPI_MAX_XFER];
 extern uint8_t g_bridge_rx_dma[BRIDGE_SPI_MAX_XFER];

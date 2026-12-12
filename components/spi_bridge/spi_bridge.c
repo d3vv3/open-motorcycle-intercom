@@ -1,5 +1,5 @@
 /**
- * @file uart_bridge.c
+ * @file spi_bridge.c
  * @brief SPI bridge facade: slave hardware lifecycle and transfer task.
  *
  * The nRF52840 is the SPI master and polls the ESP32 periodically. Each
@@ -10,8 +10,6 @@
  * Wire format (shared/bridge_frame.h):
  *   [0xAA] [LEN] [SEQ] [TYPE] [PAYLOAD...] [CRC8]
  * padded with zeros to BRIDGE_SPI_MAX_XFER bytes.
- *
- * "uart_bridge" naming retained for API compatibility.
  */
 
 #include <string.h>
@@ -55,8 +53,6 @@ static void spi_slave_task(void *arg)
     spi_slave_transaction_t txn;
     memset(&txn, 0, sizeof(txn));
 
-    uint32_t txn_count = 0;
-
     while (1) {
         bridge_tx_prepare_dma();
 
@@ -73,16 +69,7 @@ static void spi_slave_task(void *arg)
             continue;
         }
 
-        txn_count++;
-
         size_t rx_bytes = txn.trans_len / 8;
-
-        /* Log the first transactions for boot verification */
-        if (txn_count <= 3) {
-            ESP_LOGI(TAG, "SPI txn #%lu: %u bytes, rx[0..3]: %02X %02X %02X %02X", txn_count,
-                     (unsigned)rx_bytes, g_bridge_rx_dma[0], g_bridge_rx_dma[1], g_bridge_rx_dma[2],
-                     g_bridge_rx_dma[3]);
-        }
 
         if (rx_bytes > 0) {
             bridge_rx_parse(g_bridge_rx_dma, rx_bytes);
@@ -106,7 +93,7 @@ static void destroy_sync_resources(void)
     }
 }
 
-esp_err_t uart_bridge_init(void)
+esp_err_t spi_bridge_init(void)
 {
     if (g_bridge.initialized) {
         return ESP_OK;
@@ -210,7 +197,7 @@ esp_err_t uart_bridge_init(void)
     return ESP_OK;
 }
 
-void uart_bridge_deinit(void)
+void spi_bridge_deinit(void)
 {
     if (!g_bridge.initialized) {
         return;
@@ -241,17 +228,17 @@ void uart_bridge_deinit(void)
     ESP_LOGI(TAG, "SPI bridge deinitialized");
 }
 
-void uart_bridge_set_audio_callback(uart_bridge_audio_cb_t cb)
+void spi_bridge_set_audio_callback(spi_bridge_audio_cb_t cb)
 {
     g_bridge.audio_cb = cb;
 }
 
-void uart_bridge_set_event_callback(uart_bridge_event_cb_t cb)
+void spi_bridge_set_event_callback(spi_bridge_event_cb_t cb)
 {
     g_bridge.event_cb = cb;
 }
 
-void uart_bridge_set_status_callback(uart_bridge_status_cb_t cb)
+void spi_bridge_set_status_callback(spi_bridge_status_cb_t cb)
 {
     g_bridge.status_cb = cb;
 }

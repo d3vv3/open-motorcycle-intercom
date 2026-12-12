@@ -90,7 +90,7 @@ void bridge_tx_discard_pending_audio(void)
     xSemaphoreGive(g_bridge.tx_mutex);
 }
 
-void uart_bridge_discard_pending_audio(void)
+void spi_bridge_discard_pending_audio(void)
 {
     bridge_tx_discard_pending_audio();
 }
@@ -258,7 +258,7 @@ esp_err_t bridge_tx_queue_control(uint8_t type, const uint8_t *payload, uint16_t
     return ESP_OK;
 }
 
-void uart_bridge_log_audio_pipe_stats(void)
+void spi_bridge_log_audio_pipe_stats(void)
 {
     if (!g_bridge.initialized) return;
     bridge_status_log_telemetry(esp_timer_get_time());
@@ -295,7 +295,7 @@ static esp_err_t send_audio_packet(uint8_t type, const uint8_t *data, uint16_t l
     if (!g_bridge.initialized) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (!uart_bridge_is_mesh_ready()) {
+    if (!spi_bridge_is_mesh_ready()) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -341,11 +341,11 @@ static esp_err_t send_audio_packet(uint8_t type, const uint8_t *data, uint16_t l
     g_bridge.audio_tx_queued++;
     xSemaphoreGive(g_bridge.tx_mutex);
 
-    /* No logging on this audio-task path; see uart_bridge_log_audio_pipe_stats. */
+    /* No logging on this audio-task path; see spi_bridge_log_audio_pipe_stats. */
     return ESP_OK;
 }
 
-esp_err_t uart_bridge_send_audio_v2(const uint8_t *data, uint16_t len)
+esp_err_t spi_bridge_send_audio_v2(const uint8_t *data, uint16_t len)
 {
     audio_bundle_view_t bundle;
 

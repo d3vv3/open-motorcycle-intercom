@@ -364,7 +364,7 @@ void audio_capture_task(void *arg)
     int64_t converter_retry_after_us = 0;
     uint32_t frame_loops = 0;
     bool stack_logged = false;
-    bool last_tx_active = g_audio.config.force_tx_always;
+    bool last_tx_active = false;
 
     /* Mesh and loopback both encode LC3, so both reset the encoder. */
     if (esp_lc3_codec_reset(g_audio.lc3_encoder) != 0) {
@@ -428,8 +428,7 @@ void audio_capture_task(void *arg)
             continue;
         }
 
-        bool vox_active = detect_voice_activity();
-        bool tx_active = vox_active || g_audio.config.force_tx_always;
+        bool tx_active = detect_voice_activity();
         last_tx_active = tx_active;
         if (g_audio.config.mode == AUDIO_MODE_MESH && !tx_active) {
              skip_idle_lc3_frame(frame_start_us, mesh_epoch);
