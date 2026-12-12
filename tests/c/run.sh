@@ -46,7 +46,7 @@ run radio_policy -Imain
 run button_gesture -Icomponents/button/include components/button/button_gesture.c
 run hold_preview -I. -Ishared -Imain -Icomponents/button/include
 run media_toggle_guard -Imain main/media_toggle_guard.c
-run audio_playout_recovery -I. -Icomponents/audio/include shared/audio_bundle.c shared/audio_tx_cache.c components/audio/audio_packet_store.c components/audio/audio_pcm_resampler.c
+run audio_playout_recovery -I. -Ishared -Icomponents/audio/include shared/audio_bundle.c shared/audio_tx_cache.c components/audio/audio_packet_store.c components/audio/audio_pcm_resampler.c components/audio/audio_mesh_call.c
 run audio_rx_source_select -Icomponents/audio/include components/audio/audio_rx_source_select.c
 run audio_tx_cache -I. shared/audio_tx_cache.c
 run bridge_status_fresh -pthread -D_GNU_SOURCE -Itests/c/host_sdk -Icomponents/spi_bridge -Icomponents/spi_bridge/include -Icomponents/board/include -Ishared -I. components/spi_bridge/bridge_status.c

@@ -1,4 +1,6 @@
 #include "audio_packet_store.h"
+#include "audio_mesh_call.h"
+#include "main/transport_nrf_audio.h"
 #include "audio_pcm_resampler.h"
 #include "shared/audio_bundle.h"
 #include "shared/audio_tx_cache.h"
@@ -103,6 +105,12 @@ static void prime_playout(audio_packet_store_t *store,
            AUDIO_PCM_RESAMPLER_TARGET_SAMPLES);
 }
 
+static uint32_t resume_cutoff_ms;
+static uint32_t load_cutoff(void)
+{
+    return resume_cutoff_ms;
+}
+
 static void push_redundant_bundle_oldest_first(audio_packet_store_t *store)
 {
     uint8_t previous2[MESH_LC3_FRAME_BYTES] = {FIRST_LOST_SEQUENCE};
@@ -126,33 +134,36 @@ static void push_redundant_bundle_oldest_first(audio_packet_store_t *store)
                  AUDIO_BUNDLE_FLAG_PREVIOUS2_PRESENT |
                  AUDIO_BUNDLE_FLAG_CURRENT_ACTIVE,
     };
-    audio_packet_t packets[3];
-    size_t index;
+    audio_frame_t frames[3];
 
     assert(audio_bundle_encode(&bundle, wire, sizeof(wire), &wire_length));
     assert(audio_bundle_parse(wire, wire_length, &parsed));
     assert(parsed.codec == MESH_AUDIO_V2_CODEC_LC3);
     assert(parsed.current_len == MESH_LC3_FRAME_BYTES);
-    packets[0] = make_packet((uint16_t)(parsed.current_seq - 2u),
-                             (parsed.flags & AUDIO_BUNDLE_FLAG_PREVIOUS2_ACTIVE) != 0u);
-    memcpy(packets[0].data, parsed.previous2_data, MESH_LC3_FRAME_BYTES);
-    packets[1] = make_packet((uint16_t)(parsed.current_seq - 1u),
-                             (parsed.flags & AUDIO_BUNDLE_FLAG_PREVIOUS1_ACTIVE) != 0u);
-    memcpy(packets[1].data, parsed.previous1_data, MESH_LC3_FRAME_BYTES);
-    packets[2] = make_packet(parsed.current_seq,
-                             (parsed.flags & AUDIO_BUNDLE_FLAG_CURRENT_ACTIVE) != 0u);
-    memcpy(packets[2].data, parsed.current_data, MESH_LC3_FRAME_BYTES);
-    for (index = 0u; index < 3u; ++index) {
-        packets[index].hop_count = (parsed.flags & AUDIO_BUNDLE_FLAG_RELAYED) != 0u ? 1u : 0u;
-    }
-
-    for (index = 0u; index < 3u; ++index) {
-        assert(packets[index].sequence == FIRST_LOST_SEQUENCE + index);
-        assert(packets[index].active == (index != 0u));
-        assert(packets[index].hop_count == 1u);
-        assert(audio_packet_store_push(store, &packets[index], BUNDLE_ARRIVAL_MS) ==
+    for (unsigned index = 0; index < 3; ++index) {
+        audio_frame_t *frame = &frames[index];
+        assert(nrf_bundle_frame(&parsed, BUNDLE_ARRIVAL_MS * 1000, 2 - index, frame));
+        assert(frame->has_seq && frame->seq == FIRST_LOST_SEQUENCE + index);
+        assert(frame->len == MESH_LC3_FRAME_BYTES && frame->data[0] == frame->seq);
+        assert(frame->active == (index != 0u) && frame->hop_count == 1u);
+        audio_packet_t packet = make_packet(frame->seq, frame->active);
+        memcpy(packet.data, frame->data, frame->len);
+        assert(audio_packet_store_push(store, &packet, BUNDLE_ARRIVAL_MS) ==
                AUDIO_PACKET_STORE_PUSH_OK);
         assert(audio_packet_store_depth(store) == index + 1u);
+    }
+
+    /* A frame exactly at the resume cutoff still belongs to the call. */
+    audio_mesh_call_state_t call = {0};
+    for (unsigned cutoff = 0; cutoff < 2; ++cutoff) {
+        audio_mesh_call_state_update(&call, true);
+        uint32_t epoch = audio_mesh_call_state_update(&call, false);
+        resume_cutoff_ms = BUNDLE_ARRIVAL_MS - (2 - cutoff) * 20;
+        assert(audio_mesh_call_state_resume(&call, epoch));
+        for (unsigned i = 0; i < 3; ++i) {
+            assert(audio_mesh_call_rx_allowed(&call, frames[i].timestamp_ms, load_cutoff) ==
+                   (i > cutoff));
+        }
     }
 }
 
