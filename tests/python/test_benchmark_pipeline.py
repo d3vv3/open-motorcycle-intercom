@@ -86,17 +86,13 @@ class PipelineLogTest(unittest.TestCase):
             self.assertNotIn(gauge, pipeline["delta"])
             self.assertNotIn(gauge, pipeline["reset_epochs"])
 
-    def test_parses_current_adaptive_playout_and_per_source_depth_lines(self):
+    def test_parses_per_source_depth_lines(self):
         stats = PortStats(port="test")
         reader = PortReader("test", 115200, None, "unused", stats)
-        reader._parse_line(
-            "I (123456) audio:   PIPE v=1 dev=esp stage=audio part=playout hold=27 catchup=9 sources=3"
-        )
         reader._parse_line(
             "I (123457) audio:   PIPE v=1 dev=esp stage=audio_stats rx_q_min=1 rx_q_avg=4 rx_q_max=7 rx_q_total=12"
         )
 
-        self.assertEqual(stats.last_adaptive, {"hold": 27, "catchup": 9, "sources": 3})
         self.assertEqual(
             stats.last_rx_depth,
             {"rx_q_min": 1, "rx_q_avg": 4, "rx_q_max": 7, "rx_q_total": 12},
@@ -106,7 +102,7 @@ class PipelineLogTest(unittest.TestCase):
         stats = PortStats(port="test")
         reader = PortReader("test", 115200, None, "unused", stats)
         reader._parse_line(
-            "I (123456) audio:   PIPE v=1 dev=esp stage=audio part=playout plc=111 grace_empty=98 conceal=30 "
+            "I (123456) audio:   PIPE v=1 dev=esp stage=audio part=playout plc=111 conceal=30 "
             "seq_gap=34 seq_reset=2 seq_stale=1"
         )
 
@@ -114,7 +110,6 @@ class PipelineLogTest(unittest.TestCase):
             stats.last_conceal,
             {
                 "plc": 111,
-                "grace_empty": 98,
                 "conceal": 30,
                 "seq_gap_frames": 34,
                 "seq_reset": 2,
@@ -127,16 +122,16 @@ class PipelineLogTest(unittest.TestCase):
         reader = PortReader("test", 115200, None, "unused", stats)
         reader._parse_line("I (123456) audio:   PIPE v=1 dev=esp stage=audio part=playout plc=5 grace_empty=4")
 
-        self.assertEqual(stats.last_conceal, {"plc": 5, "grace_empty": 4})
+        self.assertEqual(stats.last_conceal, {"plc": 5})
 
     def test_audio_pipe_record_tracks_conceal_and_lock_drop_counters(self):
         stats = PortStats(port="test")
         reader = PortReader("test", 115200, None, "unused", stats)
         base = (
             "PIPE v=1 dev=esp stage=audio capture_ok={ok} capture_short=0 "
-            "capture_timeout=0 capture_err=0 encode_ok={ok} encode_err=0 dtx_drop=0 "
-            "rx_q_drop=0 rx_lock_drop={lock} rx_src_drop=0 jitter_drop=0 "
-            "decode_ok={ok} decode_err=0 plc=0 hold=0 catchup=0 conceal={conceal} "
+            "capture_timeout=0 capture_err=0 encode_ok={ok} encode_err=0 "
+            "rx_q_drop=0 rx_lock_drop={lock} rx_src_drop=0 "
+            "decode_ok={ok} decode_err=0 plc=0 conceal={conceal} "
             "seq_gap={gap} seq_reset=0 seq_stale=0 glitch=0 play_ok={ok} i2s_err=0 "
             "notify_drop=0 rx_sources=1"
         )

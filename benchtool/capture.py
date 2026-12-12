@@ -209,9 +209,8 @@ class PortReader(threading.Thread):
             s.latency_max_peak_ms = max(s.latency_max_peak_ms, values.get("lat_max_ms", 0))
         elif stage == "audio" and pipe.get("part") == "playout":
             values = self._audio
-            record("adaptive", "hold catchup sources")
-            if "plc" in values and "grace_empty" in values:
-                counters = {k: values[k] for k in ("plc", "grace_empty", "conceal", "seq_reset", "seq_stale") if k in values}
+            if "plc" in values:
+                counters = {k: values[k] for k in ("plc", "conceal", "seq_reset", "seq_stale") if k in values}
                 if "seq_gap" in values:
                     counters["seq_gap_frames"] = values["seq_gap"]
                 s._record("conceal", counters)
