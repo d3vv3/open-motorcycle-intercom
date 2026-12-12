@@ -224,14 +224,6 @@ void audio_rate_converter_timing_snapshot(audio_rate_converter_t *converter,
                                                         memory_order_relaxed);
 }
 
-void audio_rate_converter_timing_reset(audio_rate_converter_t *converter)
-{
-    if (converter == NULL) return;
-    atomic_store_explicit(&converter->timing_count, 0u, memory_order_relaxed);
-    atomic_store_explicit(&converter->timing_total_us, 0u, memory_order_relaxed);
-    atomic_store_explicit(&converter->timing_max_us, 0u, memory_order_relaxed);
-}
-
 int audio_rate_converter_reset(audio_rate_converter_t *converter)
 {
     if (converter == NULL) return -1;

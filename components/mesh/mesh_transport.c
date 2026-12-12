@@ -717,47 +717,6 @@ bool wait_for_rx_quiesced(TickType_t timeout_ticks)
     }
 }
 
-void force_cleanup_esp_now_transport(void)
-{
-    taskENTER_CRITICAL(&s_transport_mux);
-    bool ready = s_esp_now_ready;
-    s_rx_enabled = false;
-    s_send_callback_enabled = false;
-    taskEXIT_CRITICAL(&s_transport_mux);
-
-    if (ready) {
-        esp_now_unregister_recv_cb();
-        esp_now_unregister_send_cb();
-        esp_now_deinit();
-    }
-
-    TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(RX_QUIESCE_TIMEOUT_MS);
-    while (true) {
-        taskENTER_CRITICAL(&s_transport_mux);
-        uint8_t callbacks_active = s_rx_callbacks_active + s_tx_callbacks_active;
-        taskEXIT_CRITICAL(&s_transport_mux);
-        if (callbacks_active == 0 || xTaskGetTickCount() >= deadline) {
-            break;
-        }
-        vTaskDelay(1);
-    }
-
-    taskENTER_CRITICAL(&s_transport_mux);
-    tx_inflight_t abandoned = s_tx_inflight;
-    s_tx_inflight = (tx_inflight_t){0};
-    if (abandoned.active && abandoned.audio_origin) STATS_INC(tx_abandoned);
-    s_esp_now_ready = false;
-    taskEXIT_CRITICAL(&s_transport_mux);
-
-    if (abandoned.active && abandoned.type == MESH_PKT_STATUS) {
-        taskENTER_CRITICAL(&s_speaker_mux);
-        s_heard_bitmap |= abandoned.heard_bitmap;
-        s_relay_bitmap |= abandoned.relay_bitmap;
-        taskEXIT_CRITICAL(&s_speaker_mux);
-    }
-    xSemaphoreGive(s_tx_done_semaphore);
-}
-
 esp_err_t send_join_request(void)
 {
     if (s_state != MESH_STATE_SCANNING && s_state != MESH_STATE_JOINING) {

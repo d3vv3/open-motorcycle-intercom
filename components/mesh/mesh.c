@@ -739,33 +739,6 @@ esp_err_t mesh_get_stats(mesh_stats_t *stats)
     return ESP_OK;
 }
 
-esp_err_t mesh_reset_stats(void)
-{
-    uint32_t epoch_id = esp_random();
-    uint8_t control_depth;
-    taskENTER_CRITICAL(&s_control_queue_mux);
-    control_depth = s_control_queue_count;
-    taskEXIT_CRITICAL(&s_control_queue_mux);
-    uint8_t jitter_depth = 0;
-    if (s_jitter_mutex) {
-        xSemaphoreTake(s_jitter_mutex, portMAX_DELAY);
-        jitter_depth = s_jitter_buffer.count;
-    }
-    uint32_t tx_depth = s_tx_queue ? uxQueueMessagesWaiting(s_tx_queue) : 0;
-    taskENTER_CRITICAL(&s_stats_mux);
-    memset(&s_stats, 0, sizeof(s_stats));
-    s_stats.latency_min_us = UINT32_MAX;
-    s_stats.epoch_id = epoch_id;
-    /* Live queues are retained; compare same-epoch samples using depth deltas. */
-    s_stats.jitter_depth = jitter_depth;
-    s_stats.control_queue_depth = control_depth;
-    s_stats.control_queue_high_watermark = control_depth;
-    s_stats.tx_depth_high_water = tx_depth;
-    taskEXIT_CRITICAL(&s_stats_mux);
-    if (s_jitter_mutex) xSemaphoreGive(s_jitter_mutex);
-    return ESP_OK;
-}
-
 void mesh_log_pipeline_stats(void)
 {
     if (!s_initialized) return;
@@ -891,28 +864,4 @@ uint32_t mesh_get_frame_counter(void)
     uint32_t frame_counter = s_frame_counter;
     taskEXIT_CRITICAL(&s_tdma_mux);
     return frame_counter;
-}
-
-int32_t mesh_get_time_to_slot_us(void)
-{
-    if (s_slot_index < 0 || s_state != MESH_STATE_ACTIVE) {
-        return -1;
-    }
-
-    int64_t now = esp_timer_get_time();
-    taskENTER_CRITICAL(&s_tdma_mux);
-    int64_t frame_start_us = s_frame_start_us;
-    taskEXIT_CRITICAL(&s_tdma_mux);
-    int64_t frame_elapsed = (now - frame_start_us) % MESH_FRAME_US;
-    if (frame_elapsed < 0) {
-        frame_elapsed += MESH_FRAME_US;
-    }
-
-    int64_t slot_start = (int64_t)s_slot_index * MESH_SLOT_US;
-
-    if (frame_elapsed < slot_start) {
-        return (int32_t)(slot_start - frame_elapsed);
-    } else {
-        return (int32_t)(MESH_FRAME_US - frame_elapsed + slot_start);
-    }
 }

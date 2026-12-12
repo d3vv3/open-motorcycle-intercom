@@ -337,11 +337,6 @@ void power_radio_slot_end(void)
     }
 }
 
-bool power_is_radio_active(void)
-{
-    return s_radio_active;
-}
-
 /* ============================================================================
  * Public Functions - Activity Tracking
  * ============================================================================ */
@@ -351,40 +346,9 @@ void power_activity_ping(void)
     s_last_activity_ms = esp_timer_get_time() / 1000;
 }
 
-uint32_t power_get_idle_time_ms(void)
-{
-    int64_t now = esp_timer_get_time() / 1000;
-    return (uint32_t)(now - s_last_activity_ms);
-}
-
 /* ============================================================================
  * Public Functions - Statistics
  * ============================================================================ */
-
-esp_err_t power_get_stats(power_stats_t *stats)
-{
-    if (stats == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    /* Update current state time before returning */
-    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    update_state_time(s_state);
-    *stats = s_stats;
-    stats->last_activity_ms = s_last_activity_ms;
-    xSemaphoreGive(s_state_mutex);
-
-    return ESP_OK;
-}
-
-esp_err_t power_reset_stats(void)
-{
-    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    memset(&s_stats, 0, sizeof(s_stats));
-    xSemaphoreGive(s_state_mutex);
-
-    return ESP_OK;
-}
 
 /* ============================================================================
  * Public Functions - Deep Sleep
@@ -412,11 +376,6 @@ void power_enter_deep_sleep(uint32_t wake_after_sec)
 
     /* Enter deep sleep - this does not return */
     esp_deep_sleep_start();
-}
-
-bool power_is_deep_sleep_wake(void)
-{
-    return s_is_deep_sleep_wake;
 }
 
 /* ============================================================================

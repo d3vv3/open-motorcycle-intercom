@@ -324,15 +324,6 @@ esp_err_t audio_init(void);
 esp_err_t audio_init_with_config(const audio_config_t *config);
 
 /**
- * @brief Initialize and start audio as one lifecycle operation
- * @param config Audio configuration (NULL for defaults)
- * @return ESP_OK when audio is running. If this call initialized a new instance
- * and then failed, that new instance is fully unwound. If an instance already
- * exists, the call returns ESP_ERR_INVALID_STATE and leaves it unchanged.
- */
-esp_err_t audio_init_and_start_with_config(const audio_config_t *config);
-
-/**
  * @brief Deinitialize the audio subsystem
  * @return ESP_OK on success
  */
@@ -360,34 +351,12 @@ esp_err_t audio_stop(void);
 bool audio_is_running(void);
 
 /**
- * @brief Check if VOX is currently active (speech detected)
- * @return true if speech detected
- */
-bool audio_vox_active(void);
-
-/**
- * @brief Legacy pull API for encoded frames
- *
- * FIXME(api): always returns ESP_ERR_NOT_SUPPORTED; TX frames are delivered
- * through audio_register_tx_callback(). Remove this function once callers
- * are confirmed gone.
- *
- * @param frame Output frame buffer
- * @param timeout_ms Timeout in milliseconds
- * @return ESP_ERR_NOT_SUPPORTED
- */
-esp_err_t audio_get_tx_frame(audio_frame_t *frame, uint32_t timeout_ms);
-
-/**
  * @brief Submit a received audio frame for playback
  * @param frame Received frame
  * @param source_id Source node ID
  * @return ESP_OK on success
  */
 esp_err_t audio_put_rx_frame(const audio_frame_t *frame, uint8_t source_id);
-
-/** Clear queued remote audio and reset receive decoder state. */
-void audio_clear_rx_frames(void);
 
 /** Synchronously flush mesh RX packet stores, decoder and buffered voice output on
  * the playout owner. Caller must gate old-channel RX until this returns; I2S DMA
@@ -455,12 +424,6 @@ esp_err_t audio_register_activity_callback(audio_activity_cb_t cb);
  * @return ESP_OK on success
  */
 esp_err_t audio_set_mode(audio_mode_t mode);
-
-/**
- * @brief Get current audio operating mode
- * @return Current mode
- */
-audio_mode_t audio_get_mode(void);
 
 /**
  * @brief Get audio statistics

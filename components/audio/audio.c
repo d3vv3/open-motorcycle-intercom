@@ -542,34 +542,6 @@ esp_err_t audio_init_with_config(const audio_config_t *config)
     return ret;
 }
 
-esp_err_t audio_init_and_start_with_config(const audio_config_t *config)
-{
-    if (audio_called_from_worker()) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    SemaphoreHandle_t lifecycle_mutex = audio_lifecycle_mutex_get();
-    if (lifecycle_mutex == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-    xSemaphoreTake(lifecycle_mutex, portMAX_DELAY);
-    esp_err_t ret = ESP_OK;
-    bool initialized_by_call = false;
-    if (g_audio.deinitializing) {
-        ret = ESP_ERR_INVALID_STATE;
-    } else {
-        ret = audio_init_with_config_locked(config);
-        if (ret == ESP_OK) {
-            initialized_by_call = true;
-            ret = audio_start_locked();
-        }
-        if (ret != ESP_OK && initialized_by_call) {
-            audio_unwind_locked();
-        }
-    }
-    xSemaphoreGive(lifecycle_mutex);
-    return ret;
-}
-
 static void audio_join_workers_locked(void)
 {
     atomic_store_explicit(&g_audio.running, false, memory_order_release);
@@ -807,23 +779,6 @@ bool audio_is_running(void)
     return atomic_load_explicit(&g_audio.running, memory_order_acquire);
 }
 
-bool audio_vox_active(void)
-{
-    audio_stats_t stats = audio_stats_snapshot();
-    return stats.vox_active;
-}
-
-/* FIXME(api): legacy pull API kept only for link compatibility; frames flow
- * through the TX callback. Remove together with the header declaration. */
-esp_err_t audio_get_tx_frame(audio_frame_t *frame, uint32_t timeout_ms)
-{
-    if (!g_audio.initialized || frame == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    (void)timeout_ms;
-    return ESP_ERR_NOT_SUPPORTED;
-}
-
 esp_err_t audio_register_tx_callback(audio_tx_cb_t callback)
 {
     portENTER_CRITICAL(&g_audio_task_lock);
@@ -887,21 +842,6 @@ esp_err_t audio_set_mode(audio_mode_t mode)
     audio_rx_reset_source_metadata();
     xSemaphoreGive(lifecycle_mutex);
     return ESP_OK;
-}
-
-audio_mode_t audio_get_mode(void)
-{
-    SemaphoreHandle_t lifecycle_mutex = audio_lifecycle_mutex_get();
-    if (lifecycle_mutex == NULL) {
-        return AUDIO_MODE_LOOPBACK;
-    }
-    if (audio_called_from_worker()) {
-        return g_audio.config.mode;
-    }
-    xSemaphoreTake(lifecycle_mutex, portMAX_DELAY);
-    audio_mode_t mode = g_audio.config.mode;
-    xSemaphoreGive(lifecycle_mutex);
-    return mode;
 }
 
 esp_err_t audio_get_stats(audio_stats_t *stats)

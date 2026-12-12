@@ -66,11 +66,6 @@ esp_err_t phone_audio_init(void);
 esp_err_t phone_audio_deinit(void);
 /** Copy a callback-safe snapshot; media_streaming is remote stream state, not applied routing. */
 esp_err_t phone_audio_get_state(phone_audio_state_t *state);
-/**
- * Destructively forget every Bluetooth Classic phone bond for replacement-phone use.
- * Fails while a phone is connected and does not erase unrelated NVS data.
- */
-esp_err_t phone_audio_forget_all_bonds(void);
 /** Change general discoverability while retaining connectability. */
 /* Application UI must call this API to open replacement-phone pairing. */
 esp_err_t phone_audio_set_discoverable(bool discoverable);
@@ -96,7 +91,6 @@ uint8_t phone_audio_get_volume(void);
 
 esp_err_t phone_audio_play(void);
 esp_err_t phone_audio_pause(void);
-esp_err_t phone_audio_stop(void);
 esp_err_t phone_audio_next(void);
 esp_err_t phone_audio_previous(void);
 
@@ -104,10 +98,6 @@ esp_err_t phone_audio_get_call_state(phone_audio_call_state_t *state);
 esp_err_t phone_audio_answer_call(void);
 esp_err_t phone_audio_reject_call(void);
 esp_err_t phone_audio_dial(const char *number);
-esp_err_t phone_audio_redial(void);
-esp_err_t phone_audio_connect_audio(void);
-esp_err_t phone_audio_disconnect_audio(void);
-
 #ifdef __cplusplus
 }
 #endif

@@ -312,8 +312,3 @@ esp_err_t audio_reset_mesh_rx(void)
     xSemaphoreGive(lifecycle_mutex);
     return ESP_OK;
 }
-
-void audio_clear_rx_frames(void)
-{
-    (void)audio_reset_mesh_rx();
-}

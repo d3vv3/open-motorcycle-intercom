@@ -387,12 +387,6 @@ esp_err_t mesh_register_peer_callback(mesh_peer_cb_t cb);
  */
 esp_err_t mesh_get_stats(mesh_stats_t *stats);
 
-/**
- * @brief Reset mesh statistics
- * @return ESP_OK on success
- */
-esp_err_t mesh_reset_stats(void);
-
 /** @brief Emit cumulative ESP-NOW pipeline counters (call at low rate from a task). */
 void mesh_log_pipeline_stats(void);
 
@@ -401,12 +395,6 @@ void mesh_log_pipeline_stats(void);
  * @return Frame counter value
  */
 uint32_t mesh_get_frame_counter(void);
-
-/**
- * @brief Get time until next TX slot in microseconds
- * @return Microseconds until next TX opportunity, or -1 if no slot assigned
- */
-int32_t mesh_get_time_to_slot_us(void);
 
 #ifdef __cplusplus
 }
