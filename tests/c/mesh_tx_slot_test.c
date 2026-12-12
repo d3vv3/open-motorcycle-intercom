@@ -1,4 +1,4 @@
-#include "shared/mesh_tx_slot.h"
+#include "components/mesh/mesh_tx_slot.h"
 
 #include <assert.h>
 #include <stdio.h>
