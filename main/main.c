@@ -88,13 +88,25 @@ static int64_t s_privacy_transition_ms;
  * Otherwise, fallback to ESP-NOW mesh.
  */
 
-typedef enum {
-    TRANSPORT_NONE,
-    TRANSPORT_ESP_NOW,  /* ESP-NOW mesh (WiFi) */
-    TRANSPORT_NRF52840, /* nRF52840 ESB via SPI bridge */
-} transport_type_t;
+typedef struct {
+    const char *name;
+    audio_tx_cb_t send;
+    audio_tx_idle_cb_t idle;
+    bool (*active_role)(bool *coordinator);
+} transport_ops_t;
 
-static transport_type_t s_active_transport = TRANSPORT_NONE;
+static const transport_ops_t espnow = {
+    .name = "ESP-NOW",
+    .send = transport_espnow_send_audio,
+    .active_role = transport_espnow_active_role,
+};
+static const transport_ops_t esb = {
+    .name = "ESB",
+    .send = transport_nrf_send_audio,
+    .idle = transport_nrf_skip_audio_frame,
+    .active_role = transport_nrf_active_role,
+};
+static const transport_ops_t *s_active_transport;
 
 /**
  * @brief Get monotonic timestamp in milliseconds
@@ -160,19 +172,8 @@ static void audio_tx_callback(const uint8_t *data, uint16_t len, bool active,
                               int64_t timestamp_us, uint32_t mesh_epoch)
 {
     if (atomic_load(&s_channel_transition) || !audio_mesh_tx_epoch_allowed(mesh_epoch)) return;
-    switch (s_active_transport) {
-    case TRANSPORT_ESP_NOW:
-        transport_espnow_send_audio(data, len, active);
-        break;
-
-    case TRANSPORT_NRF52840:
-        transport_nrf_send_audio(data, len, active, timestamp_us, mesh_epoch);
-        break;
-
-    default:
-        /* No transport active */
-        break;
-    }
+    if (s_active_transport)
+        s_active_transport->send(data, len, active, timestamp_us, mesh_epoch);
 }
 
 static void phone_call_callback(const phone_audio_call_state_t *state, void *context)
@@ -182,7 +183,7 @@ static void phone_call_callback(const phone_audio_call_state_t *state, void *con
     /* This is the only call-path operation that closes the local mesh gate;
      * transport commands and decoder resets belong to the main owner task. */
     audio_mesh_call_update(decision.privacy);
-    if (decision.privacy && s_active_transport == TRANSPORT_ESP_NOW)
+    if (decision.privacy && s_active_transport == &espnow)
         mesh_request_local_audio_pause();
     if (decision.announce) audio_set_incoming_call(true);
     else if (!decision.current_incoming) audio_set_incoming_call(false);
@@ -247,7 +248,7 @@ static void reconcile_call_privacy(int64_t now_ms)
         s_privacy_failures = 0;
         s_privacy_transition_ms = now_ms;
     }
-    if (s_active_transport == TRANSPORT_NRF52840) {
+    if (s_active_transport == &esb) {
         spi_bridge_status_t status;
         bool ready = spi_bridge_get_status(&status) == ESP_OK &&
                      status.protocol_version == BRIDGE_PROTOCOL_VERSION;
@@ -272,7 +273,7 @@ static void reconcile_call_privacy(int64_t now_ms)
     if (action == OMI_PRIVACY_NONE) {
         /* The nRF may still be paused across an S31 reboot (epoch zero).
          * A successful restore is latched until the next bridge session. */
-        if (omi_privacy_restore_resume_due(&s_privacy, s_active_transport == TRANSPORT_NRF52840,
+        if (omi_privacy_restore_resume_due(&s_privacy, s_active_transport == &esb,
                                            blocked, now_ms, s_privacy_retry_ms)) {
             esp_err_t ret = spi_bridge_mesh_audio_resume();
             if (ret == ESP_OK) { s_privacy.resumed = true; s_privacy_failures = 0; }
@@ -284,35 +285,27 @@ static void reconcile_call_privacy(int64_t now_ms)
         !omi_privacy_resume_settled(now_ms, s_privacy_transition_ms)) return;
     if (now_ms < s_privacy_retry_ms) return;
     esp_err_t ret = ESP_OK;
+    if (s_active_transport == &esb) {
+        spi_bridge_discard_pending_audio();
+        transport_nrf_reset_tx_cache();
+        e2e_diag_reset_all_sources();
+        if (action == OMI_PRIVACY_PAUSE) ret = spi_bridge_mesh_audio_pause();
+    } else if (s_active_transport == &espnow) {
+        /* Keep the producer disabled while the decoder and local stores flush. */
+        ret = mesh_set_local_audio_enabled(false);
+    }
+    if (ret == ESP_OK) ret = audio_reset_mesh_rx();
     if (action == OMI_PRIVACY_PAUSE) {
-        if (s_active_transport == TRANSPORT_NRF52840) {
-            spi_bridge_discard_pending_audio();
-            transport_nrf_reset_tx_cache();
-            e2e_diag_reset_all_sources();
-            ret = spi_bridge_mesh_audio_pause();
-        } else if (s_active_transport == TRANSPORT_ESP_NOW) {
-            ret = mesh_set_local_audio_enabled(false);
-        }
-        if (ret == ESP_OK) ret = audio_reset_mesh_rx();
         if (ret == ESP_OK && epoch == audio_mesh_call_epoch()) s_privacy.pause_acked = true;
     } else {
-        if (s_active_transport == TRANSPORT_NRF52840) {
-            spi_bridge_discard_pending_audio();
-            transport_nrf_reset_tx_cache();
-            e2e_diag_reset_all_sources();
-        } else if (s_active_transport == TRANSPORT_ESP_NOW) {
-            /* Keep the producer disabled while the decoder and local stores flush. */
-            ret = mesh_set_local_audio_enabled(false);
-        }
-        if (ret == ESP_OK) ret = audio_reset_mesh_rx();
-        if (ret == ESP_OK && s_active_transport == TRANSPORT_NRF52840)
+        if (ret == ESP_OK && s_active_transport == &esb)
             ret = spi_bridge_mesh_audio_resume();
         if (ret == ESP_OK && epoch == audio_mesh_call_epoch() && !audio_mesh_call_active()) {
-            if (s_active_transport == TRANSPORT_ESP_NOW)
+            if (s_active_transport == &espnow)
                 ret = mesh_set_local_audio_enabled(true);
             if (ret == ESP_OK) {
                 bool reopened = audio_mesh_call_resume(epoch);
-                if (!reopened && s_active_transport == TRANSPORT_ESP_NOW)
+                if (!reopened && s_active_transport == &espnow)
                     (void)mesh_set_local_audio_enabled(false);
                 if (reopened) s_privacy.resumed = true;
             }
@@ -325,8 +318,8 @@ static void reconcile_call_privacy(int64_t now_ms)
 static void audio_tx_idle_callback(int64_t timestamp_us)
 {
     if (atomic_load(&s_channel_transition)) return;
-    if (s_active_transport == TRANSPORT_NRF52840) {
-        transport_nrf_skip_audio_frame(timestamp_us);
+    if (s_active_transport && s_active_transport->idle) {
+        s_active_transport->idle(timestamp_us);
     }
 }
 
@@ -342,7 +335,7 @@ static void audio_activity_callback(bool active)
 /* ESP-NOW shares the S31 radio with Bluetooth; the nRF transport does not. */
 static bool radio_esp_now(void)
 {
-    return s_active_transport == TRANSPORT_ESP_NOW;
+    return s_active_transport == &espnow;
 }
 
 static audio_notify_t radio_prompt_voice(omi_radio_prompt_t prompt)
@@ -396,7 +389,7 @@ static bool disable_mesh_from_button(void)
     ESP_LOGI(TAG, "Disabling mesh networking...");
 
     esp_err_t ret = ESP_OK;
-    if (s_active_transport == TRANSPORT_ESP_NOW) {
+    if (s_active_transport == &espnow) {
         ret = mesh_stop();
     }
     /* The nRF transport is reconciled from app_main, never from this callback. */
@@ -430,7 +423,7 @@ static void enable_mesh_from_button(void)
     s_mesh_on_preview = k_no_preview;
 
     esp_err_t ret = ESP_OK;
-    if (s_active_transport == TRANSPORT_ESP_NOW) {
+    if (s_active_transport == &espnow) {
         ret = mesh_start();
     }
     /* The nRF transport is reconciled from app_main, never from this callback. */
@@ -439,7 +432,7 @@ static void enable_mesh_from_button(void)
     omi_radio_plan_t result = omi_radio_mesh_on_result(started, radio_esp_now(),
                                                        !started && remembered_phone());
     if (started) {
-        if (s_active_transport == TRANSPORT_ESP_NOW) {
+        if (s_active_transport == &espnow) {
             atomic_store(&g_mesh_active, true);
             transport_nrf_cancel_enable_notification();
             /* Bluetooth went off before the start; announce both now, in order. */
@@ -743,11 +736,11 @@ static void process_channel_selection(int direction, omi_preview_t previewed)
     atomic_store(&s_channel_transition, true);
     atomic_store(&g_mesh_active, false);
     s_role_announced = false;
-    if (s_active_transport == TRANSPORT_NRF52840) {
+    if (s_active_transport == &esb) {
         ret = transport_nrf_set_channel(target);
         spi_bridge_discard_pending_audio();
         transport_nrf_reset_tx_cache();
-    } else if (s_active_transport == TRANSPORT_ESP_NOW) {
+    } else if (s_active_transport == &espnow) {
         s_esp_channel_pending = true;
         /* A mesh start still waiting on the phone link moves to the channel path. */
         if (omi_mesh_on_cancel(&s_mesh_on_seq)) s_esp_enable_announcement_pending = true;
@@ -762,17 +755,17 @@ static void process_channel_selection(int direction, omi_preview_t previewed)
         /* Do not allow a new session to admit old audio until a successful flush. */
         return;
     }
-    if (s_active_transport == TRANSPORT_ESP_NOW &&
+    if (s_active_transport == &espnow &&
         !omi_esp_channel_can_apply(mesh_get_state() == MESH_STATE_IDLE, mesh_is_quiesced())) {
         ESP_LOGE(TAG, "Talk channel %u pending mesh quiescence (stop: %s)", target,
                  esp_err_to_name(ret));
         return;
     }
-    if (ret != ESP_OK && s_active_transport != TRANSPORT_ESP_NOW) {
+    if (ret != ESP_OK && s_active_transport != &espnow) {
         ESP_LOGE(TAG, "Talk channel %u pending transport stop: %s", target, esp_err_to_name(ret));
         return;
     }
-    if (s_active_transport == TRANSPORT_ESP_NOW) apply_pending_esp_channel();
+    if (s_active_transport == &espnow) apply_pending_esp_channel();
     else atomic_store(&s_channel_transition, false); /* nRF gates through confirmed ACK. */
 }
 
@@ -883,13 +876,7 @@ static void announce_active_role(void)
     bool coordinator = false;
     bool ready = false;
     if (mesh_intent_enabled() && !atomic_load(&s_channel_transition)) {
-        if (s_active_transport == TRANSPORT_NRF52840)
-            ready = transport_nrf_active_role(&coordinator);
-        else if (s_active_transport == TRANSPORT_ESP_NOW && mesh_get_state() == MESH_STATE_ACTIVE) {
-            mesh_role_t role = mesh_get_role();
-            ready = role == MESH_ROLE_COORDINATOR || role == MESH_ROLE_PARTICIPANT;
-            coordinator = role == MESH_ROLE_COORDINATOR;
-        }
+        ready = s_active_transport && s_active_transport->active_role(&coordinator);
     }
     if (!ready) { s_role_announced = false; return; }
     omi_role_voice_t voice = omi_role_announcement(ready, s_role_announced,
@@ -920,9 +907,7 @@ static void log_quick_stats(void)
         loss_pct = (float)mesh_stats.audio_frames_lost / total_expected * 100.0f;
     }
 
-    const char *transport_str = (s_active_transport == TRANSPORT_NRF52840)  ? "ESB"
-                                : (s_active_transport == TRANSPORT_ESP_NOW) ? "ESP-NOW"
-                                                                            : "NONE";
+    const char *transport_str = s_active_transport ? s_active_transport->name : "NONE";
 
     ESP_LOGI(TAG,
              "[STATS] Trans:%s | TX:%lu RX:%lu Lost:%lu (%.1f%%) | Enc:%lu Dec:%lu | Jitter:%u",
@@ -968,7 +953,7 @@ static void log_system_health(int64_t now_ms, int64_t boot_time)
             ESP_LOGI(TAG, "    Packet loss: %.1f%%", loss_pct);
         }
     }
-    if (s_active_transport == TRANSPORT_NRF52840) {
+    if (s_active_transport == &esb) {
         ESP_LOGI(TAG, "  Transport: ESB via nRF52840");
         ESP_LOGI(TAG, "    Connected: %s", spi_bridge_is_connected() ? "yes" : "no");
     }
@@ -991,7 +976,7 @@ static void select_transport(void)
     bool fresh_status = probed && spi_bridge_get_status(&status) == ESP_OK;
     if (fresh_status && bridge_audio_supports_lc3(status.protocol_version, status.audio_codec,
                                                    status.audio_frame_ms)) {
-        s_active_transport = TRANSPORT_NRF52840;
+        s_active_transport = &esb;
         ESP_LOGI(TAG, "Using nRF ESB transport: bridge protocol=%u codec=LC3(%u) frame=%u ms",
                  status.protocol_version, status.audio_codec, status.audio_frame_ms);
 
@@ -1009,7 +994,7 @@ static void select_transport(void)
         }
         spi_bridge_deinit();
         transport_nrf_reset_tx_cache();
-        s_active_transport = TRANSPORT_ESP_NOW;
+        s_active_transport = &espnow;
     }
 }
 
@@ -1060,7 +1045,7 @@ static esp_err_t initialize_application(int64_t boot_time)
     ESP_LOGI(TAG, "[%" PRId64 " ms] Button handler initialized", get_time_ms());
 
     select_transport();
-    if (s_active_transport == TRANSPORT_NRF52840)
+    if (s_active_transport == &esb)
         ESP_ERROR_CHECK(transport_nrf_set_channel(selected_channel));
 
     /* Initialize audio subsystem (after SPI so DMA channels are available) */
@@ -1101,7 +1086,7 @@ static esp_err_t initialize_application(int64_t boot_time)
     }
 
     /* Now initialize ESP-NOW mesh if needed (after audio) */
-    if (s_active_transport == TRANSPORT_ESP_NOW) {
+    if (s_active_transport == &espnow) {
         ret = transport_espnow_init(selected_channel);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to initialize mesh: %s", esp_err_to_name(ret));
@@ -1141,7 +1126,7 @@ static esp_err_t initialize_application(int64_t boot_time)
     (void)audio_play_notification(channel_voice(selected_channel));
 
     /* The persisted user policy is reconciled with the selected transport. */
-    if (s_active_transport == TRANSPORT_NRF52840) {
+    if (s_active_transport == &esb) {
         atomic_store(&g_mesh_active, false);
     }
     /* Headroom check: RTC fast RAM is not heap, so watch for drift toward NO_MEM. */
@@ -1191,7 +1176,7 @@ static void run_runtime_health_loop(int64_t boot_time)
         unsigned dropped = atomic_exchange(&s_button_drops, 0);
         if (dropped) ESP_LOGW(TAG, "Button queue full; dropped %u newest actions", dropped);
 
-        if (s_active_transport == TRANSPORT_ESP_NOW && s_esp_channel_pending) {
+        if (s_active_transport == &espnow && s_esp_channel_pending) {
             static int64_t last_retry_ms;
             if (now_ms - last_retry_ms >= 2000) {
                 last_retry_ms = now_ms;
@@ -1213,7 +1198,7 @@ static void run_runtime_health_loop(int64_t boot_time)
         if (audio_is_running() && (now_ms - last_audio_stats) >= 10000) {
             audio_log_stats();
             cpu_profile_log();
-            if (s_active_transport == TRANSPORT_ESP_NOW && mesh_is_initialized()) {
+            if (s_active_transport == &espnow && mesh_is_initialized()) {
                 mesh_log_pipeline_stats();
             }
             phone_audio_state_t phone_state;
@@ -1229,7 +1214,7 @@ static void run_runtime_health_loop(int64_t boot_time)
             last_quick_stats = now_ms;
         }
 
-        if (s_active_transport == TRANSPORT_NRF52840) {
+        if (s_active_transport == &esb) {
             static int64_t last_pipe_log_ms = 0;
             static int64_t last_flush_retry_ms;
 

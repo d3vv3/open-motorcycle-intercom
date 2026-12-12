@@ -19,8 +19,19 @@
 
 static const char *TAG = "omi";
 
-void transport_espnow_send_audio(const uint8_t *data, uint16_t len, bool active)
+bool transport_espnow_active_role(bool *coordinator)
 {
+    if (mesh_get_state() != MESH_STATE_ACTIVE) return false;
+    mesh_role_t role = mesh_get_role();
+    *coordinator = role == MESH_ROLE_COORDINATOR;
+    return *coordinator || role == MESH_ROLE_PARTICIPANT;
+}
+
+void transport_espnow_send_audio(const uint8_t *data, uint16_t len, bool active,
+                                 int64_t timestamp_us, uint32_t mesh_epoch)
+{
+    (void)timestamp_us;
+    (void)mesh_epoch;
     uint8_t audio_flags = active ? MESH_AUDIO_FLAG_ACTIVE : 0;
     esp_err_t ret = mesh_send_audio(data, len, audio_flags);
     if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
