@@ -8,11 +8,7 @@ pub const PACKET_SIZE: usize = 64;
 // RF counters and optional 64-bit records exceed the previous 512-byte bound.
 pub const LINE_SIZE: usize = 896;
 const GENERATED_IDENTITY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/usb-identity.txt"));
-const COMPLETION_POLICY_FIELD: &[u8] = if cfg!(feature = "guarded-completion-retention") {
-    b" completion_policy=RetainGuardedCompletion\n"
-} else {
-    b" completion_policy=StrictSoftwareDeadline\n"
-};
+const COMPLETION_POLICY_FIELD: &[u8] = b" completion_policy=RetainGuardedCompletion\n";
 const IDENTITY_SIZE: usize = GENERATED_IDENTITY.len() - 1 + COMPLETION_POLICY_FIELD.len();
 const _: () = assert!(IDENTITY_SIZE <= 512);
 /// Executing-image policy is static and independent of trace and TDMA features.
@@ -241,7 +237,6 @@ pub struct DiagnosticLine {
 }
 
 impl DiagnosticLine {
-    #[cfg(feature = "reset-diagnostics")]
     pub fn reset(s: crate::reset_diagnostics::Snapshot) -> Result<Self, fmt::Error> {
         let mut line = Self {
             bytes: [0; LINE_SIZE],
@@ -280,18 +275,12 @@ impl DiagnosticLine {
         };
         write!(
             line,
-            "{} v=1 seq={} clock_us={} available={} op={}",
-            if cfg!(feature = "unmasked-bridge-owner") {
-                "PIPE_BRIDGE_OP"
-            } else {
-                "PIPE_BRIDGE_CS"
-            },
+            "PIPE_BRIDGE_OP v=1 seq={} clock_us={} available={} op={}",
             s.sequence,
             Optional(s.clock_us),
             s.bridge_available,
             op as usize
         )?;
-        #[cfg(feature = "unmasked-bridge-owner")]
         write!(line, " irq_masked=0")?;
         if s.bridge_available {
             let h = s.bridge[op as usize];
@@ -457,12 +446,6 @@ impl DiagnosticLine {
                     line,
                     " local_prefit_no_time={} local_prefit_consumed={} local_entries_consumed={}",
                     c.local_prefit_no_time, c.local_prefit_consumed, c.local_entries_consumed
-                )?;
-                #[cfg(feature = "same-slot-audio-refit")]
-                write!(
-                    line,
-                    " same_slot_refit_attempt={} same_slot_refit_complete={}",
-                    c.same_slot_refit_attempt, c.same_slot_refit_complete
                 )?;
                 writeln!(line)?;
             }
@@ -810,25 +793,10 @@ mod tests {
         for op in Operation::ALL {
             let line = DiagnosticLine::bridge_cs(s, op).unwrap();
             let text = core::str::from_utf8(line.as_bytes()).unwrap();
-            assert!(
-                text.starts_with(if cfg!(feature = "unmasked-bridge-owner") {
-                    "PIPE_BRIDGE_OP v=1 "
-                } else {
-                    "PIPE_BRIDGE_CS v=1 "
-                })
-            );
-            assert_eq!(
-                text.contains(" irq_masked=0"),
-                cfg!(feature = "unmasked-bridge-owner")
-            );
+            assert!(text.starts_with("PIPE_BRIDGE_OP v=1 "));
             assert!(text.contains(&std::format!(
-                "op={}{} hist={}",
+                "op={} irq_masked=0 hist={}",
                 op as usize,
-                if cfg!(feature = "unmasked-bridge-owner") {
-                    " irq_masked=0"
-                } else {
-                    ""
-                },
                 op as usize * 100
             )));
             assert!(text.ends_with(" count=81 max_us=82 errors=83\n"));
@@ -862,52 +830,15 @@ mod tests {
     }
 
     #[test]
-    fn unmasked_bridge_metadata_is_present_only_for_opt_in() {
+    fn bridge_and_admission_metadata_rows_are_each_present_once() {
         let metadata = include_str!(concat!(env!("OUT_DIR"), "/integration-metadata.txt"));
-        assert_eq!(
-            metadata
-                .lines()
-                .filter(|row| *row == "unmasked_bridge_owner=UnmaskedBridgeOwnerExperimental")
-                .count(),
-            usize::from(cfg!(feature = "unmasked-bridge-owner"))
-        );
-        assert_eq!(
-            metadata.contains("unmasked_bridge_owner="),
-            cfg!(feature = "unmasked-bridge-owner")
-        );
-    }
-
-    #[test]
-    fn nonblocking_bridge_metadata_is_present_only_for_opt_in() {
-        let metadata = include_str!(concat!(env!("OUT_DIR"), "/integration-metadata.txt"));
-        assert_eq!(
-            metadata
-                .lines()
-                .filter(|row| *row
-                    == "nonblocking_bridge_delivery=NonblockingBridgeDeliveryExperimental")
-                .count(),
-            usize::from(cfg!(feature = "nonblocking-bridge-delivery"))
-        );
-        assert_eq!(
-            metadata.contains("nonblocking_bridge_delivery="),
-            cfg!(feature = "nonblocking-bridge-delivery")
-        );
-    }
-
-    #[test]
-    fn same_slot_refit_metadata_is_present_only_for_opt_in() {
-        let metadata = include_str!(concat!(env!("OUT_DIR"), "/integration-metadata.txt"));
-        assert_eq!(
-            metadata
-                .lines()
-                .filter(|row| *row == "same_slot_audio_refit=SameSlotAudioRefitExperimental")
-                .count(),
-            usize::from(cfg!(feature = "same-slot-audio-refit"))
-        );
-        assert_eq!(
-            metadata.contains("same_slot_audio_refit="),
-            cfg!(feature = "same-slot-audio-refit")
-        );
+        for row in [
+            "nonblocking_bridge_delivery=NonblockingBridgeDeliveryExperimental",
+            "unmasked_bridge_owner=UnmaskedBridgeOwnerExperimental",
+            "admission_headroom=AdmissionHeadroomExperimental",
+        ] {
+            assert_eq!(metadata.lines().filter(|line| *line == row).count(), 1);
+        }
     }
 
     #[cfg(feature = "pipeline-trace")]
@@ -961,10 +892,6 @@ mod tests {
             local_prefit_no_time: value(46),
             local_prefit_consumed: value(47),
             local_entries_consumed: value(48),
-            #[cfg(feature = "same-slot-audio-refit")]
-            same_slot_refit_attempt: value(44),
-            #[cfg(feature = "same-slot-audio-refit")]
-            same_slot_refit_complete: value(45),
         };
         let mut runtime = nrf_embassy::runtime::Runtime::default().snapshot();
         runtime.audio.epoch = u32::MAX;
@@ -1107,10 +1034,6 @@ mod tests {
             "local_prefit_no_time=46",
             "local_prefit_consumed=47",
             "local_entries_consumed=48",
-            #[cfg(feature = "same-slot-audio-refit")]
-            "same_slot_refit_attempt=44",
-            #[cfg(feature = "same-slot-audio-refit")]
-            "same_slot_refit_complete=45",
         ];
         let expected_bridge = [
             "audio_overwrite=101",
@@ -1131,14 +1054,7 @@ mod tests {
             "attempts=116",
             "keepalive_phase=117",
         ];
-        assert_eq!(
-            expected_audio.len(),
-            46 + if cfg!(feature = "same-slot-audio-refit") {
-                2
-            } else {
-                0
-            }
-        );
+        assert_eq!(expected_audio.len(), 46);
         let snapshot = pipeline_fixture(false);
         let mut audio = std::string::String::new();
         for row in [
@@ -1153,11 +1069,7 @@ mod tests {
                     text.split_whitespace()
                         .filter(|field| field.contains('='))
                         .count(),
-                    30 + if cfg!(feature = "same-slot-audio-refit") {
-                        2
-                    } else {
-                        0
-                    }
+                    30
                 );
                 for key in [
                     "local_prefit_no_time=46",
@@ -1232,8 +1144,6 @@ mod tests {
         assert!(audio.contains("local_tx_depth=255 relay_depth=unavailable"));
         assert!(audio.contains("ingress_depth=255 admission=true admission_epoch=4294967295"));
         assert!(audio.contains("local_epoch=4294967295 role=2 stored_peers=255"));
-        #[cfg(not(feature = "same-slot-audio-refit"))]
-        assert!(!audio.contains("same_slot_refit_"));
     }
 
     #[cfg(feature = "pipeline-trace")]
@@ -1343,10 +1253,8 @@ mod tests {
                 } else {
                     let expected_maxima = match row {
                         PipelineRow::AudioIn => 12, // 8 counters + poll/actor IDs + 2 epochs.
-                        PipelineRow::AudioTx => {
-                            // pipeline-trace forwards the three local accounting counters.
-                            23 + 2 * usize::from(cfg!(feature = "same-slot-audio-refit"))
-                        }
+                        // pipeline-trace forwards the three local accounting counters.
+                        PipelineRow::AudioTx => 23,
                         PipelineRow::AudioRx => 19, // 17 counters + poll/actor IDs.
                         PipelineRow::SlotEntry | PipelineRow::FrameEntry => 2, // poll/actor IDs; counters are CSV fields.
                         PipelineRow::Bridge => unreachable!(),
@@ -1422,6 +1330,27 @@ mod tests {
     #[test]
     fn backend_admission_uses_one_ordered_sample_and_preserves_observer_boundary() {
         let source = include_str!("protocol_backend.rs");
+        let sampling = [
+            "self.tdma.snapshot()",
+            "self.now_us()",
+            "self.timing.clock_mapping()",
+            "window.evaluate_for_clock(",
+        ];
+        let sample = source
+            .split_once("let admission = self.tx_window.map(|window| {")
+            .unwrap()
+            .1
+            .split_once("});")
+            .unwrap()
+            .0;
+        for operation in sampling {
+            assert_eq!(sample.matches(operation).count(), 1);
+        }
+        let snapshot = sample.find("self.tdma.snapshot()").unwrap();
+        let clock = sample.find("self.now_us()").unwrap();
+        let mapping = sample.find("self.timing.clock_mapping()").unwrap();
+        let evaluation = sample.find("window.evaluate_for_clock(").unwrap();
+        assert!(snapshot < clock && clock < mapping && mapping < evaluation);
         let admission = source
             .split_once("let deadline = if let Some(window) = self.tx_window {")
             .unwrap()
@@ -1429,21 +1358,17 @@ mod tests {
             .split_once("None // Source JOIN/LEAVE")
             .unwrap()
             .0;
+        // The rejection path reuses the captured sample and never takes another.
+        for operation in sampling {
+            assert!(!admission.contains(operation));
+        }
         for operation in [
-            "self.tdma.snapshot()",
-            "self.now_us()",
-            "self.timing.clock_mapping()",
-            "window.evaluate_for_clock(",
             ".record_backend_window_rejection(class, witness)",
             "sync_trace_runtime::observe(",
             "return RadioSendResult {",
         ] {
             assert_eq!(admission.matches(operation).count(), 1);
         }
-        let snapshot = admission.find("self.tdma.snapshot()").unwrap();
-        let clock = admission.find("self.now_us()").unwrap();
-        let mapping = admission.find("self.timing.clock_mapping()").unwrap();
-        let evaluation = admission.find("window.evaluate_for_clock(").unwrap();
         let record = admission.find(".record_backend_window_rejection(").unwrap();
         let observe = admission.find("sync_trace_runtime::observe(").unwrap();
         let reject = admission.find("return RadioSendResult {").unwrap();
@@ -1454,8 +1379,7 @@ mod tests {
                 .collect::<std::string::String>(),
             "returnRadioSendResult{code:-11,disposition:SubmissionDisposition::NotSubmitted,"
         );
-        assert!(snapshot < clock && clock < mapping && mapping < evaluation);
-        assert!(evaluation < record && record < observe && observe < reject);
+        assert!(record < observe && observe < reject);
         assert!(!admission.contains("Stage::BackendWindowRejected"));
         let probe = source.split_once("fn tx_window_valid(&self)").unwrap().1;
         let probe = probe.split_once("fn apply(").unwrap().0;
@@ -1519,11 +1443,7 @@ mod tests {
         let identity = core::str::from_utf8(IDENTITY).unwrap();
         let generated = core::str::from_utf8(GENERATED_IDENTITY).unwrap();
         assert!(identity.starts_with(generated.strip_suffix('\n').unwrap()));
-        let (selected, other) = if cfg!(feature = "guarded-completion-retention") {
-            ("RetainGuardedCompletion", "StrictSoftwareDeadline")
-        } else {
-            ("StrictSoftwareDeadline", "RetainGuardedCompletion")
-        };
+        let (selected, other) = ("RetainGuardedCompletion", "StrictSoftwareDeadline");
         let field = identity.split_once(" completion_policy=").unwrap().1;
         assert_eq!(field.strip_suffix('\n').unwrap(), selected);
         assert!(!identity.contains(other));

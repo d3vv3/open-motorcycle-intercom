@@ -56,21 +56,9 @@ fn main() {
         "identity=bridge-runtime-integration\nversion={}\nsource_sha={}\nsource_state=unqualified-working-tree\nqualification=experimental-not-production-not-rf-qualified\nbackend=live-strict-full-protocol-hardware-unqualified\ncapability=strict-init-external-ingress-published-gate-not-rf-qualification\nradio=actor-owned-activate-stopped\nrf_tx=physical-ticket-wait-pipe0-e7e7e7e7e7\nrf_profile=dpl-2mbps-crc16-noack-channels40-20-60-pipes03\nrf_irq_priority=radio-timer2-timer4-p2-timer0-p3\nrx_validation=pending-delegated-worker\ndeadline_guard=live-same-facade-unqualified\ndeadline_hardware=timer4-1mhz-32bit-cc0-cutoff-cc1-start-cc3-capture\ndeadline_routes=ppi3-radio-disable-group0-dis-ppi4-radio-txen\ndeadline_validation=pending-delegated-worker\nrf_timing=unqualified-no-tx-bench\nusb=cdc-diagnostics-linked-unqualified\ntdma=actor-owned-timer0-checked-window-callbacks\nws=actor-owned-tdma-frame-capture\nclock_origin=shared-timer0\nruntime_clock=shared-timer0\ningress=single-16-mailbox-direct-external-consume\nbridge_rpc=live-single-rendezvous-actual-mutation-results\nasync_wake=actor-signals-rtc1-200us-fallback\nrx_stamp=irq-handling-after-quiescence\n",
         version, sha,
     );
-    if env::var_os("CARGO_FEATURE_EARLY_TIMING_SERVICE").is_some() {
-        metadata.push_str("early_timing_service=EarlyTimingServiceExperimental\n");
-    }
-    if env::var_os("CARGO_FEATURE_SAME_SLOT_AUDIO_REFIT").is_some() {
-        metadata.push_str("same_slot_audio_refit=SameSlotAudioRefitExperimental\n");
-    }
-    if env::var_os("CARGO_FEATURE_NONBLOCKING_BRIDGE_DELIVERY").is_some() {
-        metadata.push_str("nonblocking_bridge_delivery=NonblockingBridgeDeliveryExperimental\n");
-    }
-    if env::var_os("CARGO_FEATURE_UNMASKED_BRIDGE_OWNER").is_some() {
-        metadata.push_str("unmasked_bridge_owner=UnmaskedBridgeOwnerExperimental\n");
-    }
-    if env::var_os("CARGO_FEATURE_ADMISSION_HEADROOM").is_some() {
-        metadata.push_str("admission_headroom=AdmissionHeadroomExperimental\n");
-    }
+    metadata.push_str("nonblocking_bridge_delivery=NonblockingBridgeDeliveryExperimental\n");
+    metadata.push_str("unmasked_bridge_owner=UnmaskedBridgeOwnerExperimental\n");
+    metadata.push_str("admission_headroom=AdmissionHeadroomExperimental\n");
     fs::write(out.join("integration-metadata.txt"), metadata).unwrap();
     // The revision identifies source HEAD, not the bytes of this dirty image.
     let identity = format!(

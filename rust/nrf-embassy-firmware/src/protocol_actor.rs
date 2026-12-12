@@ -11,9 +11,7 @@ use embassy_time::{Duration, with_timeout};
 use nrf_embassy::platform::Platform;
 use nrf_embassy::protocol_runtime::FullProtocolPlatform;
 use nrf_embassy::runtime::{Event, Runtime, Timer};
-use nrf_embassy_firmware::actor_policy::{
-    Capability, TxWindow, due_timing_allowed, early_timing_allowed,
-};
+use nrf_embassy_firmware::actor_policy::{Capability, TxWindow, due_timing_allowed};
 use nrf_embassy_firmware::diagnostics::{ACTOR_PERIOD_US, ActorSnapshot};
 #[cfg(feature = "slot-entry-trace")]
 use nrf_embassy_firmware::slot_entry_trace::{Phase, phase};
@@ -209,7 +207,6 @@ pub(crate) async fn task(mut backend: Backend, mut inbox: transport_mailbox::Act
         phase(Phase::Commands);
         backend.healthy(); // Also runs stopped, far more often than once/second.
         let requests = inbox.take_requests().expect("actor requests");
-        let command_present = requests.command.is_some();
         if let Some(command) = requests.command {
             runtime.handle(
                 Event::Command(command),
@@ -219,12 +216,8 @@ pub(crate) async fn task(mut backend: Backend, mut inbox: transport_mailbox::Act
         if requests.status {
             runtime.request_status(&mut FullProtocolPlatform(&mut backend));
         }
-        // Command events only queue work (including STOP). Skip early TX for
-        // every consumed command so its work executes first. With experimental
-        // opt-in, due TX precedes background awaits; late service always runs.
-        if early_timing_allowed(cfg!(feature = "early-timing-service"), command_present) {
-            service_timing(&mut runtime, &mut backend, &mut inbox).await;
-        }
+        // Command events only queue work (including STOP). Its work executes
+        // before any due TX is serviced; late service always runs.
         #[cfg(feature = "slot-entry-trace")]
         phase(Phase::CommandWork);
         runtime
@@ -268,18 +261,12 @@ pub(crate) async fn task(mut backend: Backend, mut inbox: transport_mailbox::Act
         phase(Phase::RxWork);
         if backend.rf_work {
             backend.rf_work = false;
-            #[cfg(feature = "nonblocking-bridge-delivery")]
-            {
-                backend.rx_outputs = true;
-            }
+            backend.rx_outputs = true;
             runtime
                 .rx_work_handler_async(&mut FullProtocolPlatform(&mut backend))
                 .await
                 .expect("RF protocol arithmetic");
-            #[cfg(feature = "nonblocking-bridge-delivery")]
-            {
-                backend.rx_outputs = false;
-            }
+            backend.rx_outputs = false;
         }
 
         service_due_timing(&mut runtime, &mut backend, &mut inbox).await;

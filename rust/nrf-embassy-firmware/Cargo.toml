@@ -7,19 +7,11 @@ publish = false
 build = "build.rs"
 
 [features]
-default = ["pipeline-trace", "legacy-rtc-timing", "guarded-completion-retention", "nonblocking-bridge-delivery", "rx-blocking-trace", "unmasked-bridge-owner", "reset-diagnostics", "admission-headroom"]
-admission-headroom = []
+default = ["pipeline-trace", "rx-blocking-trace"]
 sync-trace = []
-pipeline-trace = ["sync-trace", "slot-entry-trace", "nrf-embassy/audio-accounting-trace", "reset-diagnostics"]
-reset-diagnostics = []
+pipeline-trace = ["sync-trace", "slot-entry-trace", "nrf-embassy/audio-accounting-trace"]
 slot-entry-trace = []
 rx-blocking-trace = ["embassy-nrf-esb/rx-blocking-trace"]
-legacy-rtc-timing = []
-guarded-completion-retention = []
-early-timing-service = []
-same-slot-audio-refit = ["nrf-embassy/same-slot-audio-refit"]
-nonblocking-bridge-delivery = ["nrf-embassy/detached-bridge-transfer"]
-unmasked-bridge-owner = ["nonblocking-bridge-delivery"]
 
 [workspace]
 resolver = "3"
@@ -45,7 +37,6 @@ embassy-sync = "=0.8.0"
 static_cell = "=2.1.1"
 cortex-m = { version = "=0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "=0.7.5", features = ["set-sp", "set-vtor"] }
-panic-halt = "=1.0.0"
 
 [[bin]]
 name = "nrf-embassy-firmware"

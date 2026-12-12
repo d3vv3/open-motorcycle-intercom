@@ -33,7 +33,6 @@ pub(crate) struct Backend {
     pub(crate) producer: transport_mailbox::Producer,
     pub(crate) ingress_work: bool,
     pub(crate) rf_work: bool,
-    #[cfg(feature = "nonblocking-bridge-delivery")]
     pub(crate) rx_outputs: bool,
     pub(crate) tx_window: Option<TxWindow>,
     #[cfg(feature = "sync-trace")]
@@ -55,7 +54,6 @@ fn rpc_errno(error: Error) -> i32 {
 
 impl Backend {
     async fn call(&mut self, request: Result<Request, i32>) -> i32 {
-        #[cfg(feature = "nonblocking-bridge-delivery")]
         if nrf_embassy_firmware::bridge_delivery::direct_rx(self.rx_outputs, &request) {
             return self.rpc.apply_rx(request);
         }
@@ -259,9 +257,8 @@ impl AdaptivePlatform for Backend {
         self.radio_send_classified_async(packet).await.code
     }
     async fn radio_send_classified_async(&mut self, packet: RadioSend<'_>) -> RadioSendResult {
-        // Decide admission before trace parsing/counter publication in the experiment.
+        // Decide admission before trace parsing/counter publication.
         // Preserve the captured snapshot and sample for rejection witnesses.
-        #[cfg(feature = "admission-headroom")]
         let admission = self.tx_window.map(|window| {
             let snapshot = self.tdma.snapshot();
             let physical_now = self.now_us();
@@ -296,18 +293,8 @@ impl AdaptivePlatform for Backend {
             trace
         };
         let deadline = if let Some(window) = self.tx_window {
-            #[cfg(not(feature = "admission-headroom"))]
-            let snapshot = self.tdma.snapshot();
-            #[cfg(not(feature = "admission-headroom"))]
-            let physical_now = self.now_us();
-            #[cfg(not(feature = "admission-headroom"))]
-            let mapping = self.timing.clock_mapping();
-            #[cfg(not(feature = "admission-headroom"))]
-            let evaluation =
-                window.evaluate_for_clock(snapshot, physical_now, packet.bytes.len(), mapping);
-            #[cfg(feature = "admission-headroom")]
             let (snapshot, physical_now, mapping, evaluation) = admission.expect("captured window");
-            #[cfg(all(feature = "admission-headroom", not(feature = "sync-trace")))]
+            #[cfg(not(feature = "sync-trace"))]
             let _ = (snapshot, physical_now, mapping, window);
             let Ok(deadline) = evaluation.result else {
                 #[cfg(feature = "sync-trace")]

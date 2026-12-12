@@ -58,7 +58,7 @@ python3 tools/migration/nrf_proof.py \
 
 Building inside the crate directory picks up its pinned toolchain.
 Use the default Cargo features; they are the configuration `tools/release/build.py` builds and checks.
-The release check rejects the experimental `early-timing-service` and `same-slot-audio-refit` features.
+The release check also rejects older prebuilt images marked for early timing service or same-slot audio refitting.
 `nrf_proof.py` checks the ELF layout and writes the UF2; it does not prove the firmware boots.
 The application image is `nrf-embassy-firmware.uf2`.
 Both ends need matching LC3 firmware with bridge protocol 6; update the S31 and nRF together.

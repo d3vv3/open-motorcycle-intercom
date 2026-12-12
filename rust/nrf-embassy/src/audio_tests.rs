@@ -229,15 +229,11 @@ fn accounting(r: &Runtime, expected: (u32, u32, u32)) {
 }
 
 #[test]
-fn accounting_layout_is_opt_in_and_refit_still_adds_two_words() {
+fn accounting_layout_is_opt_in() {
     assert_eq!(
         core::mem::size_of::<AudioCounters>(),
         172 + if cfg!(feature = "audio-accounting-trace") {
             12
-        } else {
-            0
-        } + if cfg!(feature = "same-slot-audio-refit") {
-            8
         } else {
             0
         }

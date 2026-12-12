@@ -1763,7 +1763,6 @@ mod tests {
 
     #[test]
     fn actor_queued_runtime_stop_skips_early_tx_and_invalidates_before_late_service() {
-        use crate::actor_policy::early_timing_allowed;
         use crate::timing_clock::ClockProfile;
         use nrf_embassy::platform::{Effect, Integration, Platform, Reply};
         use nrf_embassy::runtime::{Command, CommandKind, Event, Runtime, State};
@@ -1791,10 +1790,7 @@ mod tests {
             }
         }
 
-        for (profile, enabled) in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000]
-            .into_iter()
-            .flat_map(|profile| [false, true].map(|enabled| (profile, enabled)))
-        {
+        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
             let mut model = DrainModel::new(profile);
             let mut engine = model.start(0);
             model.advance(model.registers[0].active.unwrap().deadline);
@@ -1806,28 +1802,18 @@ mod tests {
             };
             assert_eq!(runtime.init(&mut io), 0);
             assert_eq!(runtime.start(&mut io), 0);
-            let command = Some(Command {
+            let command = Command {
                 kind: CommandKind::Stop,
                 generation: 1,
                 talk_channel: 0,
-            });
-            let command_present = command.is_some();
-            if let Some(command) = command {
-                runtime.handle(Event::Command(command), &mut io);
-            }
+            };
+            runtime.handle(Event::Command(command), &mut io);
             // handle only enqueues STOP: the runtime and due TDMA are still live.
             assert_ne!(runtime.snapshot().membership.state, State::Idle);
             assert!(io.engine.snapshot().running);
             assert_eq!(io.engine.snapshot().generation, generation);
             assert!(io.model.registers[0].pending.is_some());
-            let mut emitted = 0;
-            if early_timing_allowed(enabled, command_present) {
-                emitted += service_actor_model(io.model, io.engine);
-            }
-            assert_eq!(emitted, 0);
             assert_eq!(io.model.dispatches, 0);
-            assert!(io.model.registers[0].pending.is_some());
-            assert_eq!(early_timing_allowed(enabled, false), enabled);
             {
                 use core::{
                     future::Future,
@@ -1841,47 +1827,21 @@ mod tests {
             assert_eq!(runtime.snapshot().membership.state, State::Idle);
             assert!(!io.engine.snapshot().running);
             assert_ne!(io.engine.snapshot().generation, generation);
-            emitted += service_actor_model(io.model, io.engine);
-            assert_eq!(emitted, 0);
+            assert_eq!(service_actor_model(io.model, io.engine), 0);
         }
     }
 
     #[test]
-    fn actor_feature_disabled_keeps_due_callback_for_late_service() {
+    fn actor_keeps_due_callback_for_late_service() {
         for profile in [
             crate::timing_clock::ClockProfile::Normalized,
             crate::timing_clock::ClockProfile::LegacyNrfRtc10000,
         ] {
-            for enabled in [false, true] {
-                let mut model = DrainModel::new(profile);
-                let mut engine = model.start(0);
-                model.advance(model.registers[0].active.unwrap().deadline);
-                let early = if crate::actor_policy::early_timing_allowed(enabled, false) {
-                    service_actor_model(&mut model, &mut engine)
-                } else {
-                    0
-                };
-                assert_eq!(early, usize::from(enabled));
-                assert_eq!(model.collections, if enabled { 2 } else { 0 });
-                let late = service_actor_model(&mut model, &mut engine);
-                assert_eq!(late, usize::from(!enabled));
-                assert_eq!(early + late, 1);
-            }
-        }
-    }
-
-    #[test]
-    fn early_timing_policy_requires_opt_in_and_no_pending_command() {
-        for (enabled, command_present, expected) in [
-            (false, false, false),
-            (false, true, false),
-            (true, false, true),
-            (true, true, false),
-        ] {
-            assert_eq!(
-                crate::actor_policy::early_timing_allowed(enabled, command_present),
-                expected
-            );
+            let mut model = DrainModel::new(profile);
+            let mut engine = model.start(0);
+            model.advance(model.registers[0].active.unwrap().deadline);
+            assert_eq!(model.collections, 0);
+            assert_eq!(service_actor_model(&mut model, &mut engine), 1);
         }
     }
 
@@ -1936,37 +1896,17 @@ mod tests {
     }
 
     #[test]
-    fn actor_source_gates_only_early_service_and_keeps_unconditional_late_service() {
+    fn actor_source_keeps_one_unconditional_late_service() {
         let source = include_str!("protocol_actor.rs");
         let actor = source.split("    loop {").nth(1).unwrap();
         let service = "service_timing(&mut runtime, &mut backend, &mut inbox).await;";
-        let early = actor.find(service).unwrap();
-        let late = actor.rfind(service).unwrap();
-        assert_eq!(actor.matches(service).count(), 2);
-        let captured = actor
-            .find("let command_present = requests.command.is_some();")
-            .unwrap();
-        let moved = actor
-            .find("if let Some(command) = requests.command")
-            .unwrap();
-        assert!(captured < moved);
-        let conditional = actor
-            .find("if early_timing_allowed(cfg!(feature = \"early-timing-service\"), command_present) {")
-            .unwrap();
-        assert!(moved < conditional && conditional < early);
-        let after_early = &actor[early + service.len()..];
-        assert!(after_early.trim_start().starts_with('}'));
-        assert!(actor.find("Event::Command(command)").unwrap() < early);
-        assert!(actor.find("if requests.status").unwrap() < early);
-        assert!(early < actor.find("command_work_handler_async").unwrap());
+        let late = actor.find(service).unwrap();
+        assert_eq!(actor.matches(service).count(), 1);
+        assert!(actor.find("Event::Command(command)").unwrap() < late);
+        assert!(actor.find("if requests.status").unwrap() < late);
+        assert!(actor.find("command_work_handler_async").unwrap() < late);
         assert!(actor.find("audio_ingress_work_handler").unwrap() < late);
         assert!(actor[..late].ends_with("}\n\n        "));
-        assert_eq!(
-            actor
-                .matches("cfg!(feature = \"early-timing-service\")")
-                .count(),
-            1
-        );
         assert!(late < actor.find("let now = backend.now_us()").unwrap());
         assert!(late < actor.find("wait(&mut inbox).await").unwrap());
         assert_eq!(source.matches("backend.timing.drain(").count(), 1);

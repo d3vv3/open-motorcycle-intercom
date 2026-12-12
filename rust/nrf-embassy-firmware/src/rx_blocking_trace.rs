@@ -104,7 +104,7 @@ pub fn capture(sequence: u32) -> Publication {
     Publication {
         sequence,
         clock_us,
-        bridge_available: cfg!(feature = "nonblocking-bridge-delivery"),
+        bridge_available: true,
         bridge,
         ..Publication::default()
     }

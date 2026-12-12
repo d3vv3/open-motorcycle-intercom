@@ -417,7 +417,7 @@ async fn writer_task(mut sender: Sender<'static, UsbDriver>) {
                 if send_pipeline(&mut sender, snapshot).await.is_err() {
                     break;
                 }
-                #[cfg(feature = "reset-diagnostics")]
+                // Release the line buffer before the next USB write awaits.
                 {
                     let Ok(line) =
                         DiagnosticLine::reset(crate::reset_diagnostics_runtime::snapshot())

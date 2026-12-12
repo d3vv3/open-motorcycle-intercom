@@ -337,7 +337,7 @@ fn error(error: Error) -> DeadlineGuardError {
 // share nonnesting P2. Only arm enables GROUP0; errors disable pending routes
 // before returning. IRQ may only pend RADIO after releasing the owner loan.
 // Source programming latency and half-wrap stall liveness remain unqualified.
-// With guarded-completion-retention only, the strengthened unsafe obligation is
+// The strengthened unsafe obligation of guarded completion retention is
 // that every successful arm establishes an autonomous current-TX cutoff effective
 // no later than the requested monotonic deadline and maintained until completion
 // disarm, preserving every reached matching expiry, including disarm/restoration
@@ -357,14 +357,7 @@ fn error(error: Error) -> DeadlineGuardError {
 // send outcome. Route-disable and extra clock work may perturb trace timing.
 unsafe impl TxDeadlineGuard for Provider {
     fn completion_policy(&self) -> VendorCompletionPolicy {
-        #[cfg(feature = "guarded-completion-retention")]
-        {
-            VendorCompletionPolicy::RetainGuardedCompletion
-        }
-        #[cfg(not(feature = "guarded-completion-retention"))]
-        {
-            VendorCompletionPolicy::StrictSoftwareDeadline
-        }
+        VendorCompletionPolicy::RetainGuardedCompletion
     }
 
     fn arm(&self, epoch: OperationEpoch, deadline_us: u64) -> Result<(), DeadlineGuardError> {

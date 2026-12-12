@@ -130,7 +130,7 @@ jobs:
         run: cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy/Cargo.toml --all-targets -- -D warnings
 
   nrf-spi-integration:
-    name: nRF52840 Embassy firmware (ELF, UF2, feature matrix)
+    name: nRF52840 Embassy firmware (ELF, UF2)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -147,38 +147,20 @@ jobs:
       - name: Test SPI integration host library
         run: cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib
 
-      - name: Test SPI integration sync trace host library
-        run: cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --features sync-trace
-
-      - name: Test SPI integration pipeline trace host library
-        run: |
-          cargo +1.95.0 test --locked \
-            --manifest-path rust/nrf-embassy-firmware/Cargo.toml \
-            --lib --features pipeline-trace
-
-      - name: Test SPI integration pipeline trace with legacy RTC timing and guarded completion retention
-        run: |
-          cargo +1.95.0 test --locked \
-            --manifest-path rust/nrf-embassy-firmware/Cargo.toml \
-            --lib --features pipeline-trace,legacy-rtc-timing,guarded-completion-retention
-
       - name: Check SPI integration formatting
         run: cargo +1.95.0 fmt --manifest-path rust/nrf-embassy-firmware/Cargo.toml -- --check
 
       - name: Lint SPI integration host library and tests
         run: cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --tests -- -D warnings
 
-      - name: Lint SPI integration sync trace host library and tests
-        run: cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --tests --features sync-trace -- -D warnings
-
-      - name: Build experimental SPI integration ARM ELF
+      - name: Build nRF52840 ARM ELF
         run: cargo +1.95.0 build --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf
 
       - name: Lint SPI integration ARM binary
         run: cargo +1.95.0 clippy --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware -- -D warnings
 
       # Structural checks only; not boot, hardware, or mesh qualification.
-      - name: Validate ELF and convert experimental SPI integration UF2
+      - name: Validate ELF and convert nRF52840 UF2
         run: |
           python3 tools/migration/nrf_proof.py \
             rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware \
@@ -194,84 +176,12 @@ jobs:
           print(validate_uf2(uf2.read_bytes()))
           PY
 
-      - name: Upload experimental SPI integration artifacts
+      - name: Upload nRF52840 artifacts
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: live-protocol-hardware-unqualified
+          name: nrf52840-firmware
           path: |
             rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware
             rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2
           retention-days: 7
           if-no-files-found: error
-
-      # Keep the uploaded default ELF/UF2 together; feature output is separate.
-      - name: Build experimental SPI integration sync trace ARM ELF
-        run: cargo +1.95.0 build --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --features sync-trace --target-dir rust/nrf-embassy-firmware/target-sync-trace
-
-      - name: Lint SPI integration sync trace ARM binary
-        run: cargo +1.95.0 clippy --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features sync-trace --target-dir rust/nrf-embassy-firmware/target-sync-trace -- -D warnings
-
-      # Static legacy timing experiments stay separate from uploaded default artifacts.
-      - name: Check SPI integration legacy RTC timing
-        env:
-          CARGO_TARGET_DIR: rust/nrf-embassy-firmware/target-legacy-rtc-timing
-        run: |
-          cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --features legacy-rtc-timing
-          cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --tests --features legacy-rtc-timing -- -D warnings
-          cargo +1.95.0 build --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features legacy-rtc-timing
-          cargo +1.95.0 clippy --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features legacy-rtc-timing -- -D warnings
-
-      - name: Check SPI integration legacy RTC timing with sync trace
-        env:
-          CARGO_TARGET_DIR: rust/nrf-embassy-firmware/target-legacy-rtc-timing-sync-trace
-        run: |
-          cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --features legacy-rtc-timing,sync-trace
-          cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --tests --features legacy-rtc-timing,sync-trace -- -D warnings
-          cargo +1.95.0 build --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features legacy-rtc-timing,sync-trace
-          cargo +1.95.0 clippy --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features legacy-rtc-timing,sync-trace -- -D warnings
-
-      # Retention experiments cover every trace/timing combination in isolated output.
-      - name: Check SPI integration guarded completion retention
-        env:
-          CARGO_TARGET_DIR: rust/nrf-embassy-firmware/target-guarded-completion-retention
-        run: |
-          cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --features guarded-completion-retention
-          cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --tests --features guarded-completion-retention -- -D warnings
-          cargo +1.95.0 build --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features guarded-completion-retention
-          cargo +1.95.0 clippy --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features guarded-completion-retention -- -D warnings
-
-      - name: Check SPI integration guarded completion retention with sync trace
-        env:
-          CARGO_TARGET_DIR: rust/nrf-embassy-firmware/target-guarded-completion-retention-sync-trace
-        run: |
-          cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --features guarded-completion-retention,sync-trace
-          cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --tests --features guarded-completion-retention,sync-trace -- -D warnings
-          cargo +1.95.0 build --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features guarded-completion-retention,sync-trace
-          cargo +1.95.0 clippy --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features guarded-completion-retention,sync-trace -- -D warnings
-
-      - name: Check SPI integration guarded completion retention with legacy RTC timing
-        env:
-          CARGO_TARGET_DIR: rust/nrf-embassy-firmware/target-guarded-completion-retention-legacy-rtc-timing
-        run: |
-          cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --features guarded-completion-retention,legacy-rtc-timing
-          cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --tests --features guarded-completion-retention,legacy-rtc-timing -- -D warnings
-          cargo +1.95.0 build --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features guarded-completion-retention,legacy-rtc-timing
-          cargo +1.95.0 clippy --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features guarded-completion-retention,legacy-rtc-timing -- -D warnings
-
-      - name: Check SPI integration guarded completion retention with legacy RTC timing and sync trace
-        env:
-          CARGO_TARGET_DIR: rust/nrf-embassy-firmware/target-guarded-completion-retention-legacy-rtc-timing-sync-trace
-        run: |
-          cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --features guarded-completion-retention,legacy-rtc-timing,sync-trace
-          cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --tests --features guarded-completion-retention,legacy-rtc-timing,sync-trace -- -D warnings
-          cargo +1.95.0 build --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features guarded-completion-retention,legacy-rtc-timing,sync-trace
-          cargo +1.95.0 clippy --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware --features guarded-completion-retention,legacy-rtc-timing,sync-trace -- -D warnings
-
-      - name: Build SPI integration pipeline trace ARM ELF with legacy RTC timing and guarded completion retention
-        env:
-          CARGO_TARGET_DIR: rust/nrf-embassy-firmware/target-pipeline-trace-legacy-rtc-timing-guarded-completion-retention
-        run: |
-          cargo +1.95.0 build --locked --release \
-            --manifest-path rust/nrf-embassy-firmware/Cargo.toml \
-            --target thumbv7em-none-eabihf \
-            --features pipeline-trace,legacy-rtc-timing,guarded-completion-retention

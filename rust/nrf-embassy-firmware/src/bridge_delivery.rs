@@ -1,14 +1,14 @@
 //! Shared Bridge owner. All loans end inside synchronous closures.
-//! Default storage masks IRQs. The opt-in ARM owner requires single-core,
-//! cooperative thread-mode execution; IRQ handlers must never enter Bridge.
-//! Host tests retain safe CS storage and do not execute ARM ownership checks.
+//! The ARM owner does not mask IRQs. It requires single-core, cooperative
+//! thread-mode execution; IRQ handlers must never enter Bridge.
+//! Host tests use safe CS storage and do not execute ARM ownership checks.
 use crate::bridge_rpc::{Error, Request, State};
 #[cfg(feature = "rx-blocking-trace")]
 use crate::rx_blocking_trace::{self as trace, Operation};
 use core::cell::RefCell;
-#[cfg(not(all(target_arch = "arm", feature = "unmasked-bridge-owner")))]
+#[cfg(not(target_arch = "arm"))]
 use critical_section::Mutex;
-#[cfg(all(target_arch = "arm", feature = "unmasked-bridge-owner"))]
+#[cfg(target_arch = "arm")]
 use embassy_sync::blocking_mutex::ThreadModeMutex as Mutex;
 use nrf_embassy::bridge::{Bridge, Consumer, Snapshot, TRANSFER_SIZE};
 
@@ -49,7 +49,7 @@ impl Coordinator {
     /// Also check entries that can return without borrowing storage, and lease
     /// access/Drop even after finish. ThreadModeMutex checks storage and its Drop.
     fn check_context(&self) {
-        #[cfg(all(target_arch = "arm", feature = "unmasked-bridge-owner"))]
+        #[cfg(target_arch = "arm")]
         assert!(
             matches!(
                 cortex_m::peripheral::SCB::vect_active(),
@@ -61,11 +61,11 @@ impl Coordinator {
 
     fn with_cell<T>(&self, op: impl FnOnce(&RefCell<Option<Bridge>>) -> T) -> T {
         self.check_context();
-        #[cfg(all(target_arch = "arm", feature = "unmasked-bridge-owner"))]
+        #[cfg(target_arch = "arm")]
         {
             self.bridge.lock(op)
         }
-        #[cfg(not(all(target_arch = "arm", feature = "unmasked-bridge-owner")))]
+        #[cfg(not(target_arch = "arm"))]
         critical_section::with(|cs| op(self.bridge.borrow(cs)))
     }
 

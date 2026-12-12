@@ -84,11 +84,8 @@ pub struct Bridge {
     audio: [Entry; 16],
     control: [Entry; 4],
     state: Snapshot,
-    #[cfg(feature = "detached-bridge-transfer")]
     audio_generation: u64,
-    #[cfg(feature = "detached-bridge-transfer")]
     control_generation: u64,
-    #[cfg(feature = "detached-bridge-transfer")]
     active: Option<Option<(bool, u8, u64)>>,
 }
 
@@ -109,11 +106,8 @@ impl Bridge {
                 delivery_enabled: true,
                 ..Snapshot::default()
             },
-            #[cfg(feature = "detached-bridge-transfer")]
             audio_generation: 0,
-            #[cfg(feature = "detached-bridge-transfer")]
             control_generation: 0,
-            #[cfg(feature = "detached-bridge-transfer")]
             active: None,
         };
         let _ = bridge.send_status(0, 0, 0, 0, -1, 0);
@@ -262,7 +256,6 @@ impl Bridge {
     /// let _ = prepared.bytes();
     /// ```
     pub fn prepare(&mut self) -> Prepared<'_> {
-        #[cfg(feature = "detached-bridge-transfer")]
         assert!(self.active.is_none(), "detached transfer active");
         let selected = if self.state.control_head != self.state.control_tail {
             Some((true, self.control[usize::from(self.state.control_tail)]))
@@ -284,29 +277,22 @@ impl Bridge {
     }
 
     fn invalidate_audio_tail(&mut self) {
-        #[cfg(feature = "detached-bridge-transfer")]
-        {
-            self.audio_generation = self
-                .audio_generation
-                .checked_add(1)
-                .expect("audio identity exhausted");
-        }
+        self.audio_generation = self
+            .audio_generation
+            .checked_add(1)
+            .expect("audio identity exhausted");
     }
 
     fn invalidate_control_tail(&mut self) {
-        #[cfg(feature = "detached-bridge-transfer")]
-        {
-            self.control_generation = self
-                .control_generation
-                .checked_add(1)
-                .expect("control identity exhausted");
-        }
+        self.control_generation = self
+            .control_generation
+            .checked_add(1)
+            .expect("control identity exhausted");
     }
 
     /// Copy only the selected transfer bytes. The rings remain mutable during
     /// DMA. Exactly one detached attempt may be active; its owner must finish or
     /// cancel it (normally via a coordinator's RAII lease).
-    #[cfg(feature = "detached-bridge-transfer")]
     pub fn begin_detached(&mut self) -> Option<[u8; TRANSFER_SIZE]> {
         if self.active.is_some() {
             return None;
@@ -337,12 +323,10 @@ impl Bridge {
     }
 
     /// Cancellation records no attempt and never requeues saved bytes.
-    #[cfg(feature = "detached-bridge-transfer")]
     pub fn cancel_detached(&mut self) {
         assert!(self.active.take().is_some(), "no detached transfer");
     }
 
-    #[cfg(feature = "detached-bridge-transfer")]
     pub fn finish_detached(
         &mut self,
         ok: bool,
@@ -493,16 +477,6 @@ mod tests {
         assert_eq!(bridge.state.tx_seq, 0);
     }
 
-    #[cfg(not(feature = "detached-bridge-transfer"))]
-    #[test]
-    fn default_owner_keeps_original_layout() {
-        assert_eq!(
-            core::mem::size_of::<Bridge>(),
-            core::mem::size_of::<[Entry; 20]>() + core::mem::size_of::<Snapshot>()
-        );
-    }
-
-    #[cfg(feature = "detached-bridge-transfer")]
     mod detached {
         use super::*;
         struct Sink;

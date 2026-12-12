@@ -4,7 +4,7 @@
 //! it does not emulate RTC hardware or its 100 us quantization.
 //! This module selects no packet/wire mode and does not rescale SharedClock,
 //! protocol wall timeouts, radio timestamps, or DMA clocks.
-//! The default-off `legacy-rtc-timing` experiment selects only the fixed boot TDMA mapping.
+//! The legacy ratio is used only for the fixed boot TDMA mapping.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhysicalTime(u64);
@@ -50,12 +50,11 @@ impl ClockProfile {
 
 /// Select the fixed boot mapping with zero physical and timing anchors.
 pub const fn boot_mapping() -> ClockMapping {
-    let profile = if cfg!(feature = "legacy-rtc-timing") {
-        ClockProfile::LegacyNrfRtc10000
-    } else {
-        ClockProfile::Normalized
-    };
-    ClockMapping::new(profile, PhysicalTime::new(0), TimingTime::new(0))
+    ClockMapping::new(
+        ClockProfile::LegacyNrfRtc10000,
+        PhysicalTime::new(0),
+        TimingTime::new(0),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,11 +376,8 @@ mod tests {
 
     #[test]
     fn boot_mapping_selects_fixed_profile_and_zero_anchors() {
-        let (profile, timing_value, physical_ceiling) = if cfg!(feature = "legacy-rtc-timing") {
-            (ClockProfile::LegacyNrfRtc10000, 32_768, 18_311)
-        } else {
-            (ClockProfile::Normalized, 30_000, 20_000)
-        };
+        let (profile, timing_value, physical_ceiling) =
+            (ClockProfile::LegacyNrfRtc10000, 32_768, 18_311);
         let mapping = boot_mapping();
         assert_eq!(mapping.profile(), profile);
         assert_eq!(mapping.physical_anchor(), PhysicalTime::new(0));

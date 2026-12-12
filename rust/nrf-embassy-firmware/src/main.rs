@@ -9,16 +9,12 @@ use embassy_nrf::ppi::Ppi;
 use embassy_nrf::timer::{Frequency as TimerFrequency, Timer as HardwareTimer};
 use embassy_nrf::{bind_interrupts, peripherals, spim, usb};
 use embassy_time::{Duration, Ticker, Timer, with_timeout};
-#[cfg(not(feature = "nonblocking-bridge-delivery"))]
-use nrf_embassy::bridge::Bridge;
 use nrf_embassy::bridge::{Consumer, TRANSFER_SIZE};
 use nrf_embassy::protocol_audio::IngressToken;
 use nrf_embassy::runtime::{Command, CommandKind};
 use nrf_embassy_firmware::cancel::{AbortOperations, GuardedFuture};
 use nrf_embassy_firmware::clock::ClockFault;
 use nrf_embassy_firmware::diagnostics::DiagnosticSnapshot;
-#[cfg(not(feature = "reset-diagnostics"))]
-use panic_halt as _;
 use shared_clock::SharedClock;
 
 mod bridge_rpc_mailbox;
@@ -26,7 +22,6 @@ mod deadline_guard;
 mod protocol_actor;
 mod protocol_backend;
 mod radio_receiver;
-#[cfg(feature = "reset-diagnostics")]
 mod reset_diagnostics_runtime;
 mod shared_clock;
 #[cfg(feature = "sync-trace")]
@@ -225,7 +220,6 @@ async fn main(spawner: Spawner) {
     config.debug = Debug::NotConfigured;
     config.dcdc.reg0_voltage = None;
     let p = embassy_nrf::init(config);
-    #[cfg(feature = "reset-diagnostics")]
     reset_diagnostics_runtime::capture_boot();
     let (timing, clock) =
         timing_backend::initialize(p.TIMER0, p.TIMER1, p.GPIOTE_CH1, p.PPI_CH2, p.P0_02);
@@ -299,7 +293,6 @@ async fn main(spawner: Spawner) {
                 producer,
                 ingress_work: false,
                 rf_work: false,
-                #[cfg(feature = "nonblocking-bridge-delivery")]
                 rx_outputs: false,
                 tx_window: None,
                 #[cfg(feature = "sync-trace")]
@@ -323,10 +316,7 @@ async fn spi_task(
     mut server: bridge_rpc_mailbox::Server,
     clock: SharedClock,
 ) {
-    #[cfg(not(feature = "nonblocking-bridge-delivery"))]
-    let mut bridge = Bridge::new();
     server.mark_bridge_initialized();
-    #[cfg(feature = "nonblocking-bridge-delivery")]
     let bridge = server.coordinator();
     let mut ticker = Ticker::every(Duration::from_millis(2));
     let mut heartbeat = clock_or_halt(clock.now_us());
@@ -353,31 +343,16 @@ async fn spi_task(
             })
             .await
         };
-        #[cfg(not(feature = "nonblocking-bridge-delivery"))]
-        server.execute(&mut bridge).expect("SPI RPC before prepare");
-        #[cfg(feature = "nonblocking-bridge-delivery")]
         server.execute().expect("SPI RPC before begin");
         if !poll_due {
             continue;
         }
         // Captured before Prepared/DMA, never recaptured during consumption.
         let token = producer.capture().expect("SPI capture ingress gate");
-        #[cfg(not(feature = "nonblocking-bridge-delivery"))]
-        let prepared = bridge.prepare();
-        #[cfg(feature = "nonblocking-bridge-delivery")]
         let mut prepared = bridge.begin().expect("unique SPI transfer lease");
-        #[cfg(not(feature = "nonblocking-bridge-delivery"))]
-        let tx = nrf_embassy_firmware::actor_policy::status_tx(
-            prepared.bytes(),
-            protocol_actor::capable(),
-        );
-        #[cfg(not(feature = "nonblocking-bridge-delivery"))]
-        let tx = &tx;
-        #[cfg(feature = "nonblocking-bridge-delivery")]
         if !protocol_actor::capable() {
             *prepared.bytes_mut() = nrf_embassy_firmware::unsupported_status_tx(prepared.bytes());
         }
-        #[cfg(feature = "nonblocking-bridge-delivery")]
         let tx = prepared.bytes();
         let mut rx = [0; TRANSFER_SIZE];
         let selected = SelectedCs::new(&mut cs);
@@ -403,11 +378,6 @@ async fn spi_task(
                 ack: &mut ack,
             },
         );
-        #[cfg(not(feature = "nonblocking-bridge-delivery"))]
-        server
-            .execute(&mut bridge)
-            .expect("SPI RPC after prepared finish");
-        #[cfg(feature = "nonblocking-bridge-delivery")]
         server.execute().expect("SPI RPC after detached finish");
         polls = polls.wrapping_add(1);
         if ok {

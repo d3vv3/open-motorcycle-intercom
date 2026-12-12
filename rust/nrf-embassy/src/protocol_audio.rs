@@ -87,10 +87,6 @@ pub struct AudioCounters {
     pub local_prefit_consumed: u32,
     #[cfg(feature = "audio-accounting-trace")]
     pub local_entries_consumed: u32,
-    #[cfg(feature = "same-slot-audio-refit")]
-    pub same_slot_refit_attempt: u32,
-    #[cfg(feature = "same-slot-audio-refit")]
-    pub same_slot_refit_complete: u32,
 }
 fn inc(x: &mut u32) {
     *x = x.wrapping_add(1);
@@ -1222,52 +1218,6 @@ impl Runtime {
                         )
                         .await;
                     ret = result.code;
-                    #[cfg(feature = "same-slot-audio-refit")]
-                    if !retain_prev1
-                        && result.code == EAGAIN
-                        && result.disposition
-                            == crate::protocol_tx::SubmissionDisposition::NotSubmitted
-                        && b::audio_bundle_parse(&data[..len]).is_some_and(|bundle| {
-                            !bundle.previous1_data.is_empty() || !bundle.previous2_data.is_empty()
-                        })
-                        && p.audio_effect(AudioEffect::SlotRemainingUs)
-                            >= i64::from(reserve) + i64::from(CURRENT_ONLY_AIRTIME_US)
-                    {
-                        // No radio start was possible. Refit only this local copy,
-                        // using the same sequence and the still-live handler window.
-                        // The unchanged packet helper/backend recheck final admission.
-                        while prev2 || prev1 {
-                            if !b::audio_bundle_strip_oldest(&mut data, &mut len) {
-                                valid = false;
-                                break;
-                            }
-                            if prev2 {
-                                prev2 = false;
-                                inc(&mut self.audio_state.counters.prev2_stripped);
-                            } else {
-                                prev1 = false;
-                                inc(&mut self.audio_state.counters.prev1_stripped);
-                            }
-                        }
-                        if valid {
-                            inc(&mut self.audio_state.counters.same_slot_refit_attempt);
-                            ret = self
-                                .tx_send_packet_ex_classified_impl::<ASYNC_SEND>(
-                                    13,
-                                    &data[..len],
-                                    2,
-                                    flags,
-                                    self.membership.node_id,
-                                    seq,
-                                    p,
-                                )
-                                .await
-                                .code;
-                            if ret == 0 {
-                                inc(&mut self.audio_state.counters.same_slot_refit_complete);
-                            }
-                        }
-                    }
                 }
                 if ret == 0 {
                     inc(&mut self.audio_state.counters.bundle_tx);

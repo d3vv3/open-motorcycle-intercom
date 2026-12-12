@@ -7,14 +7,8 @@ use nrf_embassy::protocol_audio::IngressAdmissionGate;
 use nrf_embassy::protocol_tx::{RadioSendResult, SubmissionDisposition};
 use nrf_embassy::tdma::{Snapshot, WorkMetadata};
 
-/// Experimental early service requires opt-in. Command events only enqueue work;
-/// finish that work before servicing due TX, even when the experiment is enabled.
-pub fn early_timing_allowed(enabled: bool, command_present: bool) -> bool {
-    enabled && !command_present
-}
-
 /// A due alarm is serviced at the next phase boundary instead of waiting for the
-/// rest of the pass; the same command-ordering rule as early service applies.
+/// rest of the pass. Command events only enqueue work; finish that work first.
 pub fn due_timing_allowed(command_present: bool, alarm_pending: bool) -> bool {
     alarm_pending && !command_present
 }
@@ -40,11 +34,7 @@ pub fn ingress_boundary_gate(gate: IngressAdmissionGate) -> IngressAdmissionGate
 /// portable C-oracle fitter remain unchanged. With 64 us, passive captures 010-012
 /// still saw radio budget rejects whose shortfall was 1..=60 us (fit-to-submit
 /// software cost exceeded the reserve); 128 us covers that with 2x margin.
-pub const AUDIO_FIT_HEADROOM_US: u32 = if cfg!(feature = "admission-headroom") {
-    128
-} else {
-    0
-};
+pub const AUDIO_FIT_HEADROOM_US: u32 = 128;
 
 pub fn audio_fit_remaining_us(remaining: u32) -> u32 {
     remaining.saturating_sub(AUDIO_FIT_HEADROOM_US)
@@ -670,14 +660,7 @@ mod tests {
             openhelmet_mesh::core::fit_airtime(remaining, 100, 129, 4, 11, Some(&candidates))
         };
         let margin = AUDIO_FIT_HEADROOM_US;
-        assert_eq!(
-            margin,
-            if cfg!(feature = "admission-headroom") {
-                128
-            } else {
-                0
-            }
-        );
+        assert_eq!(margin, 128);
         for (budget, index) in [(533, 2), (725, 1), (917, 0)] {
             assert_eq!(fit(budget), Some(index));
             assert_eq!(

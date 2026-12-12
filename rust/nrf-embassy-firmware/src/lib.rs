@@ -2,9 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub mod actor_policy;
-#[cfg(feature = "nonblocking-bridge-delivery")]
 pub mod bridge_delivery;
-#[cfg(all(test, feature = "nonblocking-bridge-delivery"))]
+#[cfg(test)]
 mod bridge_delivery_actor_tests;
 pub mod bridge_rpc;
 pub mod cancel;
@@ -12,12 +11,9 @@ pub mod clock;
 pub mod deadline;
 pub mod diagnostics;
 pub mod receiver;
-#[cfg(feature = "reset-diagnostics")]
 pub mod reset_diagnostics;
 #[cfg(feature = "rx-blocking-trace")]
 pub mod rx_blocking_trace;
-#[cfg(all(test, feature = "same-slot-audio-refit"))]
-mod same_slot_refit_tests;
 #[cfg(feature = "slot-entry-trace")]
 pub mod slot_entry_trace;
 #[cfg(feature = "sync-trace")]

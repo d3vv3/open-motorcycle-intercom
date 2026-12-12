@@ -44,26 +44,6 @@ fn execute(state: &mut State, bridge: &mut Bridge) {
     state.complete(ticket, result).unwrap();
 }
 
-#[cfg(not(feature = "nonblocking-bridge-delivery"))]
-#[test]
-fn default_delivery_waits_for_server_after_borrowed_transfer() {
-    let mut state = ready();
-    let mut bridge = Bridge::new();
-    let before = bridge.snapshot();
-    let ticket = {
-        let _prepared = bridge.prepare();
-        let ticket = state
-            .reserve(Request::audio_bundle(3, &audio()).unwrap())
-            .unwrap();
-        assert_eq!(state.take_result(ticket), Ok(None));
-        ticket
-    };
-    assert_eq!(bridge.snapshot(), before);
-    execute(&mut state, &mut bridge);
-    assert_eq!(state.take_result(ticket), Ok(Some(0)));
-    assert_eq!(bridge.snapshot().audio_head, 1);
-}
-
 #[test]
 fn initialization_is_unique_and_snapshots_are_readonly_copies() {
     let mut state = State::inactive();
