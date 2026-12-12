@@ -92,7 +92,7 @@ jobs:
       - name: Compile shared wire headers
         run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. -fsyntax-only tests/c/wire_headers_compile.c
 
-      - name: Run shared mesh core tests
+      - name: Run ESP mesh core tests
         run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. -Ishared components/mesh/mesh_core.c tests/c/mesh_core_test.c -o /tmp/mesh_core_test && /tmp/mesh_core_test
 
       - name: Run CPU profile metrics tests

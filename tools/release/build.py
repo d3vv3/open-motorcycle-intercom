@@ -384,7 +384,7 @@ def cargo_nrf(scratch: Path, version: str, sha: str) -> None:
     rustc = subprocess.run(["rustc", "-vV"], cwd=crate, env=env, check=True, capture_output=True, text=True).stdout
     (scratch / "provenance/rustc-version.txt").write_text(rustc)
     shutil.copyfile(crate.parent / "Cargo.lock", scratch / "provenance/Cargo.lock")
-    elf = required(scratch / "nrf-target" / NRF_TARGET / "release/nrf-embassy-firmware")
+    elf = required(scratch / "nrf-target" / NRF_TARGET / "release/openhelmet-firmware")
     (scratch / "nrf").mkdir()
     (scratch / "nrf/firmware.elf").write_bytes(elf)
     (scratch / "nrf/firmware.uf2").write_bytes(nrf_uf2.elf_to_uf2(elf))

@@ -48,28 +48,13 @@ pub enum TxLaunch {
     Scheduled,
 }
 
-/// Provider contract used to evaluate a normally completed current transmission.
-/// Neither variant qualifies RF timing or diagnostic capture data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompletionPolicy {
-    /// Service at or after the software deadline times out even with completion.
-    StrictSoftwareDeadline,
-    /// Retain current normal completion under the strengthened unsafe provider
-    /// contract, unless matching expiry or a clock/reset/restoration fault wins.
-    RetainGuardedCompletion,
-}
-
 /// Optional static deadline resource owner, not an arbitrary safe callback.
 ///
 /// # Safety
 /// Implementors must uniquely own their timer/PPI capabilities, bound to the
 /// SAME unique RADIO consumed by this facade, initially disarmed at attachment.
 /// Only the bound RADIO TXEN and DISABLE tasks may be written through owned
-/// hardware PPI; raw task endpoints must remain private to the guard. The bound
-/// RADIO EVENTS_END address may also be used solely as a PPI EEP to capture an
-/// owned TIMER for diagnostics. This grants no event register clear, read/modify,
-/// shared RADIO access, or competing owner. The diagnostic owner must always be
-/// the same provider bound to that RADIO; no callback registration is permitted.
+/// hardware PPI; raw task endpoints must remain private to the guard.
 /// The monotonic microsecond domain must match begin's `now_us`.
 /// State must be single-core ISR-safe using critical sections/atomics (`Sync`).
 /// EVERY hook, including arm/disarm before activation, must NEVER synchronously
@@ -89,20 +74,13 @@ pub enum CompletionPolicy {
 /// particular, launch must not enable a group disabled by the deadline). An Err
 /// must synchronously disable every pending launch route before returning;
 /// the facade additionally disarms before stopping hardware and releasing claims.
-/// A provider opting into RetainGuardedCompletion additionally guarantees that
-/// each successful arm establishes an autonomous current-TX cutoff effective no
+/// Each successful arm establishes an autonomous current-TX cutoff effective no
 /// later than the requested monotonic deadline, maintained until completion
 /// disarm. Every reached matching expiry must be observable and preserved,
 /// including expiry racing completion disarm or restoration. This is an unsafe
 /// provider obligation, not hardware qualification supplied by this facade.
 pub unsafe trait TxDeadlineGuard: Sync {
     fn arm(&self, epoch: OperationEpoch, deadline_us: u64) -> Result<(), DeadlineGuardError>;
-    /// Bounded, static capability declaration, queried once after successful arm
-    /// and before driver launch. All hook no-reentry obligations apply. Must not
-    /// mutate resources, expiry, launch gating or owner state.
-    fn completion_policy(&self) -> CompletionPolicy {
-        CompletionPolicy::StrictSoftwareDeadline
-    }
     fn launch(&self, _epoch: OperationEpoch) -> Result<TxLaunch, DeadlineGuardError> {
         Ok(TxLaunch::Cpu)
     }
@@ -133,7 +111,7 @@ fn arm_before_launch<R>(
 ) -> Result<R, TxFault> {
     let armed = if let Some(provider) = provider {
         provider.arm(epoch, deadline_us).map_err(guard_fault)?;
-        GuardArm(provider.completion_policy() == CompletionPolicy::RetainGuardedCompletion)
+        GuardArm(true)
     } else {
         GuardArm(false)
     };
@@ -1251,7 +1229,7 @@ impl<const N: usize, const SIZE: usize> Esb<N, SIZE> {
 /// Neither Send nor Sync: keep the ticket in its creating task, not IRQ handlers.
 ///
 /// ```compile_fail
-/// use embassy_nrf_esb::SendTicket;
+/// use openhelmet_radio::SendTicket;
 /// fn require_send() {
 ///     fn assert_send<S: Send>() {}
 ///     assert_send::<SendTicket<'static, 4, 256>>();
@@ -1259,7 +1237,7 @@ impl<const N: usize, const SIZE: usize> Esb<N, SIZE> {
 /// ```
 ///
 /// ```compile_fail
-/// use embassy_nrf_esb::SendTicket;
+/// use openhelmet_radio::SendTicket;
 /// fn require_sync() {
 ///     fn assert_sync<S: Sync>() {}
 ///     assert_sync::<SendTicket<'static, 4, 256>>();
@@ -1305,7 +1283,7 @@ impl<const N: usize, const SIZE: usize> SendTicket<'_, N, SIZE> {
     /// hard deadline guarantee. Notifications may be spurious; poll checks epochs.
     ///
     /// ```compile_fail
-    /// use embassy_nrf_esb::SendTicket;
+    /// use openhelmet_radio::SendTicket;
     /// fn require_send(ticket: SendTicket<'_, 4, 256>) {
     ///     fn assert_send<S: Send>(_: S) {}
     ///     assert_send(ticket.wait(|| 0));
@@ -1313,7 +1291,7 @@ impl<const N: usize, const SIZE: usize> SendTicket<'_, N, SIZE> {
     /// ```
     ///
     /// ```compile_fail
-    /// use embassy_nrf_esb::SendTicket;
+    /// use openhelmet_radio::SendTicket;
     /// fn require_sync(ticket: SendTicket<'_, 4, 256>) {
     ///     fn assert_sync<S: Sync>(_: S) {}
     ///     assert_sync(ticket.wait(|| 0));
@@ -1365,9 +1343,9 @@ mod tests {
     extern crate std;
 
     use super::{
-        CompletionPolicy, Control, DeadlineGuardError, OperationEpoch, SEND_DEADLINE_US,
-        TxDeadlineGuard, TxFault, TxLaunch, TxOutcome, arm_before_launch, disarm_before_restore,
-        disarm_completion, finalize_after_restore, guard_expired, restore_current, ticket_finished,
+        Control, DeadlineGuardError, OperationEpoch, SEND_DEADLINE_US, TxDeadlineGuard, TxFault,
+        TxLaunch, TxOutcome, arm_before_launch, disarm_before_restore, disarm_completion,
+        finalize_after_restore, guard_expired, restore_current, ticket_finished,
         with_thread_context,
     };
     use super::{TxCompletionOrigin, TxReport, observe_tx_event};
@@ -1872,7 +1850,7 @@ mod tests {
         let epoch = control.begin(100);
         let deadline = control.active.as_ref().unwrap().deadline_us;
         arm_before_launch(Some(&guard), epoch, deadline, |armed| {
-            assert!(!armed.0);
+            assert!(armed.0);
             let mut state = guard.0.lock().unwrap();
             assert_eq!(state.epoch, Some(epoch));
             assert_eq!(state.deadline, 100 + SEND_DEADLINE_US);
@@ -2119,32 +2097,6 @@ mod tests {
         }
     }
 
-    struct RetainingGuard(FakeGuard);
-
-    // SAFETY: software-only orchestration model with independent Mutex state.
-    // The modeled contract is not evidence of autonomous physical cutoff timing.
-    unsafe impl TxDeadlineGuard for RetainingGuard {
-        fn arm(&self, epoch: OperationEpoch, deadline_us: u64) -> Result<(), DeadlineGuardError> {
-            self.0.arm(epoch, deadline_us)
-        }
-        fn completion_policy(&self) -> CompletionPolicy {
-            self.0.0.lock().unwrap().calls.push("policy");
-            CompletionPolicy::RetainGuardedCompletion
-        }
-        fn launch(&self, epoch: OperationEpoch) -> Result<TxLaunch, DeadlineGuardError> {
-            self.0.launch(epoch)
-        }
-        fn disarm(&self) {
-            self.0.disarm();
-        }
-        fn expired(&self, epoch: OperationEpoch) -> bool {
-            self.0.expired(epoch)
-        }
-        fn on_interrupt(&self) {
-            self.0.on_interrupt();
-        }
-    }
-
     fn arm_flight(
         control: &mut Control,
         provider: Option<&dyn TxDeadlineGuard>,
@@ -2180,7 +2132,7 @@ mod tests {
             TxCompletionOrigin::TaskService,
         ] {
             for now in [499, 500, 501, 10_000] {
-                let guard = RetainingGuard(FakeGuard::default());
+                let guard = FakeGuard::default();
                 let mut control = Control::new();
                 let epoch = control.begin_until(100, 500);
                 assert!(
@@ -2198,7 +2150,7 @@ mod tests {
                         .unwrap()
                         .guarded_completion_retention
                 );
-                assert_eq!(guard.0.0.lock().unwrap().calls, ["arm", "policy"]);
+                assert_eq!(guard.0.lock().unwrap().calls, ["arm"]);
                 complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
                 assert_eq!(control.evaluate(now), TxOutcome::PhysicalComplete);
                 // Model the unchanged service restoration and final expiry query.
@@ -2208,26 +2160,22 @@ mod tests {
                 let report = control.finish(TxOutcome::PhysicalComplete);
                 assert_eq!(report.epoch, epoch);
                 assert_eq!(
-                    guard.0.0.lock().unwrap().calls,
-                    [
-                        "arm", "policy", "expired", "disarm", "expired", "disarm", "expired",
-                    ]
+                    guard.0.lock().unwrap().calls,
+                    ["arm", "expired", "disarm", "expired", "disarm", "expired",]
                 );
             }
         }
     }
 
     #[test]
-    fn absent_default_and_unarmed_providers_cannot_authorize_late_completion() {
+    fn absent_and_unarmed_providers_cannot_authorize_late_completion() {
         for origin in [
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
         ] {
-            let strict = FakeGuard::default();
-            let retaining = RetainingGuard(FakeGuard::default());
+            let retaining = FakeGuard::default();
             for (provider, armed) in [
                 (None, true),
-                (Some(&strict as &dyn TxDeadlineGuard), true),
                 (Some(&retaining as &dyn TxDeadlineGuard), false),
             ] {
                 let mut control = Control::new();
@@ -2251,10 +2199,6 @@ mod tests {
                 assert_eq!(control.evaluate(501), TxOutcome::Fault(TxFault::TimedOut));
             }
         }
-        assert_eq!(
-            FakeGuard::default().completion_policy(),
-            CompletionPolicy::StrictSoftwareDeadline
-        );
     }
 
     #[test]
@@ -2270,12 +2214,12 @@ mod tests {
                 None,
             ] {
                 for expired_after_restore in [false, true] {
-                    let guard = RetainingGuard(FakeGuard::default());
+                    let guard = FakeGuard::default();
                     let mut control = Control::new();
                     let epoch = control.begin_until(100, 500);
                     arm_flight(&mut control, Some(&guard)).unwrap();
                     {
-                        let mut state = guard.0.0.lock().unwrap();
+                        let mut state = guard.0.lock().unwrap();
                         state
                             .expiry_samples
                             .extend([false, false, expired_after_restore]);
@@ -2301,10 +2245,8 @@ mod tests {
                     assert!(control.active.is_none());
                     assert_eq!(control.report(epoch), report);
                     assert_eq!(
-                        guard.0.0.lock().unwrap().calls,
-                        [
-                            "arm", "policy", "expired", "disarm", "expired", "disarm", "expired",
-                        ]
+                        guard.0.lock().unwrap().calls,
+                        ["arm", "expired", "disarm", "expired", "disarm", "expired",]
                     );
                 }
             }
@@ -2317,16 +2259,15 @@ mod tests {
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
         ] {
-            let guard = FakeGuard::default();
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
-            arm_flight(&mut control, Some(&guard)).unwrap();
-            complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
+            arm_flight(&mut control, None).unwrap();
+            complete_flight(&mut control, None, origin, StopOutcome::Normal);
             let proposed = control.evaluate(500);
             assert_eq!(proposed, TxOutcome::Fault(TxFault::TimedOut));
-            let restored = disarm_before_restore(Some(&guard), || None);
+            let restored = disarm_before_restore(None, || None);
             let flight = control.active.as_mut().unwrap();
-            let expired = flight.query_expiry(Some(&guard));
+            let expired = flight.query_expiry(None);
             let outcome =
                 finalize_after_restore(proposed, restored, expired || flight.guard_expired);
             let report = control.finish(outcome);
@@ -2337,14 +2278,14 @@ mod tests {
     }
 
     #[test]
-    fn failed_opt_in_arm_never_queries_policy_or_grants_a_witness() {
+    fn failed_arm_never_grants_a_witness() {
         for error in [
             DeadlineGuardError::Unavailable,
             DeadlineGuardError::Expired,
             DeadlineGuardError::HardwareFault,
         ] {
-            let guard = RetainingGuard(FakeGuard::default());
-            guard.0.0.lock().unwrap().error = Some(error);
+            let guard = FakeGuard::default();
+            guard.0.lock().unwrap().error = Some(error);
             let mut control = Control::new();
             control.begin_until(100, 500);
             assert_eq!(
@@ -2358,7 +2299,7 @@ mod tests {
                     .unwrap()
                     .guarded_completion_retention
             );
-            assert_eq!(guard.0.0.lock().unwrap().calls, ["arm"]);
+            assert_eq!(guard.0.lock().unwrap().calls, ["arm"]);
             disarm_before_restore(Some(&guard), || {});
             assert_eq!(
                 control
@@ -2372,7 +2313,7 @@ mod tests {
     #[test]
     fn opted_in_flight_still_requires_current_normal_completion() {
         for evidence in 0..3 {
-            let guard = RetainingGuard(FakeGuard::default());
+            let guard = FakeGuard::default();
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
@@ -2400,7 +2341,7 @@ mod tests {
     }
 
     #[test]
-    fn opted_in_expiry_at_each_existing_query_and_disarm_race_overrides_completion() {
+    fn expiry_at_each_existing_query_and_disarm_race_overrides_completion() {
         for origin in [
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
@@ -2410,11 +2351,11 @@ mod tests {
                 [false, true, false],
                 [false, false, true],
             ] {
-                let guard = RetainingGuard(FakeGuard::default());
+                let guard = FakeGuard::default();
                 let mut control = Control::new();
                 control.begin_until(100, 500);
                 arm_flight(&mut control, Some(&guard)).unwrap();
-                guard.0.0.lock().unwrap().expiry_samples.extend(samples);
+                guard.0.lock().unwrap().expiry_samples.extend(samples);
                 complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
                 let tentative = control.evaluate(500);
                 assert_eq!(
@@ -2436,11 +2377,11 @@ mod tests {
                     TxOutcome::Fault(TxFault::Deadline)
                 );
             }
-            let guard = RetainingGuard(FakeGuard::default());
+            let guard = FakeGuard::default();
             let mut control = Control::new();
             control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
-            guard.0.0.lock().unwrap().expire_on_disarm = true;
+            guard.0.lock().unwrap().expire_on_disarm = true;
             complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
             assert_eq!(control.evaluate(500), TxOutcome::Fault(TxFault::Deadline));
         }
@@ -2449,7 +2390,7 @@ mod tests {
     #[test]
     fn retention_preserves_reset_clock_faults_and_new_flight_starts_strict() {
         for fault in [TxFault::PowerCycled, TxFault::ClockRegressed] {
-            let guard = RetainingGuard(FakeGuard::default());
+            let guard = FakeGuard::default();
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
@@ -2497,7 +2438,7 @@ mod tests {
 
     #[test]
     fn successful_arm_with_failed_launch_finishes_fault_and_never_returns_ticket() {
-        let guard = RetainingGuard(FakeGuard::default());
+        let guard = FakeGuard::default();
         let mut control = Control::new();
         let epoch = control.begin_until(100, 500);
         let flight = control.active.as_mut().unwrap();

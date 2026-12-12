@@ -9,7 +9,7 @@ use core::cell::RefCell;
 use critical_section::Mutex;
 #[cfg(target_arch = "arm")]
 use embassy_sync::blocking_mutex::ThreadModeMutex as Mutex;
-use nrf_embassy::bridge::{Bridge, Consumer, Snapshot, TRANSFER_SIZE};
+use openhelmet_protocol::bridge::{Bridge, Consumer, Snapshot, TRANSFER_SIZE};
 
 /// Common routing for runtime, membership, audio and adaptive-status outputs.
 pub fn direct_rx(rx_outputs: bool, request: &Result<Request, i32>) -> bool {
@@ -365,10 +365,13 @@ mod tests {
         assert_eq!(rpc.take_result(ticket), Ok(None));
         assert!(owner.execute(&mut rpc).unwrap());
         assert_eq!(rpc.take_result(ticket), Ok(Some(0)));
-        assert_eq!(owner.apply(Ok(audio(8))), nrf_embassy::bridge::EAGAIN);
+        assert_eq!(
+            owner.apply(Ok(audio(8))),
+            openhelmet_protocol::bridge::EAGAIN
+        );
         assert_eq!(
             owner.apply(Request::audio_bundle(8, &[0])),
-            nrf_embassy::bridge::EINVAL
+            openhelmet_protocol::bridge::EINVAL
         );
         assert_eq!(service(&owner, &mut rpc, Request::Delivery(true)), 0);
         assert_eq!(owner.apply(Ok(audio(9))), 0);

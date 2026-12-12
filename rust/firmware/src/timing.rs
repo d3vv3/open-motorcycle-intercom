@@ -1,6 +1,6 @@
 //! Pure policies shared by the TIMER0 adapter and host models.
 
-use nrf_embassy::tdma::{TimerKind, WorkKind};
+use openhelmet_protocol::tdma::{TimerKind, WorkKind};
 
 use crate::timing_clock::{ClockError, ClockMapping, PhysicalTime, TimingTime};
 
@@ -758,7 +758,7 @@ mod tests {
         clock_samples: u32,
         hint: Option<i64>,
     }
-    impl nrf_embassy::tdma::Clock for AbsoluteModel {
+    impl openhelmet_protocol::tdma::Clock for AbsoluteModel {
         fn now_us(&mut self) -> i64 {
             let now = i64::from(self.clock_samples) * 100;
             self.clock_samples += 1;
@@ -768,7 +768,7 @@ mod tests {
             0
         }
     }
-    impl nrf_embassy::tdma::Timers for AbsoluteModel {
+    impl openhelmet_protocol::tdma::Timers for AbsoluteModel {
         fn init_timer(&mut self, kind: TimerKind) {
             self.cancel_timer(kind);
         }
@@ -785,14 +785,14 @@ mod tests {
             self.registers.reset_arm();
         }
     }
-    impl nrf_embassy::tdma::WorkQueue for AbsoluteModel {
+    impl openhelmet_protocol::tdma::WorkQueue for AbsoluteModel {
         fn init_work(&mut self, _kind: WorkKind) {}
         fn submit_work(&mut self, _kind: WorkKind) -> i32 {
             1
         }
         fn cancel_work(&mut self, _kind: WorkKind) {}
     }
-    impl nrf_embassy::tdma::WsCapture for AbsoluteModel {
+    impl openhelmet_protocol::tdma::WsCapture for AbsoluteModel {
         fn capture_ws(&mut self) -> Option<u32> {
             None
         }
@@ -800,7 +800,7 @@ mod tests {
             None
         }
     }
-    impl nrf_embassy::tdma::Callbacks for AbsoluteModel {
+    impl openhelmet_protocol::tdma::Callbacks for AbsoluteModel {
         fn slot_callback(&mut self, _slot: u8, _frame: u32) {}
         fn control_callback(&mut self, _frame: u32) {}
     }
@@ -812,7 +812,7 @@ mod tests {
             clock_samples: 0,
             hint: None,
         };
-        let mut tdma = nrf_embassy::tdma::Tdma::new();
+        let mut tdma = openhelmet_protocol::tdma::Tdma::new();
         tdma.init(&mut model);
         tdma.start(0, false, &mut model).unwrap();
         assert_eq!(model.clock_samples, 2);
@@ -821,15 +821,20 @@ mod tests {
         assert_eq!(model.registers.cc, 20_000);
         assert_eq!(model.registers.allocations, 1);
         for hint in [100, 0] {
-            nrf_embassy::tdma::Timers::arm_timer_at(&mut model, TimerKind::Frame, 20_000, hint);
+            openhelmet_protocol::tdma::Timers::arm_timer_at(
+                &mut model,
+                TimerKind::Frame,
+                20_000,
+                hint,
+            );
             assert_eq!(model.registers.active.unwrap().deadline, 20_000);
             assert_eq!(model.registers.cc, 20_000);
         }
         assert_eq!(model.registers.allocations, 3);
     }
 
-    fn source_mapping(profile: crate::timing_clock::ClockProfile) -> ClockMapping {
-        ClockMapping::new(profile, PhysicalTime::new(0), TimingTime::new(0))
+    fn source_mapping() -> ClockMapping {
+        ClockMapping::new(PhysicalTime::new(0), TimingTime::new(0))
     }
 
     fn mapped_record(
@@ -860,21 +865,21 @@ mod tests {
         mapping: ClockMapping,
     }
 
-    impl nrf_embassy::tdma::Clock for DefaultSourceClockModel {
+    impl openhelmet_protocol::tdma::Clock for DefaultSourceClockModel {
         fn now_us(&mut self) -> i64 {
-            let physical = nrf_embassy::tdma::Clock::now_us(&mut self.inner);
+            let physical = openhelmet_protocol::tdma::Clock::now_us(&mut self.inner);
             self.mapping
                 .timing_at(PhysicalTime::new(physical as u64))
                 .unwrap()
                 .value()
         }
         fn uptime_ms(&mut self) -> u32 {
-            nrf_embassy::tdma::Clock::uptime_ms(&mut self.inner)
+            openhelmet_protocol::tdma::Clock::uptime_ms(&mut self.inner)
         }
     }
-    impl nrf_embassy::tdma::Timers for DefaultSourceClockModel {
+    impl openhelmet_protocol::tdma::Timers for DefaultSourceClockModel {
         fn init_timer(&mut self, kind: TimerKind) {
-            nrf_embassy::tdma::Timers::init_timer(&mut self.inner, kind);
+            openhelmet_protocol::tdma::Timers::init_timer(&mut self.inner, kind);
         }
         fn arm_timer(&mut self, _kind: TimerKind, _delay: i64) {
             panic!("source model must use absolute targets");
@@ -900,53 +905,50 @@ mod tests {
             );
         }
         fn cancel_timer(&mut self, kind: TimerKind) {
-            nrf_embassy::tdma::Timers::cancel_timer(&mut self.inner, kind);
+            openhelmet_protocol::tdma::Timers::cancel_timer(&mut self.inner, kind);
         }
     }
-    impl nrf_embassy::tdma::WorkQueue for DefaultSourceClockModel {
+    impl openhelmet_protocol::tdma::WorkQueue for DefaultSourceClockModel {
         fn init_work(&mut self, kind: WorkKind) {
-            nrf_embassy::tdma::WorkQueue::init_work(&mut self.inner, kind);
+            openhelmet_protocol::tdma::WorkQueue::init_work(&mut self.inner, kind);
         }
         fn submit_work(&mut self, kind: WorkKind) -> i32 {
-            nrf_embassy::tdma::WorkQueue::submit_work(&mut self.inner, kind)
+            openhelmet_protocol::tdma::WorkQueue::submit_work(&mut self.inner, kind)
         }
         fn cancel_work(&mut self, kind: WorkKind) {
-            nrf_embassy::tdma::WorkQueue::cancel_work(&mut self.inner, kind);
+            openhelmet_protocol::tdma::WorkQueue::cancel_work(&mut self.inner, kind);
         }
     }
-    impl nrf_embassy::tdma::WsCapture for DefaultSourceClockModel {
+    impl openhelmet_protocol::tdma::WsCapture for DefaultSourceClockModel {
         fn capture_ws(&mut self) -> Option<u32> {
-            nrf_embassy::tdma::WsCapture::capture_ws(&mut self.inner)
+            openhelmet_protocol::tdma::WsCapture::capture_ws(&mut self.inner)
         }
         fn sample_ws(&mut self, frame: u32, edges: u32) -> Option<i32> {
-            nrf_embassy::tdma::WsCapture::sample_ws(&mut self.inner, frame, edges)
+            openhelmet_protocol::tdma::WsCapture::sample_ws(&mut self.inner, frame, edges)
         }
     }
-    impl nrf_embassy::tdma::Callbacks for DefaultSourceClockModel {
+    impl openhelmet_protocol::tdma::Callbacks for DefaultSourceClockModel {
         fn slot_callback(&mut self, slot: u8, frame: u32) {
-            nrf_embassy::tdma::Callbacks::slot_callback(&mut self.inner, slot, frame);
+            openhelmet_protocol::tdma::Callbacks::slot_callback(&mut self.inner, slot, frame);
         }
         fn control_callback(&mut self, frame: u32) {
-            nrf_embassy::tdma::Callbacks::control_callback(&mut self.inner, frame);
+            openhelmet_protocol::tdma::Callbacks::control_callback(&mut self.inner, frame);
         }
     }
 
     #[test]
     fn mapped_core_start_uses_absolute_target_and_fresh_physical_sample() {
-        use crate::timing_clock::ClockProfile;
-        for (profile, expected, hint) in [
-            (ClockProfile::Normalized, 20_000, 19_900),
-            (ClockProfile::LegacyNrfRtc10000, 18_311, 19_891),
-        ] {
+        {
+            let (expected, hint) = (18_311, 19_891);
             let mut model = DefaultSourceClockModel {
                 inner: AbsoluteModel {
                     registers: absolute_registers(200),
                     clock_samples: 0,
                     hint: None,
                 },
-                mapping: source_mapping(profile),
+                mapping: source_mapping(),
             };
-            let mut tdma = nrf_embassy::tdma::Tdma::new();
+            let mut tdma = openhelmet_protocol::tdma::Tdma::new();
             tdma.init(&mut model);
             tdma.start(0, false, &mut model).unwrap();
             assert_eq!(model.inner.clock_samples, 2);
@@ -955,21 +957,15 @@ mod tests {
             assert_eq!(model.inner.registers.cc, expected as u32);
             assert_eq!(model.inner.registers.allocations, 1);
             // A physical RF end at 20 ms remains distinct from the legacy alarm.
-            assert_eq!(
-                20_000 - expected,
-                if expected == 20_000 { 0 } else { 1_689 }
-            );
+            assert_eq!(20_000 - expected, 1_689);
         }
     }
 
     #[test]
     fn mapped_slot_and_control_keep_actual_due_physical_targets() {
-        use crate::timing_clock::ClockProfile;
-        for (profile, control) in [
-            (ClockProfile::Normalized, 16_000),
-            (ClockProfile::LegacyNrfRtc10000, 14_649),
-        ] {
-            let mapping = source_mapping(profile);
+        {
+            let control = 14_649;
+            let mapping = source_mapping();
             for (now, target, expected, result) in [
                 (0, 0, 0, Programmed::Pending),
                 (100, 16_000, control, Programmed::Enabled),
@@ -981,7 +977,7 @@ mod tests {
                 assert_eq!(registers.callbacks, 0);
             }
         }
-        let mapping = source_mapping(ClockProfile::LegacyNrfRtc10000);
+        let mapping = source_mapping();
         assert_eq!(
             mapping
                 .timing_at(PhysicalTime::new(15_000))
@@ -997,11 +993,9 @@ mod tests {
 
     #[test]
     fn mapped_signed_anchors_only_fall_back_for_proven_before_anchor_due() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
+        {
             for anchor in [5_000, -5_000] {
-                let mapping =
-                    ClockMapping::new(profile, PhysicalTime::new(1_000), TimingTime::new(anchor));
+                let mapping = ClockMapping::new(PhysicalTime::new(1_000), TimingTime::new(anchor));
                 for (target, expected) in [(anchor - 1_000, 1_100), (anchor, 1_000)] {
                     let mut registers = absolute_registers(1_100);
                     let record =
@@ -1043,34 +1037,25 @@ mod tests {
 
     #[test]
     fn mapped_current_faults_and_negative_physical_now_precede_epoch_allocation() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let anchored =
-                ClockMapping::new(profile, PhysicalTime::new(1_000), TimingTime::new(5_000));
+        {
+            let anchored = ClockMapping::new(PhysicalTime::new(1_000), TimingTime::new(5_000));
             assert_failed_mapped_arm(999, 4_000, anchored, ArmResult::MappingFault);
-            let overflow =
-                ClockMapping::new(profile, PhysicalTime::new(0), TimingTime::new(i64::MAX));
+            let overflow = ClockMapping::new(PhysicalTime::new(0), TimingTime::new(i64::MAX));
             assert_failed_mapped_arm(1, i64::MIN, overflow, ArmResult::MappingFault);
-            assert_failed_mapped_arm(-1, 0, source_mapping(profile), ArmResult::InvalidDeadline);
+            assert_failed_mapped_arm(-1, 0, source_mapping(), ArmResult::InvalidDeadline);
         }
-        assert_failed_mapped_arm(
-            i64::MAX,
-            0,
-            source_mapping(ClockProfile::LegacyNrfRtc10000),
-            ArmResult::MappingFault,
-        );
+        assert_failed_mapped_arm(i64::MAX, 0, source_mapping(), ArmResult::MappingFault);
     }
 
     #[test]
     fn mapped_half_range_guard_uses_physical_gap_after_ceiling() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mapping = source_mapping(profile);
+        {
+            let mapping = source_mapping();
             let now = 123;
             for gap in [HALF_RANGE_US - 1, HALF_RANGE_US] {
                 let physical_target = now + gap;
                 // First timing unit strictly above the preceding physical tick
-                // inverts to this exact physical tick under either profile.
+                // inverts to this exact physical tick.
                 let target = mapping
                     .timing_at(PhysicalTime::new((physical_target - 1) as u64))
                     .unwrap()
@@ -1088,7 +1073,7 @@ mod tests {
                     let record =
                         mapped_record(&mut registers, target, mapping, Programmed::Enabled);
                     assert_eq!(record.deadline, physical_target);
-                    if profile == ClockProfile::LegacyNrfRtc10000 {
+                    {
                         assert!(
                             target
                                 - mapping
@@ -1103,26 +1088,15 @@ mod tests {
                 }
             }
         }
-        let normalized = source_mapping(ClockProfile::Normalized);
-        assert_failed_mapped_arm(1, i64::MAX, normalized, ArmResult::InvalidDeadline);
-        assert_eq!(
-            mapped_absolute_deadline(i64::MAX - 1, i64::MAX, normalized),
-            Ok(i64::MAX)
-        );
     }
 
     #[test]
     fn mapped_inverse_overflow_and_signed_narrowing_are_mapping_faults() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let narrowing = ClockMapping::new(
-                profile,
-                PhysicalTime::new(i64::MAX as u64 - 10),
-                TimingTime::new(0),
-            );
+        {
+            let narrowing =
+                ClockMapping::new(PhysicalTime::new(i64::MAX as u64 - 10), TimingTime::new(0));
             assert_failed_mapped_arm(i64::MAX - 10, 100, narrowing, ArmResult::MappingFault);
             let overflow = ClockMapping::new(
-                profile,
                 PhysicalTime::new(i64::MAX as u64),
                 TimingTime::new(i64::MIN),
             );
@@ -1185,14 +1159,10 @@ mod tests {
 
     #[test]
     fn mapped_deadlines_are_first_physical_tick_not_before_timing_target() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
+        {
             for timing_anchor in [-100, 0, 5_000] {
-                let mapping = ClockMapping::new(
-                    profile,
-                    PhysicalTime::new(1_000),
-                    TimingTime::new(timing_anchor),
-                );
+                let mapping =
+                    ClockMapping::new(PhysicalTime::new(1_000), TimingTime::new(timing_anchor));
                 for offset in 1..=1_024 {
                     let target = timing_anchor + offset;
                     let physical = mapped_absolute_deadline(1_000, target, mapping).unwrap();
@@ -1397,11 +1367,11 @@ mod tests {
     }
 
     impl DrainModel {
-        fn new(profile: crate::timing_clock::ClockProfile) -> Self {
+        fn new() -> Self {
             Self {
                 now: 0,
                 epoch: 0,
-                mapping: source_mapping(profile),
+                mapping: source_mapping(),
                 registers: core::array::from_fn(|_| absolute_registers(0)),
                 work: WorkFifo::default(),
                 callbacks: crate::actor_policy::CallbackBuffer::default(),
@@ -1459,7 +1429,7 @@ mod tests {
             accepted
         }
 
-        fn alarms(&mut self, engine: &mut nrf_embassy::tdma::Tdma) {
+        fn alarms(&mut self, engine: &mut openhelmet_protocol::tdma::Tdma) {
             self.wake = false;
             drain_pending_alarms(
                 &mut (&mut *self, engine),
@@ -1472,7 +1442,7 @@ mod tests {
             );
         }
 
-        fn execute_work(&mut self, engine: &mut nrf_embassy::tdma::Tdma) {
+        fn execute_work(&mut self, engine: &mut openhelmet_protocol::tdma::Tdma) {
             while let Some(kind) = self.work.pop() {
                 engine.work_executed(kind, self).unwrap();
             }
@@ -1480,15 +1450,15 @@ mod tests {
 
         fn drain(
             &mut self,
-            engine: &mut nrf_embassy::tdma::Tdma,
+            engine: &mut openhelmet_protocol::tdma::Tdma,
         ) -> [Option<crate::actor_policy::ActorCallback>; 3] {
             self.alarms(engine);
             self.execute_work(engine);
             self.callbacks.take()
         }
 
-        fn start(&mut self, slot: i8) -> nrf_embassy::tdma::Tdma {
-            let mut engine = nrf_embassy::tdma::Tdma::new();
+        fn start(&mut self, slot: i8) -> openhelmet_protocol::tdma::Tdma {
+            let mut engine = openhelmet_protocol::tdma::Tdma::new();
             engine.init(self);
             engine.set_callbacks(true, true);
             engine.start(slot, true, self).unwrap();
@@ -1496,7 +1466,7 @@ mod tests {
         }
     }
 
-    impl nrf_embassy::tdma::Clock for DrainModel {
+    impl openhelmet_protocol::tdma::Clock for DrainModel {
         fn now_us(&mut self) -> i64 {
             self.mapping
                 .timing_at(PhysicalTime::new(self.now as u64))
@@ -1507,7 +1477,7 @@ mod tests {
             (self.now / 1_000) as u32
         }
     }
-    impl nrf_embassy::tdma::Timers for DrainModel {
+    impl openhelmet_protocol::tdma::Timers for DrainModel {
         fn init_timer(&mut self, kind: TimerKind) {
             self.cancel_timer(kind);
         }
@@ -1521,7 +1491,7 @@ mod tests {
             self.registers[timer_index(kind)].reset_arm();
         }
     }
-    impl nrf_embassy::tdma::WorkQueue for DrainModel {
+    impl openhelmet_protocol::tdma::WorkQueue for DrainModel {
         fn init_work(&mut self, kind: WorkKind) {
             self.work.cancel(kind);
         }
@@ -1532,7 +1502,7 @@ mod tests {
             self.work.cancel(kind);
         }
     }
-    impl nrf_embassy::tdma::WsCapture for DrainModel {
+    impl openhelmet_protocol::tdma::WsCapture for DrainModel {
         fn capture_ws(&mut self) -> Option<u32> {
             Some(960)
         }
@@ -1540,7 +1510,7 @@ mod tests {
             None
         }
     }
-    impl nrf_embassy::tdma::Callbacks for DrainModel {
+    impl openhelmet_protocol::tdma::Callbacks for DrainModel {
         fn slot_callback(&mut self, slot: u8, frame: u32) {
             self.callbacks
                 .push(crate::actor_policy::ActorCallback::Slot { slot, frame });
@@ -1554,9 +1524,8 @@ mod tests {
     #[test]
     fn drain_frame_publishes_slot_zero_in_same_call_for_both_clock_profiles() {
         use crate::actor_policy::{ActorCallback, AdmissionRejection, TxWindow};
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(0);
             let frame = model.registers[0].active.unwrap();
             model.advance(frame.deadline + 20);
@@ -1568,7 +1537,7 @@ mod tests {
             assert_eq!(model.dispatched[1].unwrap().0, 1);
             assert!(model.registers[1].active.is_none());
             let snapshot = engine.snapshot();
-            let timing_now = nrf_embassy::tdma::Clock::now_us(&mut model);
+            let timing_now = openhelmet_protocol::tdma::Clock::now_us(&mut model);
             let window = TxWindow::capture(snapshot, callback, timing_now).unwrap();
             let physical = model
                 .mapping
@@ -1577,10 +1546,7 @@ mod tests {
                     TimingTime::new(snapshot.slot.deadline_us),
                 )
                 .unwrap();
-            let expected_window = match profile {
-                ClockProfile::Normalized => (20_000, 21_500),
-                ClockProfile::LegacyNrfRtc10000 => (18_311, 19_683),
-            };
+            let expected_window = (18_311, 19_683);
             assert_eq!(
                 (physical.start().value(), physical.deadline().value()),
                 expected_window
@@ -1616,10 +1582,11 @@ mod tests {
         }
     }
 
-    // Model the experimental actor's two service points using production drain
-    // policies, real TDMA work execution, and consuming callback buffer. These
-    // models do not approve the experiment for default use or qualify RF timing.
-    fn service_actor_model(model: &mut DrainModel, engine: &mut nrf_embassy::tdma::Tdma) -> usize {
+    // Model both actor service points using the production drain logic.
+    fn service_actor_model(
+        model: &mut DrainModel,
+        engine: &mut openhelmet_protocol::tdma::Tdma,
+    ) -> usize {
         use crate::actor_policy::TxWindow;
         let callbacks = model.drain(engine);
         let generation = engine.snapshot().generation;
@@ -1641,16 +1608,15 @@ mod tests {
     }
 
     #[test]
-    fn experimental_actor_due_callback_precedes_pending_background_and_is_not_dispatched_twice() {
-        use crate::timing_clock::ClockProfile;
+    fn actor_due_callback_precedes_pending_background_and_is_not_dispatched_twice() {
         use core::{
             future::Future,
             future::poll_fn,
             pin::pin,
             task::{Context, Poll, Waker},
         };
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(0);
             model.advance(model.registers[0].active.unwrap().deadline);
             let mut emitted = 0;
@@ -1683,10 +1649,9 @@ mod tests {
     }
 
     #[test]
-    fn experimental_actor_alarm_arriving_during_background_is_serviced_late_once() {
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+    fn actor_alarm_arriving_during_background_is_serviced_late_once() {
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(1);
             model.advance(model.registers[0].active.unwrap().deadline);
             assert_eq!(service_actor_model(&mut model, &mut engine), 0);
@@ -1700,11 +1665,10 @@ mod tests {
     }
 
     #[test]
-    fn experimental_actor_stop_before_early_service_and_stale_generation_emit_nothing() {
+    fn actor_stop_before_early_service_and_stale_generation_emit_nothing() {
         use crate::actor_policy::ActorCallback;
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(0);
             model.advance(model.registers[0].active.unwrap().deadline);
             engine.stop(&mut model);
@@ -1734,9 +1698,8 @@ mod tests {
     }
 
     #[test]
-    fn experimental_actor_early_and_late_drains_remain_bounded_with_pending_next_pass() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+    fn actor_early_and_late_drains_remain_bounded_with_pending_next_pass() {
+        let mut model = DrainModel::new();
         for index in 0..3 {
             model.arm(index, 0);
         }
@@ -1763,13 +1726,12 @@ mod tests {
 
     #[test]
     fn actor_queued_runtime_stop_skips_early_tx_and_invalidates_before_late_service() {
-        use crate::timing_clock::ClockProfile;
-        use nrf_embassy::platform::{Effect, Integration, Platform, Reply};
-        use nrf_embassy::runtime::{Command, CommandKind, Event, Runtime, State};
+        use openhelmet_protocol::platform::{Effect, Integration, Platform, Reply};
+        use openhelmet_protocol::runtime::{Command, CommandKind, Event, Runtime, State};
 
         struct StopIo<'a> {
             model: &'a mut DrainModel,
-            engine: &'a mut nrf_embassy::tdma::Tdma,
+            engine: &'a mut openhelmet_protocol::tdma::Tdma,
         }
         impl Platform for StopIo<'_> {
             fn integration(&self) -> Integration {
@@ -1790,8 +1752,8 @@ mod tests {
             }
         }
 
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(0);
             model.advance(model.registers[0].active.unwrap().deadline);
             let generation = engine.snapshot().generation;
@@ -1833,11 +1795,8 @@ mod tests {
 
     #[test]
     fn actor_keeps_due_callback_for_late_service() {
-        for profile in [
-            crate::timing_clock::ClockProfile::Normalized,
-            crate::timing_clock::ClockProfile::LegacyNrfRtc10000,
-        ] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(0);
             model.advance(model.registers[0].active.unwrap().deadline);
             assert_eq!(model.collections, 0);
@@ -1877,9 +1836,8 @@ mod tests {
     #[test]
     fn drain_participant_slot_one_waits_for_physical_compare() {
         use crate::actor_policy::ActorCallback;
-        use crate::timing_clock::ClockProfile;
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mut model = DrainModel::new(profile);
+        {
+            let mut model = DrainModel::new();
             let mut engine = model.start(1);
             model.advance(model.registers[0].active.unwrap().deadline);
             assert_eq!(model.drain(&mut engine), [None; 3]);
@@ -1899,8 +1857,7 @@ mod tests {
 
     #[test]
     fn drain_rejects_canceled_and_stale_records_without_consuming_current_arm() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         let mut engine = model.start(1);
         let old = model.arm(1, 100);
         let current = model.arm(1, 200);
@@ -1919,8 +1876,7 @@ mod tests {
 
     #[test]
     fn drain_early_repair_crossing_compare_is_accepted_in_second_batch_once() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         let mut engine = model.start(1);
         model.advance(model.registers[0].active.unwrap().deadline);
         assert_eq!(model.drain(&mut engine), [None; 3]);
@@ -1949,8 +1905,7 @@ mod tests {
 
     #[test]
     fn drain_two_batch_cap_preserves_new_pending_epochs_and_wake() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         for index in 0..3 {
             model.arm(index, 0);
         }
@@ -1984,8 +1939,7 @@ mod tests {
 
     #[test]
     fn drain_orders_full_deadlines_and_rejects_same_kind_rearm_collision() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         let frame = model.arm(0, 20);
         let slot = model.arm(1, 30);
         let control = model.arm(2, 10);
@@ -2011,11 +1965,10 @@ mod tests {
 
     #[test]
     fn drain_batches_coalesce_all_work_before_one_callback_buffer_take() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         let mut engine = model.start(0);
         engine.set_clock_source(true);
-        model.advance(36_000);
+        model.advance(32_959); // First physical tick at 36,000 TDMA units.
         for index in [1, 2] {
             model.arm(index, 0);
         }
@@ -2038,17 +1991,16 @@ mod tests {
 
     #[test]
     fn drain_expired_work_and_skipped_frames_do_not_create_slot_catchup() {
-        use crate::timing_clock::ClockProfile;
-        let mut model = DrainModel::new(ClockProfile::Normalized);
+        let mut model = DrainModel::new();
         let mut engine = model.start(0);
-        model.advance(20_000);
+        model.advance(18_311);
         model.alarms(&mut engine);
         assert_eq!(model.work.len, 1);
-        model.advance(21_501);
+        model.advance(19_685);
         model.execute_work(&mut engine);
         assert_eq!(model.callbacks.take(), [None; 3]);
         assert_eq!(engine.stats().slot_late_drop, 1);
-        model.advance(63_000);
+        model.advance(57_679);
         assert_eq!(model.drain(&mut engine), [None; 3]);
         assert_eq!(engine.stats().skipped_frame_count, 1);
         assert_eq!(model.registers[1].active, None);
@@ -2062,13 +2014,13 @@ mod tests {
         epoch: u64,
         arms: [Option<AlarmRecord>; 3],
         work: WorkFifo,
-        sampler: nrf_embassy::ws::WsSampler,
+        sampler: openhelmet_protocol::ws::WsSampler,
         edges: u32,
         sampled_frame: u32,
         captures: u32,
         callbacks: crate::actor_policy::CallbackBuffer,
     }
-    impl nrf_embassy::tdma::Clock for Model {
+    impl openhelmet_protocol::tdma::Clock for Model {
         fn now_us(&mut self) -> i64 {
             self.now
         }
@@ -2076,7 +2028,7 @@ mod tests {
             (self.now / 1_000) as u32
         }
     }
-    impl nrf_embassy::tdma::Timers for Model {
+    impl openhelmet_protocol::tdma::Timers for Model {
         fn init_timer(&mut self, kind: TimerKind) {
             self.cancel_timer(kind);
         }
@@ -2091,7 +2043,7 @@ mod tests {
             self.arms[timer_index(kind)] = None;
         }
     }
-    impl nrf_embassy::tdma::WorkQueue for Model {
+    impl openhelmet_protocol::tdma::WorkQueue for Model {
         fn init_work(&mut self, kind: WorkKind) {
             self.work.cancel(kind);
         }
@@ -2102,7 +2054,7 @@ mod tests {
             self.work.cancel(kind);
         }
     }
-    impl nrf_embassy::tdma::WsCapture for Model {
+    impl openhelmet_protocol::tdma::WsCapture for Model {
         fn capture_ws(&mut self) -> Option<u32> {
             // The next Frame arm must already be installed at capture phase.
             assert!(self.arms[0].unwrap().deadline > self.now);
@@ -2115,7 +2067,7 @@ mod tests {
             result.valid.then_some(result.correction_us)
         }
     }
-    impl nrf_embassy::tdma::Callbacks for Model {
+    impl openhelmet_protocol::tdma::Callbacks for Model {
         fn slot_callback(&mut self, slot: u8, frame: u32) {
             self.callbacks
                 .push(crate::actor_policy::ActorCallback::Slot { slot, frame });
@@ -2133,14 +2085,14 @@ mod tests {
             epoch: 0,
             arms: [None; 3],
             work: WorkFifo::default(),
-            sampler: nrf_embassy::ws::WsSampler::new(),
+            sampler: openhelmet_protocol::ws::WsSampler::new(),
             edges: 0,
             sampled_frame: 0,
             captures: 0,
             callbacks: crate::actor_policy::CallbackBuffer::default(),
         };
         model.sampler.start();
-        let mut engine = nrf_embassy::tdma::Tdma::new();
+        let mut engine = openhelmet_protocol::tdma::Tdma::new();
         engine.init(&mut model);
         engine.set_callbacks(false, false);
         engine.start(0, false, &mut model).unwrap();
@@ -2173,13 +2125,13 @@ mod tests {
     #[test]
     fn checked_tdma_windows_buffer_callbacks_in_work_fifo_order() {
         use crate::actor_policy::{ActorCallback, CallbackBuffer};
-        use nrf_embassy::tdma::{FRAME_US, Tdma};
+        use openhelmet_protocol::tdma::{FRAME_US, Tdma};
         let mut model = Model {
             now: 0,
             epoch: 0,
             arms: [None; 3],
             work: WorkFifo::default(),
-            sampler: nrf_embassy::ws::WsSampler::new(),
+            sampler: openhelmet_protocol::ws::WsSampler::new(),
             edges: 0,
             sampled_frame: 0,
             captures: 0,

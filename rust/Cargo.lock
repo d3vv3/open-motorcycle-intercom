@@ -297,7 +297,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "embassy-nrf-esb"
+name = "openhelmet-radio"
 version = "0.1.0"
 dependencies = [
  "cortex-m",
@@ -606,7 +606,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d5439c4ad607c3c23abf66de8c8bf57ba8adcd1f129e699851a6e43935d339d"
 
 [[package]]
-name = "nrf-embassy"
+name = "openhelmet-protocol"
 version = "0.1.0"
 dependencies = [
  "openhelmet-mesh",
@@ -614,7 +614,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nrf-embassy-firmware"
+name = "openhelmet-firmware"
 version = "0.1.0"
 dependencies = [
  "cortex-m",
@@ -622,11 +622,11 @@ dependencies = [
  "critical-section",
  "embassy-executor",
  "embassy-nrf",
- "embassy-nrf-esb",
+ "openhelmet-radio",
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
- "nrf-embassy",
+ "openhelmet-protocol",
  "openhelmet-mesh",
  "openhelmet-wire",
  "pin-project-lite",

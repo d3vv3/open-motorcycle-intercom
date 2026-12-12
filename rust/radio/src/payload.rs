@@ -14,7 +14,7 @@
 //! This ensures no data race between the ISR and application context.
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU8, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering, compiler_fence};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
@@ -110,6 +110,15 @@ unsafe impl<const SIZE: usize> Sync for Packet<SIZE> {}
 
 const _: () = assert!(core::mem::align_of::<Packet<1>>() >= 4);
 
+/// Independent wrapping counters since pool initialization.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RxCounters {
+    pub bad_crc: u32,
+    pub duplicates: u32,
+    pub starved: u32,
+    pub queue_rejects: u32,
+}
+
 /// A pool of packet buffers with atomic state tracking and async queues.
 ///
 /// `N` = number of packets, `SIZE` = buffer size per packet (including 4-byte header).
@@ -121,6 +130,10 @@ pub struct PacketPool<const N: usize, const SIZE: usize> {
     state: [AtomicU8; N],
     metadata: [MetadataSlot; N],
     rx_queue: Channel<CriticalSectionRawMutex, usize, N>,
+    pub(crate) bad_crc: AtomicU32,
+    pub(crate) duplicates: AtomicU32,
+    pub(crate) starved: AtomicU32,
+    queue_rejects: AtomicU32,
 }
 
 // SAFETY: PacketPool is thread-safe because all access is mediated by the
@@ -146,6 +159,19 @@ impl<const N: usize, const SIZE: usize> PacketPool<N, SIZE> {
             state: [NEW; N],
             metadata: [const { MetadataSlot::new() }; N],
             rx_queue: Channel::new(),
+            bad_crc: AtomicU32::new(0),
+            duplicates: AtomicU32::new(0),
+            starved: AtomicU32::new(0),
+            queue_rejects: AtomicU32::new(0),
+        }
+    }
+
+    pub fn rx_counters(&self) -> RxCounters {
+        RxCounters {
+            bad_crc: self.bad_crc.load(Ordering::Relaxed),
+            duplicates: self.duplicates.load(Ordering::Relaxed),
+            starved: self.starved.load(Ordering::Relaxed),
+            queue_rejects: self.queue_rejects.load(Ordering::Relaxed),
         }
     }
 
@@ -219,6 +245,7 @@ impl<const N: usize, const SIZE: usize> PacketPool<N, SIZE> {
         self.metadata[index].write(metadata);
         self.state[index].store(state::RX_QUEUED, Ordering::Release);
         if self.rx_queue.try_send(index).is_err() {
+            self.queue_rejects.fetch_add(1, Ordering::Relaxed);
             self.release_rx(index);
         }
     }
@@ -388,6 +415,7 @@ mod tests {
         context.prepare_session(Channel(7), true).unwrap();
         assert!(pool.rx_to_dma(0));
         publish_new_rx(&pool, 0, context.snapshot());
+        assert_eq!(pool.rx_counters().queue_rejects, 1);
 
         assert_eq!(
             pool.state[0].load(core::sync::atomic::Ordering::Acquire),
