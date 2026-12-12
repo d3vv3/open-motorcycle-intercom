@@ -715,17 +715,10 @@ static esp_err_t audio_start_locked(void)
 
     uint32_t capture_stack = AUDIO_CAPTURE_TASK_STACK_SIZE;
     uint32_t playout_stack = AUDIO_PLAYOUT_TASK_STACK_SIZE;
-#if defined(AUDIO_S31_LC3_SINGLE_OWNER)
     if (g_audio.config.mode == AUDIO_MODE_MESH) {
         capture_stack = 12288u;
         playout_stack = 12288u;
     }
-    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    ESP_LOGI(TAG, "LC3 owner mode=%d capture_stack=%u playout_stack=%u internal free=%u largest=%u",
-             (int)g_audio.config.mode, (unsigned)capture_stack, (unsigned)playout_stack,
-             (unsigned)heap_caps_get_free_size(caps),
-             (unsigned)heap_caps_get_largest_free_block(caps));
-#endif
     log_audio_worker_memory("audio_playout task");
     BaseType_t created = xTaskCreatePinnedToCore(
         audio_playout_task, "audio_playout", playout_stack, NULL,

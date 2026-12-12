@@ -24,8 +24,7 @@ See [wiring](wiring.md) for the speaker connection and pin details.
 
 ## Codec Ownership and Memory
 
-LC3 is always built in. The CMake options `S31_LC3_SERIALIZE`, `S31_LC3_INTERNAL_BUFFERS`, and `S31_LC3_SINGLE_OWNER` default ON;
-OFF is a diagnostic variant only. Internal buffers and single owner require serialization.
+LC3 is always built in. The codec serializes vendor calls and uses internal DRAM for decode buffers.
 Capture, playout, and the dedicated LC3 owner task run on core 1.
 All vendor LC3 operations run through the owner task, including resets. Preserve this arrangement when changing task placement.
 

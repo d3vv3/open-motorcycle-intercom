@@ -1,4 +1,4 @@
-# Audio is LC3-only (mesh and loopback); the codec lives in esp_lc3_bench.
+# Audio is LC3-only (mesh and loopback); the codec lives in lc3_codec.
 idf_component_register(
     SRCS "audio.c" "audio_hw.c" "audio_capture.c" "audio_playout.c" "audio_rx.c"
            "audio_notify.c" "audio_prompt.c" "audio_mesh_call.c" "audio_urgent.c" "audio_volume_mix.c" "${CMAKE_CURRENT_BINARY_DIR}/audio_prompts_data.c" "vox.c" "voice_cleanup.c" "audio_packet_store.c"
@@ -17,7 +17,7 @@ idf_component_register(
            cpu_profile
           esp_psram
           speex_resampler
-          esp_lc3_bench
+          lc3_codec
 )
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -33,8 +33,3 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/audio_prompts_data.c"
             --output "${CMAKE_CURRENT_BINARY_DIR}/audio_prompts_data.c"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/encode_notifications.py" ${AUDIO_PROMPT_WAVS}
     VERBATIM)
-
-# S31_LC3_SINGLE_OWNER is declared in the root CMakeLists.txt (default ON).
-if(S31_LC3_SINGLE_OWNER AND IDF_TARGET STREQUAL "esp32s31")
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE AUDIO_S31_LC3_SINGLE_OWNER=1)
-endif()
