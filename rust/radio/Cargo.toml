@@ -1,11 +1,9 @@
-[workspace]
-
 [package]
 name = "embassy-nrf-esb"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Scoped, unqualified ESB source fork for OpenHelmet"
+description = "OpenHelmet nRF52840 no-ACK ESB driver"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Raymond8196/embassy-nrf-esb"
 

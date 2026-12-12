@@ -1,5 +1,8 @@
 # Third-Party Notices
 
+OpenHelmet maintains a trimmed fork of [embassy-nrf-esb](https://github.com/Raymond8196/embassy-nrf-esb)
+under MIT OR Apache-2.0. The original licenses are included here.
+
 This file lists third-party works whose source code, patterns, or binaries are
 incorporated into or linked with `embassy-nrf-esb`. Each entry preserves the
 attribution required by the upstream license.

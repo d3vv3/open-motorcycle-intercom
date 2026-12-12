@@ -6,26 +6,22 @@ rust-version = "1.95.0"
 publish = false
 build = "build.rs"
 
-[workspace]
-resolver = "3"
-
 [dependencies]
 pin-project-lite = "=0.2.16"
-nrf-embassy = { version = "=0.1.0", path = "../nrf-embassy" }
-openhelmet-wire = { version = "=0.1.0", path = "../openhelmet-wire" }
+nrf-embassy = { path = "../protocol" }
+openhelmet-wire = { path = "../wire" }
 critical-section = "=1.2.0"
 
 [dev-dependencies]
-openhelmet-mesh = { version = "=0.1.0", path = "../openhelmet-mesh" }
+openhelmet-mesh = { path = "../mesh" }
 critical-section = { version = "=1.2.0", features = ["std"] }
 
 [target.'cfg(target_arch = "arm")'.dependencies]
-embassy-nrf-esb = { version = "=0.1.0", path = "../vendor/embassy-nrf-esb", default-features = false, features = ["nrf52840", "fast-ru"] }
+embassy-nrf-esb = { path = "../radio", features = ["fast-ru"] }
 embassy-nrf = { version = "=0.10.0", default-features = false, features = ["nrf52840", "gpiote", "rt", "time-driver-rtc1", "reset-pin-as-gpio", "unstable-pac"] }
 embassy-executor = { version = "=0.10.0", default-features = false, features = ["platform-cortex-m", "executor-thread"] }
 embassy-time = { version = "=0.5.1", default-features = false }
 embassy-usb = { version = "=0.6.0", default-features = false }
-embassy-usb-driver = "=0.2.0"
 embassy-sync = "=0.8.0"
 static_cell = "=2.1.1"
 cortex-m = { version = "=0.7.7", features = ["critical-section-single-core"] }
@@ -36,10 +32,3 @@ name = "nrf-embassy-firmware"
 path = "src/main.rs"
 test = false
 bench = false
-
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-debug = 2
-panic = "abort"

@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from tools.migration import nrf_proof as proof
+from tools.release import nrf_uf2 as proof
 from tools.release.build import uf2_payload, validate_uf2
 
 

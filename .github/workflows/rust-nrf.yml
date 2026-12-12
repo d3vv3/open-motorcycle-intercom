@@ -7,9 +7,9 @@ on:
       - 'rust/**'
       - 'shared/**'
       - 'components/mesh/include/**'
-      - 'tools/migration/nrf_proof.py'
+      - 'tools/release/nrf_uf2.py'
       - 'tools/release/build.py'
-      - 'tests/python/test_nrf_proof.py'
+      - 'tests/python/test_nrf_uf2.py'
       - 'tests/python/test_release_packaging.py'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -20,9 +20,9 @@ on:
       - 'rust/**'
       - 'shared/**'
       - 'components/mesh/include/**'
-      - 'tools/migration/nrf_proof.py'
+      - 'tools/release/nrf_uf2.py'
       - 'tools/release/build.py'
-      - 'tests/python/test_nrf_proof.py'
+      - 'tests/python/test_nrf_uf2.py'
       - 'tests/python/test_release_packaging.py'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -46,16 +46,16 @@ jobs:
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy --target thumbv7em-none-eabihf
 
       - name: Test wire codec against C
-        run: cargo +1.95.0 test --locked --manifest-path rust/openhelmet-wire/Cargo.toml
+        run: cargo +1.95.0 test --locked --manifest-path rust/wire/Cargo.toml
 
       - name: Check no_std ARM library
-        run: cargo +1.95.0 check --locked --manifest-path rust/openhelmet-wire/Cargo.toml --target thumbv7em-none-eabihf --lib
+        run: cargo +1.95.0 check --locked --manifest-path rust/wire/Cargo.toml --target thumbv7em-none-eabihf --lib
 
       - name: Check wire formatting
-        run: cargo +1.95.0 fmt --manifest-path rust/openhelmet-wire/Cargo.toml -- --check
+        run: cargo +1.95.0 fmt --manifest-path rust/wire/Cargo.toml -- --check
 
       - name: Lint wire codec and host tests
-        run: cargo +1.95.0 clippy --locked --manifest-path rust/openhelmet-wire/Cargo.toml --all-targets -- -D warnings
+        run: cargo +1.95.0 clippy --locked --manifest-path rust/wire/Cargo.toml --all-targets -- -D warnings
 
   mesh-core:
     name: Rust mesh owners (openhelmet-mesh)
@@ -68,16 +68,16 @@ jobs:
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy --target thumbv7em-none-eabihf
 
       - name: Test Rust mesh contracts
-        run: cargo +1.95.0 test --locked --manifest-path rust/openhelmet-mesh/Cargo.toml -- --test-threads=1
+        run: cargo +1.95.0 test --locked --manifest-path rust/mesh/Cargo.toml -- --test-threads=1
 
       - name: Check no_std ARM mesh library
-        run: cargo +1.95.0 check --locked --manifest-path rust/openhelmet-mesh/Cargo.toml --target thumbv7em-none-eabihf --lib
+        run: cargo +1.95.0 check --locked --manifest-path rust/mesh/Cargo.toml --target thumbv7em-none-eabihf --lib
 
       - name: Check mesh formatting
-        run: cargo +1.95.0 fmt --manifest-path rust/openhelmet-mesh/Cargo.toml -- --check
+        run: cargo +1.95.0 fmt --manifest-path rust/mesh/Cargo.toml -- --check
 
       - name: Lint mesh core and host tests
-        run: cargo +1.95.0 clippy --locked --manifest-path rust/openhelmet-mesh/Cargo.toml --all-targets -- -D warnings
+        run: cargo +1.95.0 clippy --locked --manifest-path rust/mesh/Cargo.toml --all-targets -- -D warnings
 
   esb-noack:
     name: Owning ESB NoAck software proof
@@ -90,19 +90,19 @@ jobs:
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy --target thumbv7em-none-eabihf
 
       - name: Test ESB library
-        run: cargo +1.95.0 test --locked --manifest-path rust/vendor/embassy-nrf-esb/Cargo.toml --lib
+        run: cargo +1.95.0 test --locked --manifest-path rust/radio/Cargo.toml --lib
 
       - name: Check no_std ARM ESB library
-        run: cargo +1.95.0 check --locked --manifest-path rust/vendor/embassy-nrf-esb/Cargo.toml --target thumbv7em-none-eabihf --lib
+        run: cargo +1.95.0 check --locked --manifest-path rust/radio/Cargo.toml --target thumbv7em-none-eabihf --lib
 
       - name: Check ESB formatting
-        run: cargo +1.95.0 fmt --manifest-path rust/vendor/embassy-nrf-esb/Cargo.toml -- --check
+        run: cargo +1.95.0 fmt --manifest-path rust/radio/Cargo.toml -- --check
 
       - name: Lint ESB library and host tests
-        run: cargo +1.95.0 clippy --locked --manifest-path rust/vendor/embassy-nrf-esb/Cargo.toml --lib --tests -- -D warnings
+        run: cargo +1.95.0 clippy --locked --manifest-path rust/radio/Cargo.toml --lib --tests -- -D warnings
 
       - name: Test ESB documentation
-        run: cargo +1.95.0 test --locked --manifest-path rust/vendor/embassy-nrf-esb/Cargo.toml --doc
+        run: cargo +1.95.0 test --locked --manifest-path rust/radio/Cargo.toml --doc
 
   nrf-runtime-kernel:
     name: nRF runtime actor kernel (no hardware or firmware-link proof)
@@ -115,19 +115,19 @@ jobs:
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy --target thumbv7em-none-eabihf
 
       - name: Test runtime actor kernel
-        run: cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy/Cargo.toml --lib --tests
+        run: cargo +1.95.0 test --locked --manifest-path rust/protocol/Cargo.toml --lib --tests
 
       - name: Test runtime actor ownership documentation
-        run: cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy/Cargo.toml --doc
+        run: cargo +1.95.0 test --locked --manifest-path rust/protocol/Cargo.toml --doc
 
       - name: Check no_std ARM runtime actor library
-        run: cargo +1.95.0 check --locked --manifest-path rust/nrf-embassy/Cargo.toml --lib --target thumbv7em-none-eabihf
+        run: cargo +1.95.0 check --locked --manifest-path rust/protocol/Cargo.toml --lib --target thumbv7em-none-eabihf
 
       - name: Check runtime actor formatting
-        run: cargo +1.95.0 fmt --manifest-path rust/nrf-embassy/Cargo.toml -- --check
+        run: cargo +1.95.0 fmt --manifest-path rust/protocol/Cargo.toml -- --check
 
       - name: Lint runtime actor kernel and host tests
-        run: cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy/Cargo.toml --all-targets -- -D warnings
+        run: cargo +1.95.0 clippy --locked --manifest-path rust/protocol/Cargo.toml --all-targets -- -D warnings
 
   nrf-spi-integration:
     name: nRF52840 Embassy firmware (ELF, UF2)
@@ -145,26 +145,26 @@ jobs:
           enable-cache: true
 
       - name: Test SPI integration host library
-        run: cargo +1.95.0 test --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib
+        run: cargo +1.95.0 test --locked --manifest-path rust/firmware/Cargo.toml --lib
 
       - name: Check SPI integration formatting
-        run: cargo +1.95.0 fmt --manifest-path rust/nrf-embassy-firmware/Cargo.toml -- --check
+        run: cargo +1.95.0 fmt --manifest-path rust/firmware/Cargo.toml -- --check
 
       - name: Lint SPI integration host library and tests
-        run: cargo +1.95.0 clippy --locked --manifest-path rust/nrf-embassy-firmware/Cargo.toml --lib --tests -- -D warnings
+        run: cargo +1.95.0 clippy --locked --manifest-path rust/firmware/Cargo.toml --lib --tests -- -D warnings
 
       - name: Build nRF52840 ARM ELF
-        run: cargo +1.95.0 build --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf
+        run: cargo +1.95.0 build --locked --release --manifest-path rust/firmware/Cargo.toml --target thumbv7em-none-eabihf
 
       - name: Lint SPI integration ARM binary
-        run: cargo +1.95.0 clippy --locked --release --manifest-path rust/nrf-embassy-firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware -- -D warnings
+        run: cargo +1.95.0 clippy --locked --release --manifest-path rust/firmware/Cargo.toml --target thumbv7em-none-eabihf --bin nrf-embassy-firmware -- -D warnings
 
       # Structural checks only; not boot, hardware, or mesh qualification.
       - name: Validate ELF and convert nRF52840 UF2
         run: |
-          python3 tools/migration/nrf_proof.py \
-            rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware \
-            rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2
+          python3 tools/release/nrf_uf2.py \
+            rust/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware \
+            rust/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2
 
       - name: Validate SPI integration UF2 with existing validator
         run: |
@@ -172,7 +172,7 @@ jobs:
           from pathlib import Path
           from tools.release.build import validate_uf2
 
-          uf2 = Path("rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2")
+          uf2 = Path("rust/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2")
           print(validate_uf2(uf2.read_bytes()))
           PY
 
@@ -181,7 +181,7 @@ jobs:
         with:
           name: nrf52840-firmware
           path: |
-            rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware
-            rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2
+            rust/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware
+            rust/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2
           retention-days: 7
           if-no-files-found: error

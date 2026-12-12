@@ -45,21 +45,21 @@ Do not substitute a moving SDK tag when comparing results.
 
 ## Build the nRF Firmware
 
-The nRF runs the Rust Embassy firmware in `rust/nrf-embassy-firmware`. Run from the repository root:
+The nRF runs the Rust Embassy firmware in `rust/firmware`. Run from the repository root:
 
 ```bash
-(cd rust/nrf-embassy-firmware &&
+(cd rust/firmware &&
   cargo build --locked --release --target thumbv7em-none-eabihf)
 
-python3 tools/migration/nrf_proof.py \
-  rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware \
-  rust/nrf-embassy-firmware/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2
+python3 tools/release/nrf_uf2.py \
+  rust/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware \
+  rust/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2
 ```
 
 Building inside the crate directory picks up its pinned toolchain.
 Use the default Cargo features; they are the configuration `tools/release/build.py` builds and checks.
 The release check also rejects older prebuilt images marked for early timing service or same-slot audio refitting.
-`nrf_proof.py` checks the ELF layout and writes the UF2; it does not prove the firmware boots.
+`nrf_uf2.py` checks the ELF layout and writes the UF2; it does not prove the firmware boots.
 The application image is `nrf-embassy-firmware.uf2`.
 Both ends need matching LC3 firmware with bridge protocol 6; update the S31 and nRF together.
 

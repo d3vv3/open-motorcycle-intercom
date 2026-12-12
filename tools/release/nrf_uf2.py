@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Validate a compiled nRF52840 proof ELF and convert it to UF2, without flashing.
+"""Validate a compiled nRF52840 ELF and convert it to UF2, without flashing.
 
 These structural checks do not establish that the firmware boots or executes.
-Only the Python standard library is used; production release tooling is untouched.
 """
 
 from __future__ import annotations

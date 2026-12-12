@@ -300,7 +300,7 @@ jobs:
 
       # tools/release/build.py runs `cargo build --locked --release --target
       # thumbv7em-none-eabihf` for the Rust nRF firmware on this runner (pinned by
-      # rust/nrf-embassy-firmware/rust-toolchain.toml); the ESP-IDF build runs in
+      # rust/rust-toolchain.toml); the ESP-IDF build runs in
       # the digest-pinned espressif/idf image through the runner's Docker.
       - name: Install Rust 1.95.0 for the nRF52840 release build
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy --target thumbv7em-none-eabihf
@@ -309,7 +309,7 @@ jobs:
         run: |
           python3 --version
           docker version --format '{{.Server.Version}}'
-          (cd rust/nrf-embassy-firmware && rustc --version && rustup target list --installed | grep -Fx thumbv7em-none-eabihf)
+          (cd rust/firmware && rustc --version && rustup target list --installed | grep -Fx thumbv7em-none-eabihf)
 
       - name: Reject stale workflow source
         env:
