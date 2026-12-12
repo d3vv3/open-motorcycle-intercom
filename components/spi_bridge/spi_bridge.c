@@ -38,7 +38,7 @@ portMUX_TYPE g_bridge_ack_lock = portMUX_INITIALIZER_UNLOCKED;
  */
 WORD_ALIGNED_ATTR uint8_t g_bridge_tx_staging[BRIDGE_SPI_MAX_XFER];
 WORD_ALIGNED_ATTR uint8_t g_bridge_tx_dma[BRIDGE_SPI_MAX_XFER];
-WORD_ALIGNED_ATTR uint8_t g_bridge_rx_dma[BRIDGE_SPI_MAX_XFER];
+static WORD_ALIGNED_ATTR uint8_t rx_dma[2][BRIDGE_SPI_MAX_XFER];
 
 /**
  * @brief SPI slave transfer task.
@@ -50,30 +50,32 @@ static void spi_slave_task(void *arg)
 {
     ESP_LOGI(TAG, "SPI slave task started on core %d", xPortGetCoreID());
 
-    spi_slave_transaction_t txn;
-    memset(&txn, 0, sizeof(txn));
+    spi_slave_transaction_t txn = {
+        .length = BRIDGE_SPI_MAX_XFER * 8,
+        .tx_buffer = g_bridge_tx_dma,
+    };
+    unsigned next = 0;
+    size_t completed_bytes = 0;
 
     while (1) {
         bridge_tx_prepare_dma();
-
-        memset(g_bridge_rx_dma, 0, BRIDGE_SPI_MAX_XFER);
-        txn.length = BRIDGE_SPI_MAX_XFER * 8; /* length in bits */
-        txn.tx_buffer = g_bridge_tx_dma;
-        txn.rx_buffer = g_bridge_rx_dma;
-
-        /* Block until the master performs a transaction */
-        esp_err_t err = spi_slave_transmit(BRIDGE_SPI_HOST, &txn, portMAX_DELAY);
+        txn.rx_buffer = rx_dma[next];
+        /* Arm the slave before callbacks can block. Only one transaction owns
+         * TX at a time; the other RX buffer belongs to the parser. */
+        esp_err_t err = spi_slave_queue_trans(BRIDGE_SPI_HOST, &txn, portMAX_DELAY);
+        if (completed_bytes != 0) {
+            bridge_rx_parse(rx_dma[next ^ 1u], completed_bytes);
+            completed_bytes = 0;
+        }
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "SPI slave transmit error: %s", esp_err_to_name(err));
+            ESP_LOGE(TAG, "SPI slave queue error: %s", esp_err_to_name(err));
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-
-        size_t rx_bytes = txn.trans_len / 8;
-
-        if (rx_bytes > 0) {
-            bridge_rx_parse(g_bridge_rx_dma, rx_bytes);
-        }
+        spi_slave_transaction_t *done;
+        ESP_ERROR_CHECK(spi_slave_get_trans_result(BRIDGE_SPI_HOST, &done, portMAX_DELAY));
+        completed_bytes = done->trans_len / 8;
+        next ^= 1u;
     }
 }
 

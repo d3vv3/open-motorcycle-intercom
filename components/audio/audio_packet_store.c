@@ -204,7 +204,10 @@ static audio_packet_store_pop_result_t audio_packet_store_pop_sequenced(audio_pa
     }
 
     if (store->depth == 0u) {
+        /* Until a successor arrives, only the empty interval is speculative,
+         * including when the decoder is still filling its startup reserve. */
         ++store->consecutive_empty_missing;
+        store->sequence_uncertain = true;
     } else {
         store->consecutive_empty_missing = 0u;
         store->sequence_uncertain = false;
@@ -212,7 +215,6 @@ static audio_packet_store_pop_result_t audio_packet_store_pop_sequenced(audio_pa
     audio_packet_store_advance_sequence(store, 1u, false);
     if (store->consecutive_empty_missing >= AUDIO_PACKET_STORE_EMPTY_MISSING_LIMIT) {
         store->dtx_idle = true;
-        store->sequence_uncertain = true;
     }
     return AUDIO_PACKET_STORE_POP_MISSING;
 }
@@ -261,12 +263,6 @@ audio_packet_store_pop_result_t audio_packet_store_pop(audio_packet_store_t *sto
         result = audio_packet_store_pop_arrival(store, packet);
     } else {
         result = audio_packet_store_pop_sequenced(store, packet);
-        /* With no successor, a gap is speculative. A delayed burst can still
-         * start in the concealed interval until a newer packet is accepted. */
-        if (gap == AUDIO_GAP_NEED_PCM && result == AUDIO_PACKET_STORE_POP_MISSING &&
-            store->depth == 0u) {
-            store->sequence_uncertain = true;
-        }
     }
     return result;
 }
