@@ -59,7 +59,7 @@ impl Runtime {
         p: &mut impl AdaptivePlatform,
     ) -> i32 {
         if !self.audio_state.external_ingress
-            || !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms())
+            || !accepts_protocol_algorithms(p)
             || !p.owned_audio_wrappers()
         {
             return ENOTSUP;
@@ -154,7 +154,7 @@ impl Runtime {
         p: &mut impl AdaptivePlatform,
     ) -> i32 {
         if self.audio_state.external_ingress
-            || !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms())
+            || !accepts_protocol_algorithms(p)
             || !p.owned_audio_wrappers()
         {
             return ENOTSUP;

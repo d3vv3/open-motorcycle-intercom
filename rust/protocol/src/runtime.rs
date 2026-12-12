@@ -389,7 +389,7 @@ impl Runtime {
                 return error;
             }
         }
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
+        if !accepts_protocol_algorithms(p) {
             ENOTSUP
         } else {
             self.owned_protocol_initialized = p.owned_protocol_algorithms();
@@ -425,7 +425,7 @@ impl Runtime {
         if self.membership.state != State::Idle {
             return EALREADY;
         }
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
+        if !accepts_protocol_algorithms(p) {
             return ENOTSUP;
         }
         if let Err(error) = self.required_owned_effect(Effect::ResetRfTrackers, p) {
@@ -580,11 +580,8 @@ impl Runtime {
                 CommandKind::Start => {
                     if !(1..=3).contains(&command.talk_channel) {
                         result = EINVAL;
-                    } else if !accepts_protocol_algorithms(
-                        p.integration(),
-                        p.owned_protocol_algorithms(),
-                    ) || (p.owned_protocol_algorithms()
-                        && !self.owned_protocol_initialized)
+                    } else if !accepts_protocol_algorithms(p)
+                        || (p.owned_protocol_algorithms() && !self.owned_protocol_initialized)
                     {
                         result = ENOTSUP;
                     } else if self.membership.state == State::Idle {
@@ -645,9 +642,7 @@ impl Runtime {
     }
 
     pub async fn status_work_handler_async(&mut self, p: &mut impl Platform) {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms())
-            || self.membership.state != State::Active
-        {
+        if !accepts_protocol_algorithms(p) || self.membership.state != State::Active {
             return;
         }
         if p.owned_protocol_algorithms()
@@ -725,7 +720,7 @@ impl Runtime {
                 }
             }
             Event::Timer(token) => {
-                if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
+                if !accepts_protocol_algorithms(p) {
                     return ENOTSUP;
                 }
                 if p.owned_protocol_algorithms() && token.timer != Timer::Status {

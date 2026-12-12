@@ -1,14 +1,10 @@
-//! All five unchanged RX functions, serialized on the existing Runtime owner.
+//! RX processing serialized on the runtime owner.
 //! Receipt time is supplied by the producer before publication, in the audio
 //! cutoff clock domain. No IRQ may borrow Runtime mutably; hardware binding,
 //! concurrency and latency remain unqualified.
-use crate::platform::{accepts_protocol_algorithms, Effect, Integration, Platform, Reply};
-use crate::protocol_adaptive::{AdaptiveEffect, AdaptiveIo, AdaptivePlatform, AdaptiveReply};
-use crate::protocol_audio::{AudioEffect, AudioPlatform, FullAudioPlatform};
-use crate::protocol_membership::{
-    Error, Input, MembershipEffect, MembershipPlatform, ProtocolState,
-};
-use crate::protocol_tx::{ClockSnapshot, RadioSend};
+use crate::platform::{accepts_protocol_algorithms, Effect, Reply};
+use crate::protocol_audio::AudioPlatform;
+use crate::protocol_membership::{Error, Input};
 use crate::runtime::Runtime;
 use openhelmet_wire::mesh::{self as w, Header};
 
@@ -73,133 +69,22 @@ pub trait RxPlatform: AudioPlatform {
     fn rx_io(&mut self, effect: RxEffect) -> i32;
 }
 
-/// Explicit opt-in: actual audio/TX/adaptive/membership on the same owner.
-pub struct FullRxPlatform<'a, P: RxPlatform>(pub &'a mut P);
-impl<P: RxPlatform> Platform for FullRxPlatform<'_, P> {
-    fn ingress_gate_changed(
+#[cfg(test)]
+pub(crate) use fixture::FullRxPlatform;
+
+impl Runtime {
+    pub(crate) fn dispatch_rx_lifecycle(
         &mut self,
-        gate: crate::protocol_audio::IngressAdmissionGate,
-        purge: bool,
-    ) {
-        self.0.ingress_gate_changed(gate, purge);
-    }
-    fn prepare_ingress_boundary(&mut self, gate: crate::protocol_audio::IngressAdmissionGate) {
-        self.0.prepare_ingress_boundary(gate);
-    }
-    fn tx_window_valid(&self) -> bool {
-        self.0.tx_window_valid()
-    }
-    fn owned_protocol_algorithms(&self) -> bool {
-        self.0.owned_protocol_algorithms()
-    }
-    fn integration(&self) -> Integration {
-        self.0.integration()
-    }
-    fn now_us(&self) -> i64 {
-        self.0.now_us()
-    }
-    async fn apply_async(&mut self, e: Effect) -> Reply {
-        self.0.apply_async(e).await
-    }
-    fn apply(&mut self, e: Effect) -> Reply {
-        self.0.apply(e)
-    }
-    fn dispatch_audio(&mut self, e: Effect, r: &mut Runtime) -> Option<Reply> {
-        FullAudioPlatform(self.0).dispatch_audio(e, r)
-    }
-    fn dispatch_rx(&mut self, e: Effect, r: &mut Runtime) -> Option<Reply> {
+        p: &mut impl RxPlatform,
+        e: Effect,
+    ) -> Option<Reply> {
         match e {
-            Effect::RxInit => r.rx_init(self),
-            Effect::RxStop => r.rx_stop(self),
+            Effect::RxInit => self.rx_init(p),
+            Effect::RxStop => self.rx_stop(p),
             _ => return None,
         }
         Some(Reply::None)
     }
-}
-impl<P: RxPlatform> MembershipPlatform for FullRxPlatform<'_, P> {
-    async fn membership_output_async(
-        &mut self,
-        output: crate::protocol_membership::MembershipOutput,
-    ) -> bool {
-        self.0.membership_output_async(output).await
-    }
-    async fn dispatch_membership_async(&mut self, e: MembershipEffect, r: &mut Runtime) -> bool {
-        FullAudioPlatform(self.0)
-            .dispatch_membership_async(e, r)
-            .await
-    }
-    fn uptime_ms(&mut self) -> i64 {
-        self.0.uptime_ms()
-    }
-    fn membership_effect(&mut self, e: MembershipEffect, s: &mut ProtocolState) -> bool {
-        self.0.membership_effect(e, s)
-    }
-    fn dispatch_membership(&mut self, e: MembershipEffect, r: &mut Runtime) -> bool {
-        FullAudioPlatform(self.0).dispatch_membership(e, r)
-    }
-}
-impl<P: RxPlatform> AdaptivePlatform for FullRxPlatform<'_, P> {
-    fn tdma_rx_timestamp(&mut self, physical_stamp: i64) -> Option<i64> {
-        self.0.tdma_rx_timestamp(physical_stamp)
-    }
-    async fn adaptive_status_async(&mut self, status: crate::runtime::Membership) -> AdaptiveReply {
-        self.0.adaptive_status_async(status).await
-    }
-    fn adaptive_effect(&mut self, e: AdaptiveEffect, io: AdaptiveIo<'_>) -> AdaptiveReply {
-        self.0.adaptive_effect(e, io)
-    }
-    fn owned_adaptive_wrappers(&self) -> bool {
-        true
-    }
-    fn owned_tx_wrappers(&self) -> bool {
-        true
-    }
-    fn owned_audio_wrappers(&self) -> bool {
-        true
-    }
-    fn audio_effect(&mut self, e: AudioEffect<'_>) -> i64 {
-        self.0.audio_io(e)
-    }
-    async fn audio_effect_async(&mut self, e: AudioEffect<'_>) -> i64 {
-        self.0.audio_io_async(e).await
-    }
-    fn clock_snapshot(&mut self) -> Option<ClockSnapshot> {
-        self.0.clock_snapshot()
-    }
-    fn radio_send(&mut self, packet: RadioSend<'_>) -> i32 {
-        self.0.radio_send(packet)
-    }
-    async fn radio_send_async(&mut self, packet: RadioSend<'_>) -> i32 {
-        self.0.radio_send_async(packet).await
-    }
-    fn radio_send_classified(
-        &mut self,
-        packet: RadioSend<'_>,
-    ) -> crate::protocol_tx::RadioSendResult {
-        self.0.radio_send_classified(packet)
-    }
-    async fn radio_send_classified_async(
-        &mut self,
-        packet: RadioSend<'_>,
-    ) -> crate::protocol_tx::RadioSendResult {
-        self.0.radio_send_classified_async(packet).await
-    }
-}
-impl<P: RxPlatform> AudioPlatform for FullRxPlatform<'_, P> {
-    fn audio_io(&mut self, e: AudioEffect<'_>) -> i64 {
-        self.0.audio_io(e)
-    }
-    async fn audio_io_async(&mut self, e: AudioEffect<'_>) -> i64 {
-        self.0.audio_io_async(e).await
-    }
-}
-impl<P: RxPlatform> RxPlatform for FullRxPlatform<'_, P> {
-    fn rx_io(&mut self, e: RxEffect) -> i32 {
-        self.0.rx_io(e)
-    }
-}
-
-impl Runtime {
     pub fn rx_state(&self) -> &RxState {
         &self.rx_state
     }
@@ -223,9 +108,7 @@ impl Runtime {
         received_us: i64,
         p: &mut impl RxPlatform,
     ) -> Result<bool, Error> {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms())
-            || !p.owned_audio_wrappers()
-        {
+        if !accepts_protocol_algorithms(p) || !p.owned_audio_wrappers() {
             return Err(Error::NotIntegrated);
         }
         if payload.len() > 209 {
@@ -249,9 +132,7 @@ impl Runtime {
     }
     /// Pops each record before processing; cancellation does not requeue it.
     pub async fn rx_work_handler_async(&mut self, p: &mut impl RxPlatform) -> Result<(), Error> {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms())
-            || !p.owned_audio_wrappers()
-        {
+        if !accepts_protocol_algorithms(p) || !p.owned_audio_wrappers() {
             return Err(Error::NotIntegrated);
         }
         self.rx_state.work_pending = false;
@@ -277,9 +158,7 @@ impl Runtime {
         received_us: i64,
         p: &mut impl RxPlatform,
     ) -> Result<(), Error> {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms())
-            || !p.owned_audio_wrappers()
-        {
+        if !accepts_protocol_algorithms(p) || !p.owned_audio_wrappers() {
             return Err(Error::NotIntegrated);
         }
         let counters = &mut self.audio_state.counters;
@@ -339,5 +218,143 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod fixture {
+    use super::*;
+    use crate::platform::{Integration, Platform};
+    use crate::protocol_adaptive::{AdaptiveEffect, AdaptiveIo, AdaptivePlatform, AdaptiveReply};
+    use crate::protocol_audio::{AudioEffect, FullAudioPlatform};
+    use crate::protocol_membership::{MembershipEffect, MembershipPlatform, ProtocolState};
+    use crate::protocol_tx::{ClockSnapshot, RadioSend};
+
+    /// Exercise RX in isolation without claiming ownership of the full protocol.
+    pub struct FullRxPlatform<'a, P: RxPlatform>(pub &'a mut P);
+    impl<P: RxPlatform> Platform for FullRxPlatform<'_, P> {
+        fn ingress_gate_changed(
+            &mut self,
+            gate: crate::protocol_audio::IngressAdmissionGate,
+            purge: bool,
+        ) {
+            self.0.ingress_gate_changed(gate, purge);
+        }
+        fn prepare_ingress_boundary(&mut self, gate: crate::protocol_audio::IngressAdmissionGate) {
+            self.0.prepare_ingress_boundary(gate);
+        }
+        fn tx_window_valid(&self) -> bool {
+            self.0.tx_window_valid()
+        }
+        fn owned_protocol_algorithms(&self) -> bool {
+            self.0.owned_protocol_algorithms()
+        }
+        fn integration(&self) -> Integration {
+            self.0.integration()
+        }
+        fn now_us(&self) -> i64 {
+            self.0.now_us()
+        }
+        async fn apply_async(&mut self, e: Effect) -> Reply {
+            self.0.apply_async(e).await
+        }
+        fn apply(&mut self, e: Effect) -> Reply {
+            self.0.apply(e)
+        }
+        fn dispatch_audio(&mut self, e: Effect, r: &mut Runtime) -> Option<Reply> {
+            FullAudioPlatform(self.0).dispatch_audio(e, r)
+        }
+        fn dispatch_rx(&mut self, e: Effect, r: &mut Runtime) -> Option<Reply> {
+            r.dispatch_rx_lifecycle(self, e)
+        }
+    }
+    impl<P: RxPlatform> MembershipPlatform for FullRxPlatform<'_, P> {
+        async fn membership_output_async(
+            &mut self,
+            output: crate::protocol_membership::MembershipOutput,
+        ) -> bool {
+            self.0.membership_output_async(output).await
+        }
+        async fn dispatch_membership_async(
+            &mut self,
+            e: MembershipEffect,
+            r: &mut Runtime,
+        ) -> bool {
+            FullAudioPlatform(self.0)
+                .dispatch_membership_async(e, r)
+                .await
+        }
+        fn uptime_ms(&mut self) -> i64 {
+            self.0.uptime_ms()
+        }
+        fn membership_effect(&mut self, e: MembershipEffect, s: &mut ProtocolState) -> bool {
+            self.0.membership_effect(e, s)
+        }
+        fn dispatch_membership(&mut self, e: MembershipEffect, r: &mut Runtime) -> bool {
+            FullAudioPlatform(self.0).dispatch_membership(e, r)
+        }
+    }
+    impl<P: RxPlatform> AdaptivePlatform for FullRxPlatform<'_, P> {
+        fn tdma_rx_timestamp(&mut self, physical_stamp: i64) -> Option<i64> {
+            self.0.tdma_rx_timestamp(physical_stamp)
+        }
+        async fn adaptive_status_async(
+            &mut self,
+            status: crate::runtime::Membership,
+        ) -> AdaptiveReply {
+            self.0.adaptive_status_async(status).await
+        }
+        fn adaptive_effect(&mut self, e: AdaptiveEffect, io: AdaptiveIo<'_>) -> AdaptiveReply {
+            self.0.adaptive_effect(e, io)
+        }
+        fn owned_adaptive_wrappers(&self) -> bool {
+            true
+        }
+        fn owned_tx_wrappers(&self) -> bool {
+            true
+        }
+        fn owned_audio_wrappers(&self) -> bool {
+            true
+        }
+        fn audio_effect(&mut self, e: AudioEffect<'_>) -> i64 {
+            self.0.audio_io(e)
+        }
+        async fn audio_effect_async(&mut self, e: AudioEffect<'_>) -> i64 {
+            self.0.audio_io_async(e).await
+        }
+        fn clock_snapshot(&mut self) -> Option<ClockSnapshot> {
+            self.0.clock_snapshot()
+        }
+        fn radio_send(&mut self, packet: RadioSend<'_>) -> i32 {
+            self.0.radio_send(packet)
+        }
+        async fn radio_send_async(&mut self, packet: RadioSend<'_>) -> i32 {
+            self.0.radio_send_async(packet).await
+        }
+        fn radio_send_classified(
+            &mut self,
+            packet: RadioSend<'_>,
+        ) -> crate::protocol_tx::RadioSendResult {
+            self.0.radio_send_classified(packet)
+        }
+        async fn radio_send_classified_async(
+            &mut self,
+            packet: RadioSend<'_>,
+        ) -> crate::protocol_tx::RadioSendResult {
+            self.0.radio_send_classified_async(packet).await
+        }
+    }
+    impl<P: RxPlatform> AudioPlatform for FullRxPlatform<'_, P> {
+        fn audio_io(&mut self, e: AudioEffect<'_>) -> i64 {
+            self.0.audio_io(e)
+        }
+        async fn audio_io_async(&mut self, e: AudioEffect<'_>) -> i64 {
+            self.0.audio_io_async(e).await
+        }
+    }
+    impl<P: RxPlatform> RxPlatform for FullRxPlatform<'_, P> {
+        fn rx_io(&mut self, e: RxEffect) -> i32 {
+            self.0.rx_io(e)
+        }
     }
 }

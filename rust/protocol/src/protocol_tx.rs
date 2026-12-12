@@ -225,7 +225,7 @@ impl Runtime {
         seq: u8,
         p: &mut impl AdaptivePlatform,
     ) -> RadioSendResult {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
+        if !accepts_protocol_algorithms(p) {
             return RadioSendResult {
                 code: ENOTSUP,
                 disposition: SubmissionDisposition::NotSubmitted,
@@ -260,7 +260,7 @@ impl Runtime {
         payload: &[u8],
         p: &mut impl AdaptivePlatform,
     ) -> i32 {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
+        if !accepts_protocol_algorithms(p) {
             return ENOTSUP;
         }
         let seq = self.tx_next_seq();
@@ -341,7 +341,7 @@ impl Runtime {
     }
 
     pub async fn tx_send_join_request_async(&mut self, p: &mut impl AdaptivePlatform) -> i32 {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
+        if !accepts_protocol_algorithms(p) {
             return ENOTSUP;
         }
         let join = w::JoinV3 {
@@ -435,7 +435,7 @@ impl Runtime {
     }
 
     pub async fn tx_send_sync_async(&mut self, p: &mut impl AdaptivePlatform) -> i32 {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
+        if !accepts_protocol_algorithms(p) {
             return ENOTSUP;
         }
         let Some(clock) = p.clock_snapshot() else {
@@ -473,7 +473,7 @@ impl Runtime {
     }
 
     pub async fn tx_control_handler_async(&mut self, frame: u32, p: &mut impl AdaptivePlatform) {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
+        if !accepts_protocol_algorithms(p) {
             return;
         }
         self.adaptive_frame_tick_async(frame, p).await;
