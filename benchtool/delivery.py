@@ -4,6 +4,9 @@ from dataclasses import dataclass, field
 from itertools import groupby, permutations
 import re
 
+_TX_DETAILS = ("local_prefit_no_time", "local_prefit_consumed", "local_deferred_recovery",
+               "rf_audio_fail", "tx_ring_drop", "tx_purge_drop")
+
 
 @dataclass
 class Trace:
@@ -38,7 +41,7 @@ class Trace:
                     "spi_audio_in", "rf_audio_ok", "rf_rx_audio_ok", "spi_out_ok",
                     "tx_audio", "spi_rx", "play_q_ok", "play_q_drop", "prev1_accept",
                     "rx_store_pop", "decode_ok", "i2s_err", "starved", "queue_rejects",
-                    "bad_crc", "boots", "spi_clock_us"):
+                     "bad_crc", "boots", "spi_clock_us", *_TX_DETAILS):
             value = values.get(key)
             if not isinstance(value, int):
                 continue
@@ -58,6 +61,7 @@ def _quiet(samples):
 
 
 def _boundaries(source, tx, rx, sink):
+    tx_keys = ["spi_audio_in", "rf_audio_ok", *(key for key in _TX_DETAILS if key in tx)]
     for a, b in _quiet(tx["rf_audio_ok"]):
         for c, d in _quiet(rx["rf_rx_audio_ok"]):
             start, end = max(a, c), min(b, d)
@@ -66,7 +70,7 @@ def _boundaries(source, tx, rx, sink):
             boundary = {}
             for samples, keys in (
                 (source, "capture_ok vox_skip encode_ok tx_handoff spi_ok"),
-                (tx, "spi_audio_in rf_audio_ok"),
+                (tx, " ".join(tx_keys)),
                 (rx, "rf_rx_audio_ok spi_out_ok tx_audio bad_crc starved queue_rejects"),
                 (sink, "spi_rx play_q_ok play_q_drop prev1_accept rx_store_pop decode_ok i2s_err"),
             ):
@@ -112,6 +116,12 @@ def compute_correlated_delivery(all_stats):
             sent, decoded = counts["encode_ok"], counts["decode_ok"]
             if not sent:
                 continue
+            # A proven predecessor delivers two local entries in one RF packet.
+            if "local_deferred_recovery" in counts:
+                counts["tx_unaccounted"] = (counts["spi_audio_in"] - counts["rf_audio_ok"]
+                                            - counts["local_deferred_recovery"])
+                if counts["tx_unaccounted"] < 0:
+                    continue
             ordered = [counts[k] for k in (
                 "encode_ok", "tx_handoff", "spi_ok", "spi_audio_in", "rf_audio_ok",
                 "rf_rx_audio_ok", "spi_out_ok", "tx_audio", "spi_rx", "play_q_ok")]

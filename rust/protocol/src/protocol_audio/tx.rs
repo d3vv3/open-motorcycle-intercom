@@ -18,8 +18,16 @@ impl Runtime {
             inc(&mut self.audio_state.counters.tx_queue_drain);
         }
     }
-    fn consume_ordinary_local_entry(&mut self, outcome: LocalOutcome) {
+    fn finish_local_entry(&mut self, outcome: LocalOutcome) {
         if outcome == LocalOutcome::NoTimeBeforeAttempt {
+            // Nothing reached the radio. Keep speech for the next slot, where
+            // a verified predecessor copy can carry both frames in one send.
+            if let Some(seq) = self.local_tail_is_active_v2() {
+                self.audio_state.deferred_pending = true;
+                self.audio_state.deferred_seq = seq;
+                self.audio_state.relay_contention_turn = false;
+                return;
+            }
             let actual = 1.min(self.audio_state.tx_depth());
             self.audio_state.counters.local_prefit_consumed = self
                 .audio_state
@@ -317,14 +325,14 @@ impl Runtime {
                     let outcome = self
                         .transmit_local_entry_impl(&entry, flags, false, 0, p)
                         .await;
-                    self.consume_ordinary_local_entry(outcome);
+                    self.finish_local_entry(outcome);
                 }
             } else {
                 let entry = self.audio_state.tx[usize::from(self.audio_state.tx_tail)];
                 let outcome = self
                     .transmit_local_entry_impl(&entry, flags, false, CURRENT_ONLY_AIRTIME_US, p)
                     .await;
-                self.consume_ordinary_local_entry(outcome);
+                self.finish_local_entry(outcome);
                 if p.audio_effect(AudioEffect::SlotRemainingUs) as u32 >= CURRENT_ONLY_AIRTIME_US {
                     self.transmit_relay_entry_impl(0, p).await;
                 }
@@ -348,6 +356,7 @@ impl Runtime {
             self.transmit_relay_entry_impl(0, p).await;
         } else if local {
             let proven = self.deferred_tail_has_proven_successor();
+            let deferred_seq = self.audio_state.deferred_seq;
             self.audio_state.deferred_pending = false;
             self.audio_state.deferred_seq = 0;
             if proven {
@@ -355,6 +364,12 @@ impl Runtime {
                 let outcome = self
                     .transmit_local_entry_impl(&entry, flags, true, 0, p)
                     .await;
+                if outcome == LocalOutcome::NoTimeBeforeAttempt {
+                    self.audio_state.deferred_pending = true;
+                    self.audio_state.deferred_seq = deferred_seq;
+                    self.audio_state.relay_contention_turn = false;
+                    return;
+                }
                 if outcome == LocalOutcome::Success {
                     self.consume_local_audio_entries(2, true);
                     inc(&mut self.audio_state.counters.local_deferred_recovery);
@@ -375,7 +390,7 @@ impl Runtime {
             if relay && !self.audio_state.relay_contention_turn {
                 self.audio_state.relay_contention_turn = true;
             }
-            self.consume_ordinary_local_entry(outcome);
+            self.finish_local_entry(outcome);
         } else if relay {
             self.transmit_relay_entry_impl(0, p).await;
             self.audio_state.relay_contention_turn = false;

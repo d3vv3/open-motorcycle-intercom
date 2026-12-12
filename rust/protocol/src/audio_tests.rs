@@ -240,14 +240,15 @@ fn ordinary_prefit_boundary_preserves_original_packet_queue_and_counters() {
         let mut expected = r.audio_state.counters;
         let seq = r.protocol.tx_seq;
         crate::test_support::finish(r.audio_slot_tx_handler_async(0, 0, &mut io));
-        assert_eq!((r.audio_state.tx_tail, r.audio_state.tx_depth()), (1, 0));
         assert_eq!(r.audio_state.tx, storage);
         let mut actual = r.audio_state.counters;
         if remaining == 532 {
             assert!(io.packets.is_empty());
             assert_eq!(r.protocol.tx_seq, seq);
-            accounting(&r, (1, 1, 1));
+            assert_eq!((r.audio_state.tx_tail, r.audio_state.tx_depth()), (0, 1));
+            accounting(&r, (1, 0, 0));
         } else {
+            assert_eq!((r.audio_state.tx_tail, r.audio_state.tx_depth()), (1, 0));
             assert_eq!(io.packets.len(), 1);
             assert_eq!(io.packets[0].len(), 65);
             assert_eq!(&io.packets[0][9..], bundle(7, 0));
@@ -287,18 +288,23 @@ fn ordinary_prefit_loss_recovery_depends_on_successor_history_and_airtime() {
                 queue(&mut r, &mut io, seq, 0);
                 crate::test_support::finish(r.audio_slot_tx_handler_async(0, 0, &mut io));
                 assert!(io.packets.is_empty());
-                assert_eq!(r.audio_state.tx_depth(), 0);
+                assert_eq!(r.audio_state.tx_depth(), 1);
 
                 queue(&mut r, &mut io, seq.wrapping_add(1), history);
                 io.remaining = remaining;
                 crate::test_support::finish(r.audio_slot_tx_handler_async(0, 1, &mut io));
                 assert_eq!(io.packets.len(), 1);
                 let sent = b::audio_bundle_parse(&io.packets[0][9..]).unwrap();
-                assert_eq!(sent.current_seq, seq.wrapping_add(1));
-                let recovered = !sent.previous1_data.is_empty();
-                assert_eq!(recovered, history == 1 && remaining == 10000);
-                if recovered {
+                if history == 1 && remaining == 10000 {
+                    assert_eq!(sent.current_seq, seq.wrapping_add(1));
                     assert_eq!(sent.previous1_data, &[seq as u8; 48]);
+                    assert_eq!(r.audio_state.counters.local_deferred_recovery, 1);
+                } else {
+                    assert_eq!(sent.current_seq, seq);
+                    assert_eq!(r.audio_state.tx_depth(), 1);
+                    crate::test_support::finish(r.audio_slot_tx_handler_async(0, 2, &mut io));
+                    let last = b::audio_bundle_parse(&io.packets[1][9..]).unwrap();
+                    assert_eq!(last.current_seq, seq.wrapping_add(1));
                 }
                 assert_eq!(r.audio_state.tx_depth(), 0);
             }
@@ -317,7 +323,7 @@ fn mandatory(io: &mut Io) -> Runtime {
 }
 
 #[test]
-fn mandatory_prefit_preserves_both_entries_then_uses_existing_next_slot_policy() {
+fn repeated_short_slots_preserve_the_proven_pair() {
     let mut io = Io {
         remaining: 532,
         ..Io::default()
@@ -328,7 +334,7 @@ fn mandatory_prefit_preserves_both_entries_then_uses_existing_next_slot_policy()
     assert!(io.packets.is_empty());
     assert_eq!((r.audio_state.tx_tail, r.audio_state.tx_depth()), (0, 2));
     assert_eq!(r.audio_state.tx, storage);
-    assert!(!r.audio_state.deferred_pending);
+    assert!(r.audio_state.deferred_pending);
     assert!(!r.audio_state.relay_contention_turn);
     accounting(&r, (1, 0, 0));
     io.remaining = 10000;
@@ -338,11 +344,11 @@ fn mandatory_prefit_preserves_both_entries_then_uses_existing_next_slot_policy()
         b::audio_bundle_parse(&io.packets[0][9..])
             .unwrap()
             .current_seq,
-        6
+        7
     );
-    assert_eq!((r.audio_state.tx_tail, r.audio_state.tx_depth()), (1, 1));
-    assert_eq!(r.audio_state.counters.local_deferred_recovery, 0);
-    accounting(&r, (1, 0, 1));
+    assert_eq!((r.audio_state.tx_tail, r.audio_state.tx_depth()), (2, 0));
+    assert_eq!(r.audio_state.counters.local_deferred_recovery, 1);
+    accounting(&r, (1, 0, 2));
 }
 
 #[test]
@@ -392,11 +398,11 @@ fn dual_send_prefit_reason_keeps_relay_opportunity_in_both_orders() {
         crate::test_support::finish(r.audio_slot_tx_handler_async(0, 0, &mut io));
         assert_eq!(io.packets.len(), 1);
         assert_eq!(&io.packets[0][9..], payload);
-        assert_eq!(r.audio_state.tx_depth(), 0);
+        assert_eq!(r.audio_state.tx_depth(), 1);
         assert_eq!(r.session.relay_tail, r.session.relay_head);
         assert_eq!(r.audio_state.counters.rf_audio_try, 0);
         assert_eq!(r.audio_state.counters.tx_count, 1);
-        accounting(&r, (1, 1, 1));
+        accounting(&r, (1, 0, 0));
     }
 }
 
@@ -464,6 +470,10 @@ fn accounting_counters_wrap_without_changing_the_prefit_result() {
     r.audio_state.counters.local_entries_consumed = u32::MAX;
     crate::test_support::finish(r.audio_slot_tx_handler_async(0, 0, &mut io));
     assert!(io.packets.is_empty());
-    assert_eq!(r.audio_state.tx_depth(), 0);
-    accounting(&r, (0, 0, 0));
+    assert_eq!(r.audio_state.tx_depth(), 1);
+    accounting(&r, (0, u32::MAX, u32::MAX));
+    io.remaining = 10000;
+    crate::test_support::finish(r.audio_slot_tx_handler_async(0, 1, &mut io));
+    assert_eq!(&io.packets[0][9..], bundle(7, 0));
+    accounting(&r, (0, u32::MAX, 0));
 }

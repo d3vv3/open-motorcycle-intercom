@@ -32,6 +32,16 @@ def test_recovery_and_quiet_frames():
     assert [counts[k] for k in ("encode_ok", "rf_rx_audio_ok", "play_q_ok", "decode_ok")] == [947, 937, 935, 941]
 
 
+def test_combined_send_accounts_for_two_frames():
+    ports = captured_burst()
+    tx = ports[1].trace.samples
+    tx["local_deferred_recovery"] = [(t, int(count > 0)) for t, count in tx["rf_audio_ok"]]
+    tx["rf_audio_ok"] = [(t, max(0, count - 1)) for t, count in tx["rf_audio_ok"]]
+    link, = compute_correlated_delivery(ports)["links"]
+    assert link["counters"]["tx_unaccounted"] == 0
+    assert link["counters"]["local_deferred_recovery"] == 1
+
+
 def test_no_estimate_across_missing_boundary_or_restart():
     ports = captured_burst()
     ports[2].trace.samples["decode_ok"].pop()
