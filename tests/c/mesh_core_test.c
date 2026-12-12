@@ -1,4 +1,4 @@
-#include "shared/mesh_core.h"
+#include "components/mesh/mesh_core.h"
 
 #include <assert.h>
 #include <stdio.h>
