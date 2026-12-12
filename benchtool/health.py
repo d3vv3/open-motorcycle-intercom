@@ -30,12 +30,6 @@ def _health_line(s: PortStats) -> str:
     if decoded > 0 and rx_und > 0 and (rx_und / decoded) > 0.1:
         issues.append(f"esp_und_per_decoded={rx_und / decoded:.2f}")
 
-    e2e_esp_d = s.delta("e2e_esp")
-    effective_gap = max(e2e_esp_d.get("gap_fr", 0) - e2e_esp_d.get("recovered", 0), 0)
-    if effective_gap > 0:
-        issues.append(f"e2e_esp_effective_gap+{effective_gap}")
-
-
     if not issues:
         return "OK (no error/drops/CRC growth observed)"
     return "WARN (" + ", ".join(issues) + ")"

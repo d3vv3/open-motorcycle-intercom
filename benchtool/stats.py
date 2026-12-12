@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import re
+from benchtool.delivery import Trace, compute_correlated_delivery
 from dataclasses import dataclass, field
 from typing import Any
 
 from benchtool.parsers import (
     _IDENTITY_KEYS,
-    _PIPE_GAUGE_KEYS,
-    _PIPE_RX_COUNTERS,
-    _PIPE_TX_COUNTERS,
     _SNAPSHOT_GAUGE_KEYS,
 )
 from benchtool.series import (
@@ -24,6 +21,7 @@ class PortStats:
     """Accumulator for a single serial port's parsed metrics."""
 
     port: str
+    trace: Trace = field(default_factory=Trace)
 
     # Connection
     open_ok: bool = False
@@ -236,117 +234,10 @@ def compute_esp_discard_health(s: PortStats) -> dict[str, Any]:
         if row["status"] != "measured":
             continue
         for name, count in row["counters"]["discards"].items():
+            if name == "rx_store_reject":
+                # Redundant predecessor offers normally hit the duplicate filter.
+                count -= row["counters"]["attempts_filters"].get("packet_dup", 0)
+                name = "non_duplicate_reject"
             if count > 0:
                 warnings.append(f"{label} {name}+{count}")
     return {"warnings": warnings, "unavailable": unavailable}
-
-
-def _endpoint(record: dict, direction: str) -> tuple[Any, Any] | None:
-    node = record.get("node")
-    peer = record.get("peer_node", record.get("peer"))
-    source = record.get("src_node", record.get("src"))
-    destination = record.get("dst_node", record.get("dst"))
-    if direction == "tx":
-        source = source if source is not None else node
-        destination = destination if destination is not None else peer
-    else:
-        source = source if source is not None else peer
-        destination = destination if destination is not None else node
-    if source is None or destination is None:
-        return None
-    if source == destination:
-        return None
-    return source, destination
-
-
-def _counter_value(
-    delta: dict[str, int], aliases: tuple[str, ...]
-) -> tuple[str, int] | None:
-    for name in aliases:
-        if name in delta:
-            return name, delta[name]
-    return None
-
-
-def compute_correlated_delivery(all_stats: list[PortStats]) -> dict[str, Any]:
-    """Correlate PIPE TX/RX counters only with explicit session and endpoints."""
-    transmitters: dict[tuple[Any, Any, Any, str], list[dict]] = {}
-    receivers: dict[tuple[Any, Any, Any, str], list[dict]] = {}
-
-    for stats in all_stats:
-        for key, identity in stats.pipe_identity.items():
-            if "session" not in identity:
-                continue
-            stage = str(identity.get("stage", ""))
-            semantic = re.sub(r"(?:[_-](?:tx|rx))$", "", stage)
-            history = stats.pipe_history.get(key, [])
-            delta, resets = _reset_aware_delta(
-                history, _PIPE_GAUGE_KEYS | _IDENTITY_KEYS
-            )
-            tx = _counter_value(delta, _PIPE_TX_COUNTERS)
-            rx = _counter_value(delta, _PIPE_RX_COUNTERS)
-            if tx is not None:
-                endpoints = _endpoint(identity, "tx")
-                if endpoints:
-                    link = (identity["session"], endpoints[0], endpoints[1], semantic)
-                    transmitters.setdefault(link, []).append(
-                        {
-                            "port": stats.port,
-                            "counter": tx[0],
-                            "value": tx[1],
-                            "resets": resets,
-                        }
-                    )
-            if rx is not None:
-                endpoints = _endpoint(identity, "rx")
-                if endpoints:
-                    link = (identity["session"], endpoints[0], endpoints[1], semantic)
-                    receivers.setdefault(link, []).append(
-                        {
-                            "port": stats.port,
-                            "counter": rx[0],
-                            "value": rx[1],
-                            "resets": resets,
-                        }
-                    )
-
-    links: list[dict[str, Any]] = []
-    for link in sorted(set(transmitters) & set(receivers), key=str):
-        tx_entries = transmitters[link]
-        rx_entries = receivers[link]
-        if len(tx_entries) != 1 or len(rx_entries) != 1:
-            continue
-        tx, rx = tx_entries[0], rx_entries[0]
-        status = "ok"
-        percentage = _pct(rx["value"], tx["value"])
-        reset_in_window = tx["counter"] in tx["resets"] or rx["counter"] in rx["resets"]
-        if reset_in_window or (percentage is not None and percentage > 100.0):
-            status = "inconsistent correlated data"
-            percentage = None
-        links.append(
-            {
-                "session": link[0],
-                "sender_node": link[1],
-                "receiver_node": link[2],
-                "stage": link[3],
-                "sender_port": tx["port"],
-                "receiver_port": rx["port"],
-                "sent": tx["value"],
-                "received": rx["value"],
-                "delivery_pct": percentage,
-                "status": status,
-            }
-        )
-
-    if not links:
-        return {
-            "status": "insufficient correlated data",
-            "reason": "PIPE records require matching session, sender, receiver, and stage semantics",
-            "links": [],
-        }
-    overall_status = (
-        "ok"
-        if all(link["status"] == "ok" for link in links)
-        else "inconsistent correlated data"
-    )
-    return {"status": overall_status, "links": links}

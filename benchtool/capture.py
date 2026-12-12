@@ -115,8 +115,9 @@ class PortReader(threading.Thread):
                 self.stats.bytes_rx += len(raw)
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
                 self.stats.lines += 1
-                fh.write(f"{_now_iso()} {line}\n")
-                self._parse_line(line)
+                timestamp = _now_iso()
+                fh.write(f"{timestamp} {line}\n")
+                self._parse_line(line, datetime.fromisoformat(timestamp).timestamp())
         if ser is not None:
             ser.close()
 
@@ -140,10 +141,12 @@ class PortReader(threading.Thread):
         self.stats.open_error = f"Open error: {last_error}"
         return None, connected_once
 
-    def _parse_line(self, line: str) -> None:
+    def _parse_line(self, line: str, timestamp: float | None = None) -> None:
         s = self.stats
 
         pipe = parse_pipeline_logfmt(line)
+        if timestamp is not None:
+            s.trace.record(timestamp, line, pipe)
         if pipe is not None:
             name = _pipe_key(pipe)
             if pipe["stage"] == "cpu" and pipe.get("part") == "task":

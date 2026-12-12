@@ -148,8 +148,6 @@ _IDENTITY_KEYS = {
     "part",
 }
 
-_PIPE_TX_COUNTERS = ("sent", "tx", "tx_ok", "rf_tx_ok", "spi_out_ok")
-_PIPE_RX_COUNTERS = ("received", "rx", "rx_ok", "rf_rx_ok", "ingress_ok")
 
 _SNAPSHOT_GAUGE_KEYS = {
     "adaptive": {"sources"},

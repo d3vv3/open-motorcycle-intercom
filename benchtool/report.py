@@ -8,6 +8,7 @@ from typing import Any
 
 from benchtool.health import _health_line
 from benchtool.parsers import _IDENTITY_KEYS, _PIPE_GAUGE_KEYS, _SNAPSHOT_GAUGE_KEYS
+from benchtool.delivery import delivery_lines
 from benchtool.series import (
     _rate_per_min,
     _reset_aware_delta,
@@ -423,21 +424,7 @@ def write_human_report(
     for s in all_stats:
         lines.extend(_report_lines_for_port(s, duration))
 
-    correlation = compute_correlated_delivery(all_stats)
-    lines.append(f"Correlated delivery: {correlation['status']}")
-    if correlation.get("reason"):
-        lines.append(f"  {correlation['reason']}")
-    for link in correlation["links"]:
-        delivery = (
-            f"{link['delivery_pct']}%"
-            if link["delivery_pct"] is not None
-            else "not reported"
-        )
-        lines.append(
-            f"  session={link['session']} {link['sender_node']}->{link['receiver_node']} "
-            f"stage={link['stage']} sent={link['sent']} received={link['received']} "
-            f"delivery={delivery} status={link['status']}"
-        )
+    lines.extend(delivery_lines(all_stats))
 
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines).rstrip() + "\n")
@@ -514,8 +501,6 @@ def print_quick_summary(all_stats: list[PortStats], duration: int) -> None:
 
     if not printed:
         print("  (no metrics captured)")
-    correlation = compute_correlated_delivery(all_stats)
-    print(f"  Correlated delivery: {correlation['status']}")
-    if any(compute_esp_stage_rows(s) for s in all_stats):
-        print("  ESP-NOW air loss: unknown (no per-sender receive correlation)")
+    for line in delivery_lines(all_stats):
+        print(line)
     print()

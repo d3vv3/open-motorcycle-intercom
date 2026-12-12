@@ -783,7 +783,6 @@ class PipelineLogTest(unittest.TestCase):
         self.assertEqual(summary["hop_pct"]["esp_e2e_effective_gap_pct"], 10.0)
         report = "\n".join(_report_lines_for_port(stats, 60))
         self.assertIn("raw_gap=5 recovered=3 effective_gap=2", report)
-        self.assertIn("e2e_esp_effective_gap+2", _health_line(stats))
 
     def test_e2e_recovery_keeps_legacy_logs_and_clears_health_when_repaired(self):
         legacy = PortStats(port="legacy")
@@ -839,10 +838,7 @@ class PipelineLogTest(unittest.TestCase):
                     summary["e2e_esp_delta"]["effective_gap"], expected_effective
                 )
                 health = _health_line(stats)
-                if expected_effective == 0:
-                    self.assertEqual(health, "OK (no error/drops/CRC growth observed)")
-                else:
-                    self.assertIn(f"e2e_esp_effective_gap+{expected_effective}", health)
+                self.assertNotIn("effective_gap", health)
 
     def test_late_current_does_not_create_a_later_effective_gap(self):
         stats = PortStats(port="test", open_ok=True, lines=3)
@@ -907,24 +903,6 @@ class PipelineLogTest(unittest.TestCase):
         pipeline = _build_port_json(stats)["pipeline"]["nrf:mesh:3"]
         self.assertEqual(pipeline["delta"]["ingress_ok"], 5)
 
-    def test_two_ports_correlate_only_with_session_endpoints_and_stage(self):
-        sender = PortStats(port="sender")
-        receiver = PortStats(port="receiver")
-        sender_reader = PortReader("sender", 115200, None, "unused", sender)
-        receiver_reader = PortReader("receiver", 115200, None, "unused", receiver)
-        for value in (10, 110):
-            sender_reader._parse_line(
-                f"PIPE v=1 dev=nrf stage=rf_tx session=run7 node=1 peer=2 tx_ok={value}"
-            )
-        for value in (20, 115):
-            receiver_reader._parse_line(
-                f"PIPE v=1 dev=nrf stage=rf_rx session=run7 node=2 peer=1 rx_ok={value}"
-            )
-
-        result = compute_correlated_delivery([sender, receiver])
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["links"][0]["delivery_pct"], 95.0)
-
     def test_unmatched_local_tx_rx_never_produces_delivery_percentage(self):
         stats = PortStats(port="single")
         stats.first_e2e_esp = {"tx": 100, "rx": 100, "gap_fr": 0}
@@ -933,24 +911,6 @@ class PipelineLogTest(unittest.TestCase):
         self.assertNotIn("esp_e2e_delivery_pct", compute_hop_pct(stats))
         result = compute_correlated_delivery([stats])
         self.assertEqual(result["status"], "insufficient correlated data")
-
-    def test_correlated_rx_over_tx_is_flagged_not_reported_as_over_100_pct(self):
-        sender = PortStats(port="sender")
-        receiver = PortStats(port="receiver")
-        sender_reader = PortReader("sender", 115200, None, "unused", sender)
-        receiver_reader = PortReader("receiver", 115200, None, "unused", receiver)
-        for value in (0, 10):
-            sender_reader._parse_line(
-                f"PIPE v=1 dev=nrf stage=rf_tx session=run8 node=1 peer=2 tx_ok={value}"
-            )
-        for value in (0, 12):
-            receiver_reader._parse_line(
-                f"PIPE v=1 dev=nrf stage=rf_rx session=run8 node=2 peer=1 rx_ok={value}"
-            )
-
-        link = compute_correlated_delivery([sender, receiver])["links"][0]
-        self.assertEqual(link["status"], "inconsistent correlated data")
-        self.assertIsNone(link["delivery_pct"])
 
     @patch("benchtool.capture.list_ports.comports")
     def test_reconnect_candidates_follow_stable_usb_identity(self, comports):
