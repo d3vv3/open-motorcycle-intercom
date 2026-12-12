@@ -1,5 +1,7 @@
-use nrf_embassy::platform::{AudioBoundary, Effect, Integration, NotIntegrated, Platform, Reply};
-use nrf_embassy::runtime::{
+use openhelmet_protocol::platform::{
+    AudioBoundary, Effect, Integration, NotIntegrated, Platform, Reply,
+};
+use openhelmet_protocol::runtime::{
     CommandKind, Event, Membership, MembershipTransition, Role, Runtime, State, Timer,
     TimerDirective, ENOTSUP,
 };
@@ -174,7 +176,9 @@ impl Platform for Simulation {
                 self.log(41, &[t as i64]);
                 return Reply::Membership(self.membership_reply);
             }
-            Effect::OwnedMembershipTimer(_) => return Reply::Value(nrf_embassy::runtime::ENOTSUP),
+            Effect::OwnedMembershipTimer(_) => {
+                return Reply::Value(openhelmet_protocol::runtime::ENOTSUP)
+            }
             Effect::ResetMembershipSession => (42, vec![]),
             Effect::SyncLost => (43, vec![]),
         };
@@ -489,7 +493,7 @@ fn response_preserves_exact_result_and_wire_generation() {
     runtime.request_start(0, 2, &mut p);
     runtime.command_work_handler(&mut p);
     assert!(p.trace.contains("E 13 20\nE 32 1 0 -5 -1\n"));
-    let command = nrf_embassy::runtime::Command {
+    let command = openhelmet_protocol::runtime::Command {
         kind: CommandKind::Start,
         generation: 255,
         talk_channel: 3,

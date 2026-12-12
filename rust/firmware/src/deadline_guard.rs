@@ -7,8 +7,8 @@ use embassy_nrf::interrupt::typelevel::{Interrupt, RADIO, TIMER4};
 use embassy_nrf::ppi::{Ppi, PpiGroup, Task};
 use embassy_nrf::timer::{Frequency, Timer};
 use embassy_nrf::{Peri, pac, peripherals};
-use embassy_nrf_esb::{DeadlineGuardError, OperationEpoch, TxDeadlineGuard, TxLaunch};
-use nrf_embassy_firmware::deadline::{Error, Registers, State};
+use openhelmet_firmware::deadline::{Error, Registers, State};
+use openhelmet_radio::{DeadlineGuardError, OperationEpoch, TxDeadlineGuard, TxLaunch};
 
 use crate::shared_clock::SharedClock;
 

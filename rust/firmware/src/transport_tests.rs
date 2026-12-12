@@ -1,10 +1,14 @@
 use super::*;
 use core::cell::{Cell, RefCell};
-use nrf_embassy::platform::{Effect, Integration, Platform, Reply};
-use nrf_embassy::protocol_adaptive::{AdaptiveEffect, AdaptiveIo, AdaptivePlatform, AdaptiveReply};
-use nrf_embassy::protocol_audio::AudioEffect;
-use nrf_embassy::protocol_membership::{MembershipEffect, MembershipPlatform, ProtocolState};
-use nrf_embassy::runtime::{Event, Membership, Role, Runtime, State};
+use openhelmet_protocol::platform::{Effect, Integration, Platform, Reply};
+use openhelmet_protocol::protocol_adaptive::{
+    AdaptiveEffect, AdaptiveIo, AdaptivePlatform, AdaptiveReply,
+};
+use openhelmet_protocol::protocol_audio::AudioEffect;
+use openhelmet_protocol::protocol_membership::{
+    MembershipEffect, MembershipPlatform, ProtocolState,
+};
+use openhelmet_protocol::runtime::{Event, Membership, Role, Runtime, State};
 use openhelmet_wire::audio_bundle as b;
 
 fn gate(enabled: bool, epoch: u32) -> IngressAdmissionGate {
@@ -41,7 +45,7 @@ fn command(kind: CommandKind, generation: u8) -> Command {
 
 #[test]
 fn bridge_ack_only_follows_zero_publication_or_previously_admitted_duplicate() {
-    use nrf_embassy::bridge::{Bridge, Consumer, MAX_PAYLOAD, TRANSFER_SIZE};
+    use openhelmet_protocol::bridge::{Bridge, Consumer, MAX_PAYLOAD, TRANSFER_SIZE};
     use openhelmet_wire::bridge as wire;
     struct Adapter<'a> {
         state: &'a mut TransportState,
@@ -517,9 +521,9 @@ impl MembershipPlatform for StrictBoundaryIo<'_> {
     }
     async fn membership_output_async(
         &mut self,
-        output: nrf_embassy::protocol_membership::MembershipOutput,
+        output: openhelmet_protocol::protocol_membership::MembershipOutput,
     ) -> bool {
-        use nrf_embassy::protocol_membership::MembershipOutput;
+        use openhelmet_protocol::protocol_membership::MembershipOutput;
         self.output.set(match output {
             MembershipOutput::Log { .. } => 3,
             MembershipOutput::Event { id: 5, .. } => 4,
@@ -534,13 +538,13 @@ impl AdaptivePlatform for StrictBoundaryIo<'_> {
         AdaptiveReply::Applied
     }
 }
-impl nrf_embassy::protocol_audio::AudioPlatform for StrictBoundaryIo<'_> {
+impl openhelmet_protocol::protocol_audio::AudioPlatform for StrictBoundaryIo<'_> {
     fn audio_io(&mut self, _: AudioEffect<'_>) -> i64 {
         0
     }
 }
-impl nrf_embassy::protocol_rx::RxPlatform for StrictBoundaryIo<'_> {
-    fn rx_io(&mut self, _: nrf_embassy::protocol_rx::RxEffect) -> i32 {
+impl openhelmet_protocol::protocol_rx::RxPlatform for StrictBoundaryIo<'_> {
+    fn rx_io(&mut self, _: openhelmet_protocol::protocol_rx::RxEffect) -> i32 {
         0
     }
 }
@@ -573,7 +577,7 @@ fn finish_boundary<F: core::future::Future>(future: F) -> F::Output {
 
 #[test]
 fn strict_first_resume_closes_real_transport_before_initial_disable_and_repeat_keeps_queue() {
-    use nrf_embassy::protocol_runtime::FullProtocolPlatform;
+    use openhelmet_protocol::protocol_runtime::FullProtocolPlatform;
     let transport = RefCell::new(inbox());
     let now = Cell::new(100_000);
     let output = Cell::new(0);
@@ -591,7 +595,7 @@ fn strict_first_resume_closes_real_transport_before_initial_disable_and_repeat_k
     for generation in [1, 2] {
         let gate = runtime.ingress_admission_gate();
         // Queue sixteen packets under an open transport gate of this epoch.
-        let open = nrf_embassy::protocol_audio::IngressAdmissionGate {
+        let open = openhelmet_protocol::protocol_audio::IngressAdmissionGate {
             enabled: true,
             epoch: gate.epoch,
         };
@@ -642,8 +646,8 @@ fn strict_first_resume_closes_real_transport_before_initial_disable_and_repeat_k
 
 #[test]
 fn strict_participant_loss_closes_real_transport_during_log_and_event_preserving_source_epoch() {
-    use nrf_embassy::protocol_membership::Input;
-    use nrf_embassy::protocol_runtime::FullProtocolPlatform;
+    use openhelmet_protocol::protocol_membership::Input;
+    use openhelmet_protocol::protocol_runtime::FullProtocolPlatform;
     use openhelmet_wire::mesh as w;
     let transport = RefCell::new(inbox());
     let now = Cell::new(100_000);

@@ -327,6 +327,8 @@ impl PrxStateMachine {
         }
 
         let Some(idx) = alloc_dma_buffer(pool) else {
+            pool.starved
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             return Err(Error::OutOfMemory);
         };
         self.rx_idx = idx;
@@ -355,6 +357,8 @@ impl PrxStateMachine {
                 match self.radio.check_packet() {
                     RxResult::RadioFault => (PrxEvent::None, None),
                     RxResult::BadCrc => {
+                        pool.bad_crc
+                            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                         // Bad CRC — radio already restarted with same PACKETPTR.
                         (PrxEvent::BadCrc, None)
                     }
@@ -380,6 +384,8 @@ impl PrxStateMachine {
                         let is_dup = self.radio.check_duplicate(pipe, pid, crc);
 
                         if is_dup {
+                            pool.duplicates
+                                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                             // Duplicate NoAck — restart RX with new buffer
                             match alloc_dma_buffer(pool) {
                                 Some(new_idx) => {
@@ -415,8 +421,8 @@ impl PrxStateMachine {
                                 self.restart_rx_no_ack(dma_ptr);
                             }
                             None => {
-                                // No buffer available - stop radio and go idle
-
+                                pool.starved
+                                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                                 self.radio.stop();
                                 self.state = StatePrx::Idle;
                             }

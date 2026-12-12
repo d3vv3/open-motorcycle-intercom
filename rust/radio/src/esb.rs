@@ -1229,7 +1229,7 @@ impl<const N: usize, const SIZE: usize> Esb<N, SIZE> {
 /// Neither Send nor Sync: keep the ticket in its creating task, not IRQ handlers.
 ///
 /// ```compile_fail
-/// use embassy_nrf_esb::SendTicket;
+/// use openhelmet_radio::SendTicket;
 /// fn require_send() {
 ///     fn assert_send<S: Send>() {}
 ///     assert_send::<SendTicket<'static, 4, 256>>();
@@ -1237,7 +1237,7 @@ impl<const N: usize, const SIZE: usize> Esb<N, SIZE> {
 /// ```
 ///
 /// ```compile_fail
-/// use embassy_nrf_esb::SendTicket;
+/// use openhelmet_radio::SendTicket;
 /// fn require_sync() {
 ///     fn assert_sync<S: Sync>() {}
 ///     assert_sync::<SendTicket<'static, 4, 256>>();
@@ -1283,7 +1283,7 @@ impl<const N: usize, const SIZE: usize> SendTicket<'_, N, SIZE> {
     /// hard deadline guarantee. Notifications may be spurious; poll checks epochs.
     ///
     /// ```compile_fail
-    /// use embassy_nrf_esb::SendTicket;
+    /// use openhelmet_radio::SendTicket;
     /// fn require_send(ticket: SendTicket<'_, 4, 256>) {
     ///     fn assert_send<S: Send>(_: S) {}
     ///     assert_send(ticket.wait(|| 0));
@@ -1291,7 +1291,7 @@ impl<const N: usize, const SIZE: usize> SendTicket<'_, N, SIZE> {
     /// ```
     ///
     /// ```compile_fail
-    /// use embassy_nrf_esb::SendTicket;
+    /// use openhelmet_radio::SendTicket;
     /// fn require_sync(ticket: SendTicket<'_, 4, 256>) {
     ///     fn assert_sync<S: Sync>(_: S) {}
     ///     assert_sync(ticket.wait(|| 0));

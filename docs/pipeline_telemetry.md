@@ -41,8 +41,29 @@ PIPE_BRIDGE v=1 spi_poll_id=5000 spi_clock_us=10000000 ingress_ok=98 tx_audio=96
 | `PIPE_AUDIO_TX` | Local and relay TX queues, ESB audio attempts, and bundles |
 | `PIPE_AUDIO_RX` | ESB audio receive, drops, and SPI egress |
 | `PIPE_BRIDGE` | Bridge queues, sequence and CRC checks, and ACK pulses |
+| `PIPE_RADIO` | ESB receive counters: `bad_crc`, `duplicates`, `starved`, `queue_rejects` |
+
+Radio counters wrap at 32 bits and reset on boot. `starved` counts failed
+attempts to start or resume RX because no DMA buffer was free. `queue_rejects`
+counts packets dropped when the receive queue refused publication. Compare
+deltas within one boot, using fresh actor snapshots.
 
 `PIPE_RESET` reports reset and fault information on the same USB console.
+
+### Two-board firmware comparison
+
+1. Follow the [USB power and flashing procedure](wiring.md#usb-flashing-or-nrf-serial-capture).
+   Run both nodes on the baseline first, then both on the candidate. Keep the S31
+   firmware, channel and board positions the same.
+2. Capture both USB consoles in a separate directory for each run. Record each
+   source SHA and the time from startup to joining the same group.
+3. Check audio in each direction and with both people speaking. Note dropouts
+   and check that the audio TX and RX counts advance on the expected boards.
+4. Restart one node. Verify that it rejoins without intervention and repeat
+   the audio check. Look for unexpected resets on either board.
+5. On the candidate, compare `PIPE_RADIO` before and after each audio check.
+   Investigate any increase in `starved` or `queue_rejects`. Note CRC and
+   duplicate counts alongside dropouts. The baseline has no `PIPE_RADIO` row.
 
 ## Useful Counters
 

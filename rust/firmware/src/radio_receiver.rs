@@ -6,18 +6,18 @@ use critical_section::Mutex;
 use embassy_nrf::interrupt::Priority;
 use embassy_nrf::interrupt::typelevel::{Binding, Handler, Interrupt, RADIO, TIMER4};
 use embassy_nrf::{Peri, peripherals};
-use embassy_nrf_esb::Esb;
-use embassy_nrf_esb::addresses::EsbAddresses;
-use embassy_nrf_esb::config::{Bitrate, Channel, CrcConfig, EsbConfig, TxPower};
-use embassy_nrf_esb::payload::PacketPool;
-use nrf_embassy::protocol_tx::{RadioSend, RadioSendResult, SubmissionDisposition};
-use nrf_embassy::runtime::EINVAL;
-use nrf_embassy_firmware::actor_policy::{RfLifecycle, TxCounters};
-use nrf_embassy_firmware::diagnostics::RadioSnapshot;
-use nrf_embassy_firmware::radio_result::{error_errno, fault_errno, launch_error, record_outcome};
-use nrf_embassy_firmware::receiver::{
+use openhelmet_firmware::actor_policy::{RfLifecycle, TxCounters};
+use openhelmet_firmware::diagnostics::RadioSnapshot;
+use openhelmet_firmware::radio_result::{error_errno, fault_errno, launch_error, record_outcome};
+use openhelmet_firmware::receiver::{
     ReceiverMetadata, ReceiverRecord, ReceiverSnapshot, device_identity,
 };
+use openhelmet_protocol::protocol_tx::{RadioSend, RadioSendResult, SubmissionDisposition};
+use openhelmet_protocol::runtime::EINVAL;
+use openhelmet_radio::Esb;
+use openhelmet_radio::addresses::EsbAddresses;
+use openhelmet_radio::config::{Bitrate, Channel, CrcConfig, EsbConfig, TxPower};
+use openhelmet_radio::payload::PacketPool;
 
 use static_cell::StaticCell;
 
@@ -174,6 +174,7 @@ impl RadioOwner {
                 .map(|epoch| epoch.value()),
             channel: self.channel,
             tx: self.tx,
+            rx: POOL.rx_counters(),
         }
     }
     pub(crate) fn identity(&self) -> [u8; 5] {
@@ -248,7 +249,7 @@ impl RadioOwner {
         let result = match deadline {
             Some(until) => {
                 if let Err(result) =
-                    nrf_embassy_firmware::actor_policy::bounded_air_deadline_classified(
+                    openhelmet_firmware::actor_policy::bounded_air_deadline_classified(
                         now_us as i64,
                         until as i64,
                         packet.bytes.len(),

@@ -18,7 +18,7 @@ pub mod timing;
 pub mod timing_clock;
 pub mod transport;
 
-use nrf_embassy::bridge::{MAX_PAYLOAD, TRANSFER_SIZE};
+use openhelmet_protocol::bridge::{MAX_PAYLOAD, TRANSFER_SIZE};
 use openhelmet_wire::bridge as frame;
 
 /// Preserve framing, sequence, v6 membership and padding, but do not advertise
