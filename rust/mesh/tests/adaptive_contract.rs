@@ -53,61 +53,6 @@ fn packet(v: &mut Vec<u8>, x: ForwardPacket) {
     p16(v, x.payload_len);
     p32(v, x.enqueued_ms);
 }
-fn state(v: &mut Vec<u8>, s: Snapshot) {
-    v.extend([s.local_id, s.leader_id, s.members]);
-    p32(v, s.term);
-    p32(v, s.leader_since_ms);
-    p32(v, s.better_since_ms);
-    v.push(s.better_id);
-    for n in s.nodes {
-        v.extend([
-            u8::from(n.present),
-            u8::from(n.report_seen),
-            u8::from(n.seq_seen),
-        ]);
-        identity(v, n.identity);
-        p32(v, n.last_seen_ms);
-        p32(v, n.report_ms);
-        p32(v, n.report_seq);
-        v.extend([n.loss_quality, n.direct_mask]);
-        v.extend(n.rssi.map(|x| x as u8));
-        v.extend(n.quality);
-        v.push(n.leader_id);
-        p32(v, n.term);
-    }
-    v.extend(s.edge_live);
-    handover(v, s.pending);
-    v.push(s.ack_mask);
-    p32(v, s.deadline_ms);
-    p32(v, s.recovery_deadline_ms);
-    p32(v, s.membership_revision);
-    p32(v, s.publish_revision);
-    v.push(u8::from(s.membership_revision_seen));
-    for x in s.request_seq {
-        p32(v, x);
-    }
-    for x in s.request_deadline_ms {
-        p32(v, x);
-    }
-    v.extend(s.request_seq_seen.map(u8::from));
-    v.extend(s.request_active.map(u8::from));
-    v.extend([
-        u8::from(s.prepared),
-        u8::from(s.committed),
-        u8::from(s.transition_done),
-    ]);
-    for k in s.cache {
-        v.extend([k.packet_type, k.src_id, k.seq]);
-        p32(v, k.term);
-        p32(v, k.seen_ms);
-        identity(v, k.origin);
-        v.push(u8::from(k.used));
-    }
-    for q in s.queue {
-        packet(v, q);
-    }
-    v.extend([s.queue_head, s.queue_count]);
-}
 struct Decoder<'a>(&'a [u8]);
 impl Decoder<'_> {
     fn byte(&mut self) -> u8 {
@@ -438,8 +383,7 @@ struct Corpus {
 }
 impl Corpus {
     fn push(&mut self, x: Input) -> Vec<u8> {
-        let mut v = x.run(&mut self.s);
-        state(&mut v, self.s.snapshot());
+        let v = x.run(&mut self.s);
         self.count += 1;
         self.covered[usize::from(x.op)] = true;
         v

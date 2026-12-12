@@ -72,89 +72,13 @@ fn leave() -> Leave {
     }
 }
 
-fn number(dst: &mut Vec<u8>, n: u32) {
-    dst.extend_from_slice(&n.to_le_bytes());
-}
-
-fn serialize_snapshot(dst: &mut Vec<u8>, s: &Snapshot) {
-    dst.extend_from_slice(&[
-        s.state as u8,
-        s.role as u8,
-        s.node_id,
-        s.slot_index as u8,
-        s.coordinator_id,
-    ]);
-    number(dst, s.term);
-    dst.extend_from_slice(&[s.peer_count, u8::from(s.participant_membership_known)]);
-    dst.extend_from_slice(&s.local_address);
-    dst.push(s.address_len);
-}
-
-fn serialize_event(dst: &mut Vec<u8>, e: &Event) {
-    let tag = match e.data {
-        EventData::Sync(_) => 0,
-        EventData::JoinAck(_) => 1,
-        EventData::SlotMap(_) => 2,
-        EventData::Leave(_) => 3,
-        EventData::Unknown(n) => n,
-    };
-    number(dst, tag);
-    dst.extend_from_slice(&[e.sender_id, u8::from(e.payload_valid)]);
-    match e.data {
-        EventData::Sync(s) => {
-            dst.extend_from_slice(&s.coordinator_address);
-            dst.push(s.address_len);
-            number(dst, s.term);
-        }
-        EventData::JoinAck(a) => {
-            dst.extend_from_slice(&[a.assigned_id, a.slot_index, a.coordinator_id]);
-            dst.extend_from_slice(&a.target_address);
-            dst.push(a.address_len);
-        }
-        EventData::SlotMap(m) => {
-            dst.push(m.slot_count);
-            dst.extend_from_slice(&m.slot_ids);
-            dst.push(m.active_speaker_count);
-            dst.extend_from_slice(&m.active_speaker_ids);
-            dst.extend_from_slice(&m.relay_masks);
-        }
-        EventData::Leave(l) => {
-            number(
-                dst,
-                match l.identity {
-                    LeaveIdentity::Invalid => 0,
-                    LeaveIdentity::Legacy => 1,
-                    LeaveIdentity::Address => 2,
-                    LeaveIdentity::Unknown(n) => n,
-                },
-            );
-            dst.extend_from_slice(&l.sender_address);
-            dst.push(l.address_len);
-            dst.extend_from_slice(&[
-                u8::from(l.peer.present),
-                u8::from(l.peer.active),
-                u8::from(l.peer.announced),
-                l.peer.node_id,
-            ]);
-            dst.extend_from_slice(&l.peer.address);
-            dst.push(l.peer.address_len);
-        }
-        EventData::Unknown(_) => {}
-    }
-}
-
 #[derive(Default)]
 struct Corpus {
-    input: Vec<u8>,
-    expected: Vec<u8>,
-    cases: Vec<(&'static str, usize)>,
     current: Snapshot,
 }
 
 impl Corpus {
     fn reset(&mut self, s: Snapshot) {
-        self.input.push(0);
-        serialize_snapshot(&mut self.input, &s);
         self.current = s;
     }
     fn step(
@@ -164,9 +88,6 @@ impl Corpus {
         current_present: bool,
         event_present: bool,
     ) -> MembershipResult {
-        self.input
-            .extend_from_slice(&[1, u8::from(current_present), u8::from(event_present)]);
-        serialize_event(&mut self.input, &e);
         let r = reduce(
             current_present.then_some(&self.current),
             event_present.then_some(&e),
@@ -419,14 +340,9 @@ impl Corpus {
                 }
             }
         }
-        serialize_snapshot(&mut self.expected, &r.next);
-        self.expected.push(r.action as u8);
-        number(&mut self.expected, r.effects);
-        self.expected.push(r.affected_node_id);
         if current_present && event_present {
             self.current = r.next;
         }
-        self.cases.push((name, self.expected.len()));
         r
     }
     fn reduce(&mut self, name: &'static str, s: Snapshot, e: Event) -> MembershipResult {
@@ -434,9 +350,6 @@ impl Corpus {
         self.step(name, e, true, true)
     }
     fn handover(&mut self, present: bool, old: u8, new: u8, term: u32) -> bool {
-        self.input
-            .extend_from_slice(&[2, u8::from(present), old, new]);
-        number(&mut self.input, term);
         let before = self.current;
         let ok = apply_handover(
             if present {
@@ -476,10 +389,6 @@ impl Corpus {
                 "handover changes only role/coordinator/term"
             );
         }
-        self.expected.push(u8::from(ok));
-        serialize_snapshot(&mut self.expected, &self.current);
-        self.cases
-            .push(("handover result and full post-state", self.expected.len()));
         ok
     }
 }
@@ -1100,7 +1009,6 @@ fn corpus_walk_holds_reducer_invariants() {
     leave_corpus(&mut c);
     handover_corpus(&mut c);
     sequences(&mut c);
-    eprintln!("membership corpus: {} cases", c.cases.len());
 }
 
 #[test]

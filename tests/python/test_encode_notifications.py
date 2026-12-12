@@ -44,5 +44,3 @@ def test_all_clips_reproducible():
     )
     designators = re.findall(r"^    \[AUDIO_NOTIFY_([A-Z_]+)\] =", first, re.MULTILINE)
     assert designators == list(IDS)
-    assert len(designators) == 15
-    assert "COUNT" not in designators

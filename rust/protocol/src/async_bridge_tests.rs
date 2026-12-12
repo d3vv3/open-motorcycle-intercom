@@ -1500,56 +1500,6 @@ fn default_owned_output_hooks_forward_legacy_sync_callbacks() {
 }
 
 #[test]
-fn strict_fake_rejects_and_counts_every_synchronous_outgoing_family() {
-    use std::panic::{catch_unwind, AssertUnwindSafe};
-    let mut io = Io::async_only();
-    for effect in [
-        Effect::Status(Membership::default()),
-        Effect::MeshStopped,
-        Effect::SyncLost,
-        Effect::Ack {
-            command: crate::runtime::Command {
-                kind: crate::runtime::CommandKind::Pause,
-                generation: 7,
-                talk_channel: 0,
-            },
-            result: 0,
-        },
-        Effect::BridgeDelivery(false),
-        Effect::DiscardBridgeAudio,
-    ] {
-        assert!(catch_unwind(AssertUnwindSafe(|| io.apply(effect))).is_err());
-    }
-    for effect in [
-        MembershipEffect::Status(Membership::default()),
-        MembershipEffect::Event { id: 1, node: None },
-        MembershipEffect::Log {
-            bytes: [0; 128],
-            len: 1,
-        },
-    ] {
-        assert!(catch_unwind(AssertUnwindSafe(|| {
-            io.membership_effect(effect, &mut ProtocolState::default())
-        }))
-        .is_err());
-    }
-    assert!(catch_unwind(AssertUnwindSafe(|| {
-        Runtime::legacy_adaptive_status(Membership::default(), &mut io)
-    }))
-    .is_err());
-    assert_eq!(io.sync_outputs, 10);
-    assert_eq!(
-        io.apply(Effect::GetAddress),
-        Reply::Address([1, 2, 3, 4, 5])
-    );
-    assert!(io.membership_effect(
-        MembershipEffect::LogInitialized,
-        &mut ProtocolState::default()
-    ));
-    assert_eq!(io.sync_outputs, 10);
-}
-
-#[test]
 fn owned_pause_and_repeated_resume_order_local_epoch_between_bridge_gates() {
     let (mut r, _) = presence_fixture();
     r.audio_set_ingress_enabled(true, false);

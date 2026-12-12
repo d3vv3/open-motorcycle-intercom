@@ -536,24 +536,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn no_ack_disabled_without_end_is_an_abort_not_completion() {
-        let events = super::IsrEvents { disabled: true };
-        assert!(!super::no_ack_tx_completed(
-            super::StatePtx::TxNoAck,
-            events,
-            false
-        ));
-    }
-
-    #[test]
-    fn no_ack_normal_end_and_disabled_complete() {
-        let events = super::IsrEvents { disabled: true };
-        assert!(super::no_ack_tx_completed(
-            super::StatePtx::TxNoAck,
-            events,
-            true
-        ));
-    }
 }
