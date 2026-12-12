@@ -7,7 +7,7 @@ use core::cell::RefCell;
 use cortex_m::peripheral::scb::{Exception, VectActive};
 use critical_section::{CriticalSection, Mutex};
 use embassy_nrf::{Peri, pac, peripherals};
-use nrf_embassy_firmware::clock::{ClockContext, ClockFault, SharedClockState, context_gate};
+use openhelmet_firmware::clock::{ClockContext, ClockFault, SharedClockState, context_gate};
 
 static CLOCK: Mutex<RefCell<SharedClockState>> =
     Mutex::new(RefCell::new(SharedClockState::inactive()));

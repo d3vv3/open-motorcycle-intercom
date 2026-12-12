@@ -4,11 +4,11 @@
 //! `Runtime::use_external_ingress` and consumes popped records directly, BEFORE
 //! work/slot callbacks. Never enqueue them into Runtime's second 16-entry ring.
 
-use nrf_embassy::protocol_audio::{
+use openhelmet_protocol::protocol_audio::{
     IngressAdmissionGate, IngressDeltaAccounting, IngressToken, PreparedIngress,
 };
-use nrf_embassy::protocol_tx::EAGAIN;
-use nrf_embassy::runtime::{Command, CommandKind, EALREADY, EINVAL};
+use openhelmet_protocol::protocol_tx::EAGAIN;
+use openhelmet_protocol::runtime::{Command, CommandKind, EALREADY, EINVAL};
 
 pub const MAILBOX_RING: usize = 16;
 

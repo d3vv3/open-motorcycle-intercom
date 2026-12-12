@@ -9,12 +9,12 @@ use embassy_nrf::ppi::Ppi;
 use embassy_nrf::timer::{Frequency as TimerFrequency, Timer as HardwareTimer};
 use embassy_nrf::{bind_interrupts, peripherals, spim, usb};
 use embassy_time::{Duration, Ticker, Timer, with_timeout};
-use nrf_embassy::bridge::{Consumer, TRANSFER_SIZE};
-use nrf_embassy::protocol_audio::IngressToken;
-use nrf_embassy::runtime::{Command, CommandKind};
-use nrf_embassy_firmware::cancel::{AbortOperations, GuardedFuture};
-use nrf_embassy_firmware::clock::ClockFault;
-use nrf_embassy_firmware::diagnostics::DiagnosticSnapshot;
+use openhelmet_firmware::cancel::{AbortOperations, GuardedFuture};
+use openhelmet_firmware::clock::ClockFault;
+use openhelmet_firmware::diagnostics::DiagnosticSnapshot;
+use openhelmet_protocol::bridge::{Consumer, TRANSFER_SIZE};
+use openhelmet_protocol::protocol_audio::IngressToken;
+use openhelmet_protocol::runtime::{Command, CommandKind};
 use shared_clock::SharedClock;
 
 mod bridge_rpc_mailbox;
@@ -235,7 +235,7 @@ async fn main(spawner: Spawner) {
     usb_diagnostics::start(spawner, p.USBD);
 
     let (inbox, producer) = transport_mailbox::Actor::initialize_owned_gate(
-        nrf_embassy::protocol_audio::IngressAdmissionGate {
+        openhelmet_protocol::protocol_audio::IngressAdmissionGate {
             enabled: false,
             epoch: 0,
         },
@@ -280,7 +280,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(
         protocol_actor::task(
             protocol_backend::Backend {
-                tdma: nrf_embassy::tdma::Tdma::new(),
+                tdma: openhelmet_protocol::tdma::Tdma::new(),
                 timing,
                 radio: receiver,
                 rpc,
@@ -341,7 +341,7 @@ async fn spi_task(
         let token = producer.capture().expect("SPI capture ingress gate");
         let mut prepared = bridge.begin().expect("unique SPI transfer lease");
         if !protocol_actor::capable() {
-            *prepared.bytes_mut() = nrf_embassy_firmware::unsupported_status_tx(prepared.bytes());
+            *prepared.bytes_mut() = openhelmet_firmware::unsupported_status_tx(prepared.bytes());
         }
         let tx = prepared.bytes();
         let mut rx = [0; TRANSFER_SIZE];

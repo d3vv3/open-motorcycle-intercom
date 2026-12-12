@@ -8,21 +8,21 @@ use core::task::Poll;
 use cortex_m::peripheral::scb::VectActive;
 use critical_section::Mutex;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
-use nrf_embassy_firmware::bridge_rpc::{Error, Request, State, Ticket};
-use nrf_embassy_firmware::transport::{thread_access, thread_mode};
+use openhelmet_firmware::bridge_rpc::{Error, Request, State, Ticket};
+use openhelmet_firmware::transport::{thread_access, thread_mode};
 
 static SLOT: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State::inactive()));
 static REQUEST_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static RESULT_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static BRIDGE_INITIALIZED: AtomicBool = AtomicBool::new(false);
-static DELIVERY: nrf_embassy_firmware::bridge_delivery::Coordinator =
-    nrf_embassy_firmware::bridge_delivery::Coordinator::new();
+static DELIVERY: openhelmet_firmware::bridge_delivery::Coordinator =
+    openhelmet_firmware::bridge_delivery::Coordinator::new();
 
 pub(crate) fn bridge_initialized() -> bool {
     BRIDGE_INITIALIZED.load(Ordering::Acquire)
 }
 
-pub(crate) fn snapshot() -> Result<nrf_embassy_firmware::bridge_rpc::Snapshot, Error> {
+pub(crate) fn snapshot() -> Result<openhelmet_firmware::bridge_rpc::Snapshot, Error> {
     access(|state| (state.snapshot(), false), || {})
 }
 
@@ -125,9 +125,7 @@ impl Drop for Pending {
 }
 
 impl Server {
-    pub(crate) fn coordinator(
-        &self,
-    ) -> &'static nrf_embassy_firmware::bridge_delivery::Coordinator {
+    pub(crate) fn coordinator(&self) -> &'static openhelmet_firmware::bridge_delivery::Coordinator {
         &DELIVERY
     }
     pub(crate) fn mark_bridge_initialized(&mut self) {

@@ -8,8 +8,8 @@ use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Timer, with_timeout};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, Receiver, Sender, State};
 use embassy_usb::{Builder, Config, UsbDevice};
-use nrf_embassy_firmware::actor_policy::diagnostic_format_allowed;
-use nrf_embassy_firmware::diagnostics::{
+use openhelmet_firmware::actor_policy::diagnostic_format_allowed;
+use openhelmet_firmware::diagnostics::{
     DiagnosticLine, DiagnosticSnapshot, IDENTITY, packets, serial_number,
 };
 
@@ -112,7 +112,7 @@ async fn send_pipeline(
     sender: &mut Sender<'static, UsbDriver>,
     snapshot: DiagnosticSnapshot,
 ) -> Result<(), ()> {
-    for row in nrf_embassy_firmware::diagnostics::PipelineRow::ALL {
+    for row in openhelmet_firmware::diagnostics::PipelineRow::ALL {
         let line = DiagnosticLine::pipeline(snapshot, row).map_err(|_| {
             DROPS.fetch_add(1, Ordering::Relaxed);
         })?;
