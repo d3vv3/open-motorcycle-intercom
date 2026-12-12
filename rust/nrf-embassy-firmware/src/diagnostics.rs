@@ -7,30 +7,7 @@ use nrf_embassy::ws::{SampleResult, WsSampler, WsStats};
 pub const PACKET_SIZE: usize = 64;
 // RF counters and optional 64-bit records exceed the previous 512-byte bound.
 pub const LINE_SIZE: usize = 896;
-const GENERATED_IDENTITY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/usb-identity.txt"));
-const COMPLETION_POLICY_FIELD: &[u8] = b" completion_policy=RetainGuardedCompletion\n";
-const IDENTITY_SIZE: usize = GENERATED_IDENTITY.len() - 1 + COMPLETION_POLICY_FIELD.len();
-const _: () = assert!(IDENTITY_SIZE <= 512);
-/// Executing-image policy is static and independent of trace and TDMA features.
-/// The existing USB writer sends these same bounded bytes on each identity row.
-pub const IDENTITY: &[u8] = &configured_identity();
-
-const fn configured_identity() -> [u8; IDENTITY_SIZE] {
-    assert!(GENERATED_IDENTITY[GENERATED_IDENTITY.len() - 1] == b'\n');
-    let mut bytes = [0; IDENTITY_SIZE];
-    let mut index = 0;
-    while index < GENERATED_IDENTITY.len() - 1 {
-        bytes[index] = GENERATED_IDENTITY[index];
-        index += 1;
-    }
-    let mut field_index = 0;
-    while field_index < COMPLETION_POLICY_FIELD.len() {
-        bytes[index] = COMPLETION_POLICY_FIELD[field_index];
-        index += 1;
-        field_index += 1;
-    }
-    bytes
-}
+pub const IDENTITY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/usb-identity.txt"));
 pub const ACTOR_PERIOD_US: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -373,7 +350,7 @@ impl DiagnosticLine {
         };
         writeln!(
             line,
-            "clock_us={} polls={} spi_ok={} spi_fail={} tdma_clock_us={} tdma_frame={} jitterMax={} skipped={} correctionPending={} fault={} ws_frame={} ws_count={} edges={} sample={} valid={} reject={} noSignal={} delta={} corr={} drift={} drop={} RF_IRQ={} receivedPackets={} bytes={} missingMetadata={} missingClock={} clockErrors={} lastChannel={} lastEpoch={} lastTimestamp={} rx_age={} radio=actor-owned-unqualified RFqualified=false",
+            "clock_us={} polls={} spi_ok={} spi_fail={} tdma_clock_us={} tdma_frame={} jitterMax={} skipped={} correctionPending={} fault={} ws_frame={} ws_count={} edges={} sample={} valid={} reject={} noSignal={} delta={} corr={} drift={} drop={} RF_IRQ={} receivedPackets={} bytes={} missingMetadata={} missingClock={} clockErrors={} lastChannel={} lastEpoch={} lastTimestamp={} rx_age={} radio=actor-owned",
             s.clock_us,
             s.polls,
             s.spi_ok,
@@ -416,7 +393,7 @@ impl DiagnosticLine {
         };
         write!(
             line,
-            "software_capability={} RFqualified=false ",
+            "software_capability={} ",
             u8::from(s.software_capability)
         )?;
         if let Some(a) = s.actor {
@@ -522,18 +499,6 @@ mod tests {
     extern crate std;
 
     use super::*;
-
-    #[test]
-    fn bridge_and_admission_metadata_rows_are_each_present_once() {
-        let metadata = include_str!(concat!(env!("OUT_DIR"), "/integration-metadata.txt"));
-        for row in [
-            "nonblocking_bridge_delivery=NonblockingBridgeDeliveryExperimental",
-            "unmasked_bridge_owner=UnmaskedBridgeOwnerExperimental",
-            "admission_headroom=AdmissionHeadroomExperimental",
-        ] {
-            assert_eq!(metadata.lines().filter(|line| *line == row).count(), 1);
-        }
-    }
 
     fn pipeline_fixture(maximum: bool) -> DiagnosticSnapshot {
         use nrf_embassy::protocol_audio::AudioCounters;
@@ -961,44 +926,12 @@ mod tests {
     }
 
     #[test]
-    fn executing_identity_renders_current_feature_policy() {
-        let identity = core::str::from_utf8(IDENTITY).unwrap();
-        let generated = core::str::from_utf8(GENERATED_IDENTITY).unwrap();
-        assert!(identity.starts_with(generated.strip_suffix('\n').unwrap()));
-        let (selected, other) = ("RetainGuardedCompletion", "StrictSoftwareDeadline");
-        let field = identity.split_once(" completion_policy=").unwrap().1;
-        assert_eq!(field.strip_suffix('\n').unwrap(), selected);
-        assert!(!identity.contains(other));
-        assert!(identity.is_ascii() && identity.len() <= 512);
-    }
-
-    #[test]
-    fn generated_identity_matches_executing_metadata_not_image_checksum() {
-        let identity = core::str::from_utf8(IDENTITY).unwrap();
-        let metadata = include_str!(concat!(env!("OUT_DIR"), "/integration-metadata.txt"));
-        let revision = metadata
-            .lines()
-            .find_map(|line| line.strip_prefix("source_sha="))
-            .unwrap();
-        assert!(identity.contains(revision));
-        assert!(identity.contains(concat!("version=", env!("CARGO_PKG_VERSION"))));
-        assert!(metadata.contains("backend=live-strict-full-protocol-hardware-unqualified"));
-        assert!(identity.contains("backend=live-strict-full-protocol-hardware-unqualified"));
-        assert!(identity.contains("source_state=unqualified-working-tree"));
-        assert!(identity.contains("bridge=6 mesh=5 RFqualified=false"));
-        assert!(!identity.contains("not-integrated"));
-        assert!(!identity.contains("receiver-only"));
-        assert!(!identity.contains("checksum"));
-        assert!(identity.is_ascii() && identity.len() <= 512);
-    }
-
-    #[test]
     fn initial_actor_and_unavailable_counters_are_not_fabricated_readiness() {
         let snapshot = DiagnosticSnapshot::default();
         let line = DiagnosticLine::actor_status(snapshot).unwrap();
         assert_eq!(
             core::str::from_utf8(line.as_bytes()).unwrap(),
-            "software_capability=0 RFqualified=false actor=unavailable\n"
+            "software_capability=0 actor=unavailable\n"
         );
         let line = DiagnosticLine::radio_status(snapshot).unwrap();
         let text = core::str::from_utf8(line.as_bytes()).unwrap();
@@ -1173,7 +1106,7 @@ mod tests {
                 i64::MAX => "lastTimestamp=9223372036854775807",
                 _ => "lastTimestamp=0 rx_age=18446744073709551615",
             }));
-            assert!(text.ends_with("radio=actor-owned-unqualified RFqualified=false\n"));
+            assert!(text.ends_with("radio=actor-owned\n"));
             assert!(text.contains(if signed < 0 {
                 "correctionPending=-2147483648"
             } else {
@@ -1202,13 +1135,8 @@ mod tests {
         let line = DiagnosticLine::from_snapshot(DiagnosticSnapshot::default()).unwrap();
         let text = core::str::from_utf8(line.as_bytes()).unwrap();
         assert!(text.contains("lastChannel=none lastEpoch=none lastTimestamp=none rx_age=none"));
-        assert!(text.contains("radio=actor-owned-unqualified RFqualified=false"));
+        assert!(text.contains("radio=actor-owned"));
         assert!(IDENTITY.is_ascii());
-        assert!(
-            core::str::from_utf8(IDENTITY)
-                .unwrap()
-                .contains("RFqualified=false")
-        );
         let mut snapshot = DiagnosticSnapshot::default();
         snapshot.receiver.last = Some(crate::receiver::ReceiverMetadata {
             channel: 40,

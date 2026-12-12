@@ -294,7 +294,7 @@ async fn main(spawner: Spawner) {
             },
             inbox,
         )
-        .expect("live unqualified protocol actor"),
+        .expect("start protocol actor"),
     );
 }
 
