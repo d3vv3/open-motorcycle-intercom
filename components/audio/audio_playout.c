@@ -588,7 +588,7 @@ static void write_playout_frame(bool notify_frame, bool notify_continues,
     if (frame_peak != 0) output_window->nonzero_frames++;
     if (frame_peak > output_window->peak_abs) output_window->peak_abs = frame_peak;
     int64_t write_start_us = esp_timer_get_time();
-    int ret = esp_codec_dev_write(g_audio.play_dev, (uint8_t *)g_audio.hw_output,
+    int ret = esp_codec_dev_write(g_audio.codec_dev, (uint8_t *)g_audio.hw_output,
                                   sizeof(g_audio.hw_output));
     uint32_t write_us = (uint32_t)(esp_timer_get_time() - write_start_us);
     AUDIO_STATS_LOCK();

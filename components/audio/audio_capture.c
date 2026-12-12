@@ -262,7 +262,7 @@ static bool read_codec_frame(uint32_t *consecutive_hard_errors, int64_t *last_er
     /* beta5 may block inside this call until its internal read timeout; stop waits for that
      * read to return before it can close the record device. */
     int64_t read_start_us = esp_timer_get_time();
-    int ret = esp_codec_dev_read(g_audio.record_dev, (uint8_t *)g_audio.capture_hw_frame,
+    int ret = esp_codec_dev_read(g_audio.codec_dev, (uint8_t *)g_audio.capture_hw_frame,
                                  sizeof(g_audio.capture_hw_frame));
     record_capture_timing(CAPTURE_READ_TIMING, esp_timer_get_time() - read_start_us);
     if (!atomic_load_explicit(&g_audio.running, memory_order_acquire)) {
