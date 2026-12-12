@@ -1,6 +1,7 @@
+use super::async_support::{finish_after_two_pending as finish, poll};
 use core::future::Future;
 use core::pin::{pin, Pin};
-use core::task::{Context, Poll, Waker};
+use core::task::{Context, Poll};
 use std::vec::Vec;
 
 use crate::platform::{Effect, Integration, Platform, Reply};
@@ -151,18 +152,6 @@ impl AudioPlatform for PendingIo {
 impl RxPlatform for PendingIo {
     fn rx_io(&mut self, _: RxEffect) -> i32 {
         0
-    }
-}
-fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
-    future.poll(&mut Context::from_waker(Waker::noop()))
-}
-fn finish<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    assert!(poll(future.as_mut()).is_pending());
-    assert!(poll(future.as_mut()).is_pending());
-    match poll(future.as_mut()) {
-        Poll::Ready(value) => value,
-        Poll::Pending => panic!("send did not finish on third poll"),
     }
 }
 fn active() -> Runtime {

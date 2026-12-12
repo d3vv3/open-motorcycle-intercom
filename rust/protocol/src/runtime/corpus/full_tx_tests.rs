@@ -1,10 +1,6 @@
 //! Full TX corpus: membership + adaptive + TX with typed packet IO review.
-//! These tests are authored pending execution; no hardware qualification.
 use super::*;
-use crate::protocol_tx::CombinedFullTxPlatform;
-
-#[path = "audio_differential.rs"]
-mod audio_differential;
+pub(super) use crate::protocol_tx::CombinedFullTxPlatform;
 
 #[derive(Clone, Copy)]
 enum TxCheck {
@@ -35,7 +31,7 @@ impl From<JointOp> for TxOp {
 fn checked(op: JointOp, check: TxCheck) -> TxOp {
     TxOp(op, check)
 }
-fn tx(code: u8, t: u8, payload: &[u8], now: i64) -> JointOp {
+pub(super) fn tx(code: u8, t: u8, payload: &[u8], now: i64) -> JointOp {
     assert!(payload.len() <= 201);
     let mut op = JointOp::new(code, now).arg(1, t);
     op.0[34..36].copy_from_slice(&(payload.len() as u16).to_le_bytes());
@@ -76,7 +72,7 @@ fn stale_entry(index: u8, now: i64) -> JointOp {
     op
 }
 
-fn run_full(r: &mut Runtime, p: &mut Joint, op: JointOp) -> Option<i32> {
+pub(super) fn run_full(r: &mut Runtime, p: &mut Joint, op: JointOp) -> Option<i32> {
     assert!(p.full_tx);
     let x = op.0;
     if x[0] < 40 {
@@ -235,7 +231,11 @@ fn typed_payload(t: u8) -> Vec<u8> {
     payload
 }
 
-fn fixtures() -> Vec<TxOp> {
+pub(super) fn tx_operations() -> Vec<JointOp> {
+    tx_fixtures().into_iter().map(|op| op.0).collect()
+}
+
+fn tx_fixtures() -> Vec<TxOp> {
     // This is a separate replay, not a change to the old boundary corpus.
     let mut ops: Vec<_> = joint_fixtures()
         .into_iter()
@@ -720,7 +720,7 @@ fn join_radio_packet_matches_literal_wire_record_even_on_send_failure() {
 
 #[test]
 fn full_tx_corpus_state_effects_and_physical_packet_bytes() {
-    let ops = fixtures();
+    let ops = tx_fixtures();
     let mut p = Joint::new();
     p.full_tx = true;
     let mut r = Runtime::default();

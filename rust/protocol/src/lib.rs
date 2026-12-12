@@ -20,6 +20,8 @@ mod test_support;
 pub mod ws;
 
 #[cfg(test)]
+mod async_support;
+#[cfg(test)]
 mod async_tests;
 
 #[cfg(test)]

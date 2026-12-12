@@ -1,6 +1,7 @@
-use core::future::{poll_fn, Future};
-use core::pin::{pin, Pin};
-use core::task::{Context, Poll, Waker};
+use super::async_support::{finish, poll};
+use core::future::poll_fn;
+use core::pin::pin;
+use core::task::Poll;
 use std::{
     cell::{Cell, RefCell},
     format,
@@ -248,18 +249,6 @@ impl RxPlatform for Io {
     fn rx_io(&mut self, _: RxEffect) -> i32 {
         0
     }
-}
-fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
-    future.poll(&mut Context::from_waker(Waker::noop()))
-}
-fn finish<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    for _ in 0..128 {
-        if let Poll::Ready(result) = poll(future.as_mut()) {
-            return result;
-        }
-    }
-    panic!("bounded outputs did not finish");
 }
 
 #[test]
