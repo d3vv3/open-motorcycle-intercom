@@ -70,8 +70,8 @@ fn main() {
         .split('\u{1f}')
         .any(|flag| flag == "link-arg=-Tlink.x")
     {
-        println!("cargo:rustc-link-arg-bin=nrf-embassy-firmware=-Tlink.x");
+        println!("cargo:rustc-link-arg-bin=openhelmet-firmware=-Tlink.x");
     }
-    println!("cargo:rustc-link-arg-bin=nrf-embassy-firmware=-Tintegration.x");
-    println!("cargo:rustc-link-arg-bin=nrf-embassy-firmware=--nmagic");
+    println!("cargo:rustc-link-arg-bin=openhelmet-firmware=-Tintegration.x");
+    println!("cargo:rustc-link-arg-bin=openhelmet-firmware=--nmagic");
 }

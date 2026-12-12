@@ -6,18 +6,18 @@ use critical_section::Mutex;
 use embassy_nrf::interrupt::Priority;
 use embassy_nrf::interrupt::typelevel::{Binding, Handler, Interrupt, RADIO, TIMER4};
 use embassy_nrf::{Peri, peripherals};
-use embassy_nrf_esb::addresses::EsbAddresses;
-use embassy_nrf_esb::config::{Bitrate, Channel, CrcConfig, EsbConfig, TxPower};
-use embassy_nrf_esb::error::Error;
-use embassy_nrf_esb::payload::PacketPool;
-use embassy_nrf_esb::{Esb, TxFault, TxOutcome};
-use nrf_embassy::protocol_tx::{RadioSend, RadioSendResult, SubmissionDisposition};
-use nrf_embassy::runtime::{EBUSY, EINVAL, ENOTSUP};
-use nrf_embassy_firmware::actor_policy::{RfLifecycle, TxCounters, TxTerminal};
-use nrf_embassy_firmware::diagnostics::RadioSnapshot;
-use nrf_embassy_firmware::receiver::{
+use openhelmet_firmware::actor_policy::{RfLifecycle, TxCounters};
+use openhelmet_firmware::diagnostics::RadioSnapshot;
+use openhelmet_firmware::radio_result::{error_errno, fault_errno, launch_error, record_outcome};
+use openhelmet_firmware::receiver::{
     ReceiverMetadata, ReceiverRecord, ReceiverSnapshot, device_identity,
 };
+use openhelmet_protocol::protocol_tx::{RadioSend, RadioSendResult, SubmissionDisposition};
+use openhelmet_protocol::runtime::EINVAL;
+use openhelmet_radio::Esb;
+use openhelmet_radio::addresses::EsbAddresses;
+use openhelmet_radio::config::{Bitrate, Channel, CrcConfig, EsbConfig, TxPower};
+use openhelmet_radio::payload::PacketPool;
 
 use static_cell::StaticCell;
 
@@ -161,30 +161,6 @@ fn now() -> u64 {
     crate::clock_or_halt(SharedClock::read_static()) as u64
 }
 
-pub(crate) fn error_errno(error: Error) -> i32 {
-    match error {
-        Error::TxFull | Error::RxEmpty | Error::OutOfMemory => -11,
-        Error::InvalidParam | Error::InvalidAddress => EINVAL,
-        Error::NotReady => ENOTSUP,
-        Error::Busy => EBUSY,
-        Error::RadioFault => -5,
-    }
-}
-
-fn fault_errno(fault: TxFault) -> i32 {
-    match fault {
-        TxFault::WrongContext => -1,
-        TxFault::Busy => EBUSY,
-        TxFault::NotReady => ENOTSUP,
-        TxFault::TimedOut | TxFault::Deadline => -110,
-        TxFault::Cancelled => -125,
-        TxFault::StaleEpoch => -116,
-        TxFault::RxEpochOverflow => -75,
-        TxFault::ReceiverUnavailable => -11,
-        TxFault::DeadlineGuardFault | TxFault::PowerCycled | TxFault::ClockRegressed => -5,
-    }
-}
-
 impl RadioOwner {
     pub(crate) fn snapshot(&self) -> RadioSnapshot {
         let (wanted, min_epoch, _) = self.lifecycle.snapshot();
@@ -198,6 +174,7 @@ impl RadioOwner {
                 .map(|epoch| epoch.value()),
             channel: self.channel,
             tx: self.tx,
+            rx: POOL.rx_counters(),
         }
     }
     pub(crate) fn identity(&self) -> [u8; 5] {
@@ -272,7 +249,7 @@ impl RadioOwner {
         let result = match deadline {
             Some(until) => {
                 if let Err(result) =
-                    nrf_embassy_firmware::actor_policy::bounded_air_deadline_classified(
+                    openhelmet_firmware::actor_policy::bounded_air_deadline_classified(
                         now_us as i64,
                         until as i64,
                         packet.bytes.len(),
@@ -287,31 +264,12 @@ impl RadioOwner {
         };
         let ticket = match result {
             Ok(ticket) => ticket,
-            Err(error) => {
-                // A failed launch may already have touched hardware, even
-                // though the driver did not return a ticket.
-                return RadioSendResult {
-                    code: error_errno(error),
-                    disposition: SubmissionDisposition::Unknown,
-                };
-            }
+            Err(error) => return launch_error(error),
         };
 
         let report = ticket.wait(now).await;
 
-        let (terminal, rc) = match report.outcome {
-            TxOutcome::PhysicalComplete => (TxTerminal::PhysicalComplete, 0),
-            TxOutcome::Pending => (TxTerminal::Pending, -5),
-            TxOutcome::Fault(fault) => (
-                if matches!(fault, TxFault::Deadline | TxFault::TimedOut) {
-                    TxTerminal::Deadline
-                } else {
-                    TxTerminal::Fault
-                },
-                fault_errno(fault),
-            ),
-        };
-        self.tx.record_send_result(terminal, rc)
+        record_outcome(&mut self.tx, report.outcome)
     }
 
     pub(crate) fn service(&mut self) {

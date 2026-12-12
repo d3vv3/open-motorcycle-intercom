@@ -17,7 +17,7 @@ pub const MAX_PIPES: usize = 8;
 /// # Example
 ///
 /// ```
-/// use embassy_nrf_esb::addresses::EsbAddresses;
+/// use openhelmet_radio::addresses::EsbAddresses;
 ///
 /// let addr = EsbAddresses::new(
 ///     [0xE7, 0xE7, 0xE7, 0xE7], // base0

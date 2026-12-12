@@ -249,7 +249,7 @@ impl Bridge {
     /// Dropping an unfinished token retains the queue and does not count a poll.
     ///
     /// ```compile_fail
-    /// use nrf_embassy::bridge::Bridge;
+    /// use openhelmet_protocol::bridge::Bridge;
     /// let mut bridge = Bridge::new();
     /// let prepared = bridge.prepare();
     /// bridge.discard_pending_audio();

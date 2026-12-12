@@ -1,8 +1,8 @@
-use nrf_embassy::tdma::{
+use openhelmet_protocol::tdma::{
     Callbacks, Clock, Error, Tdma, TimerKind, Timers, WorkKind, WorkQueue, WsCapture, FRAME_US,
     LEGACY_CORRECTION_QUANTUM_US,
 };
-use nrf_embassy::ws::evaluate;
+use openhelmet_protocol::ws::evaluate;
 use std::fmt::Write as _;
 
 fn timer_id(k: TimerKind) -> usize {

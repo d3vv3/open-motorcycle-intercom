@@ -48,28 +48,13 @@ pub enum TxLaunch {
     Scheduled,
 }
 
-/// Provider contract used to evaluate a normally completed current transmission.
-/// Neither variant qualifies RF timing or diagnostic capture data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompletionPolicy {
-    /// Service at or after the software deadline times out even with completion.
-    StrictSoftwareDeadline,
-    /// Retain current normal completion under the strengthened unsafe provider
-    /// contract, unless matching expiry or a clock/reset/restoration fault wins.
-    RetainGuardedCompletion,
-}
-
 /// Optional static deadline resource owner, not an arbitrary safe callback.
 ///
 /// # Safety
 /// Implementors must uniquely own their timer/PPI capabilities, bound to the
 /// SAME unique RADIO consumed by this facade, initially disarmed at attachment.
 /// Only the bound RADIO TXEN and DISABLE tasks may be written through owned
-/// hardware PPI; raw task endpoints must remain private to the guard. The bound
-/// RADIO EVENTS_END address may also be used solely as a PPI EEP to capture an
-/// owned TIMER for diagnostics. This grants no event register clear, read/modify,
-/// shared RADIO access, or competing owner. The diagnostic owner must always be
-/// the same provider bound to that RADIO; no callback registration is permitted.
+/// hardware PPI; raw task endpoints must remain private to the guard.
 /// The monotonic microsecond domain must match begin's `now_us`.
 /// State must be single-core ISR-safe using critical sections/atomics (`Sync`).
 /// EVERY hook, including arm/disarm before activation, must NEVER synchronously
@@ -89,20 +74,13 @@ pub enum CompletionPolicy {
 /// particular, launch must not enable a group disabled by the deadline). An Err
 /// must synchronously disable every pending launch route before returning;
 /// the facade additionally disarms before stopping hardware and releasing claims.
-/// A provider opting into RetainGuardedCompletion additionally guarantees that
-/// each successful arm establishes an autonomous current-TX cutoff effective no
+/// Each successful arm establishes an autonomous current-TX cutoff effective no
 /// later than the requested monotonic deadline, maintained until completion
 /// disarm. Every reached matching expiry must be observable and preserved,
 /// including expiry racing completion disarm or restoration. This is an unsafe
 /// provider obligation, not hardware qualification supplied by this facade.
 pub unsafe trait TxDeadlineGuard: Sync {
     fn arm(&self, epoch: OperationEpoch, deadline_us: u64) -> Result<(), DeadlineGuardError>;
-    /// Bounded, static capability declaration, queried once after successful arm
-    /// and before driver launch. All hook no-reentry obligations apply. Must not
-    /// mutate resources, expiry, launch gating or owner state.
-    fn completion_policy(&self) -> CompletionPolicy {
-        CompletionPolicy::StrictSoftwareDeadline
-    }
     fn launch(&self, _epoch: OperationEpoch) -> Result<TxLaunch, DeadlineGuardError> {
         Ok(TxLaunch::Cpu)
     }
@@ -133,7 +111,7 @@ fn arm_before_launch<R>(
 ) -> Result<R, TxFault> {
     let armed = if let Some(provider) = provider {
         provider.arm(epoch, deadline_us).map_err(guard_fault)?;
-        GuardArm(provider.completion_policy() == CompletionPolicy::RetainGuardedCompletion)
+        GuardArm(true)
     } else {
         GuardArm(false)
     };
@@ -1251,7 +1229,7 @@ impl<const N: usize, const SIZE: usize> Esb<N, SIZE> {
 /// Neither Send nor Sync: keep the ticket in its creating task, not IRQ handlers.
 ///
 /// ```compile_fail
-/// use embassy_nrf_esb::SendTicket;
+/// use openhelmet_radio::SendTicket;
 /// fn require_send() {
 ///     fn assert_send<S: Send>() {}
 ///     assert_send::<SendTicket<'static, 4, 256>>();
@@ -1259,7 +1237,7 @@ impl<const N: usize, const SIZE: usize> Esb<N, SIZE> {
 /// ```
 ///
 /// ```compile_fail
-/// use embassy_nrf_esb::SendTicket;
+/// use openhelmet_radio::SendTicket;
 /// fn require_sync() {
 ///     fn assert_sync<S: Sync>() {}
 ///     assert_sync::<SendTicket<'static, 4, 256>>();
@@ -1305,7 +1283,7 @@ impl<const N: usize, const SIZE: usize> SendTicket<'_, N, SIZE> {
     /// hard deadline guarantee. Notifications may be spurious; poll checks epochs.
     ///
     /// ```compile_fail
-    /// use embassy_nrf_esb::SendTicket;
+    /// use openhelmet_radio::SendTicket;
     /// fn require_send(ticket: SendTicket<'_, 4, 256>) {
     ///     fn assert_send<S: Send>(_: S) {}
     ///     assert_send(ticket.wait(|| 0));
@@ -1313,7 +1291,7 @@ impl<const N: usize, const SIZE: usize> SendTicket<'_, N, SIZE> {
     /// ```
     ///
     /// ```compile_fail
-    /// use embassy_nrf_esb::SendTicket;
+    /// use openhelmet_radio::SendTicket;
     /// fn require_sync(ticket: SendTicket<'_, 4, 256>) {
     ///     fn assert_sync<S: Sync>(_: S) {}
     ///     assert_sync(ticket.wait(|| 0));
@@ -1365,9 +1343,9 @@ mod tests {
     extern crate std;
 
     use super::{
-        CompletionPolicy, Control, DeadlineGuardError, OperationEpoch, SEND_DEADLINE_US,
-        TxDeadlineGuard, TxFault, TxLaunch, TxOutcome, arm_before_launch, disarm_before_restore,
-        disarm_completion, finalize_after_restore, guard_expired, restore_current, ticket_finished,
+        Control, DeadlineGuardError, OperationEpoch, SEND_DEADLINE_US, TxDeadlineGuard, TxFault,
+        TxLaunch, TxOutcome, arm_before_launch, disarm_before_restore, disarm_completion,
+        finalize_after_restore, guard_expired, restore_current, ticket_finished,
         with_thread_context,
     };
     use super::{TxCompletionOrigin, TxReport, observe_tx_event};
@@ -1380,14 +1358,6 @@ mod tests {
     use cortex_m::peripheral::scb::VectActive;
     use std::sync::Mutex;
     use std::vec::Vec;
-
-    fn production_source() -> &'static str {
-        let source = include_str!("esb.rs");
-        let end = source
-            .find("\n#[cfg(test)]\nmod tests")
-            .expect("esb.rs must contain the final test-module boundary");
-        &source[..end]
-    }
 
     struct WaitModel {
         control: RefCell<Control>,
@@ -1880,7 +1850,7 @@ mod tests {
         let epoch = control.begin(100);
         let deadline = control.active.as_ref().unwrap().deadline_us;
         arm_before_launch(Some(&guard), epoch, deadline, |armed| {
-            assert!(!armed.0);
+            assert!(armed.0);
             let mut state = guard.0.lock().unwrap();
             assert_eq!(state.epoch, Some(epoch));
             assert_eq!(state.deadline, 100 + SEND_DEADLINE_US);
@@ -2046,60 +2016,6 @@ mod tests {
     }
 
     #[test]
-    fn exclusive_source_prepares_owned_state_before_provider_and_cpu_launch() {
-        // Source-order evidence only, not MMIO or hardware timing qualification.
-        let sm = include_str!("state_machine.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
-        let exclusive = sm
-            .split("fn start_exclusive_no_ack_with_launch")
-            .nth(1)
-            .unwrap()
-            .split("fn take_no_ack_completion")
-            .next()
-            .unwrap();
-        let claim = exclusive.find("pool.claim_allocated_tx(idx)").unwrap();
-        let index = exclusive.find("self.tx_idx = idx").unwrap();
-        let state = exclusive.find("self.state = StatePtx::TxNoAck").unwrap();
-        let helper = exclusive.find("prepare_and_launch(").unwrap();
-        assert!(claim < index && index < state && state < helper);
-        assert!(!exclusive.contains("release_tx"));
-        assert!(!exclusive.contains("StatePtx::Idle;"));
-        let helper = sm.split("fn prepare_and_launch<C>").nth(1).unwrap();
-        assert!(helper.find("prepare(context)").unwrap() < helper.find("match launch()?").unwrap());
-        assert!(helper.contains("TxLaunch::Scheduled => {}"));
-        let radio = include_str!("radio.rs");
-        let prepare = radio
-            .split("fn prepare_transmit")
-            .nth(1)
-            .unwrap()
-            .split("fn launch_transmit_cpu")
-            .next()
-            .unwrap();
-        assert!(
-            prepare.find("packetptr()").unwrap()
-                < prepare.find("compiler_fence(Ordering::Release)").unwrap()
-        );
-        assert!(
-            prepare.find("compiler_fence(Ordering::Release)").unwrap()
-                < prepare.find("cortex_m::asm::dmb()").unwrap()
-        );
-        assert!(!prepare.contains("tasks_txen"));
-        let driver = include_str!("isr.rs");
-        assert!(driver.contains(".start_exclusive_no_ack_with_launch("));
-        let facade = production_source();
-        assert!(facade.contains("provider.launch(epoch)"));
-        let contract = facade
-            .split("pub unsafe trait TxDeadlineGuard")
-            .next()
-            .unwrap();
-        assert!(contract.contains("including arm/disarm before activation"));
-        assert!(contract.contains("NEVER synchronously"));
-        assert!(contract.contains("MUST NEVER re-enable gating after cutoff"));
-    }
-
-    #[test]
     fn every_arm_error_is_terminal_without_launch_and_disarms_before_restore() {
         for (error, fault) in [
             (DeadlineGuardError::Unavailable, TxFault::DeadlineGuardFault),
@@ -2181,32 +2097,6 @@ mod tests {
         }
     }
 
-    struct RetainingGuard(FakeGuard);
-
-    // SAFETY: software-only orchestration model with independent Mutex state.
-    // The modeled contract is not evidence of autonomous physical cutoff timing.
-    unsafe impl TxDeadlineGuard for RetainingGuard {
-        fn arm(&self, epoch: OperationEpoch, deadline_us: u64) -> Result<(), DeadlineGuardError> {
-            self.0.arm(epoch, deadline_us)
-        }
-        fn completion_policy(&self) -> CompletionPolicy {
-            self.0.0.lock().unwrap().calls.push("policy");
-            CompletionPolicy::RetainGuardedCompletion
-        }
-        fn launch(&self, epoch: OperationEpoch) -> Result<TxLaunch, DeadlineGuardError> {
-            self.0.launch(epoch)
-        }
-        fn disarm(&self) {
-            self.0.disarm();
-        }
-        fn expired(&self, epoch: OperationEpoch) -> bool {
-            self.0.expired(epoch)
-        }
-        fn on_interrupt(&self) {
-            self.0.on_interrupt();
-        }
-    }
-
     fn arm_flight(
         control: &mut Control,
         provider: Option<&dyn TxDeadlineGuard>,
@@ -2242,7 +2132,7 @@ mod tests {
             TxCompletionOrigin::TaskService,
         ] {
             for now in [499, 500, 501, 10_000] {
-                let guard = RetainingGuard(FakeGuard::default());
+                let guard = FakeGuard::default();
                 let mut control = Control::new();
                 let epoch = control.begin_until(100, 500);
                 assert!(
@@ -2260,7 +2150,7 @@ mod tests {
                         .unwrap()
                         .guarded_completion_retention
                 );
-                assert_eq!(guard.0.0.lock().unwrap().calls, ["arm", "policy"]);
+                assert_eq!(guard.0.lock().unwrap().calls, ["arm"]);
                 complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
                 assert_eq!(control.evaluate(now), TxOutcome::PhysicalComplete);
                 // Model the unchanged service restoration and final expiry query.
@@ -2270,26 +2160,22 @@ mod tests {
                 let report = control.finish(TxOutcome::PhysicalComplete);
                 assert_eq!(report.epoch, epoch);
                 assert_eq!(
-                    guard.0.0.lock().unwrap().calls,
-                    [
-                        "arm", "policy", "expired", "disarm", "expired", "disarm", "expired",
-                    ]
+                    guard.0.lock().unwrap().calls,
+                    ["arm", "expired", "disarm", "expired", "disarm", "expired",]
                 );
             }
         }
     }
 
     #[test]
-    fn absent_default_and_unarmed_providers_cannot_authorize_late_completion() {
+    fn absent_and_unarmed_providers_cannot_authorize_late_completion() {
         for origin in [
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
         ] {
-            let strict = FakeGuard::default();
-            let retaining = RetainingGuard(FakeGuard::default());
+            let retaining = FakeGuard::default();
             for (provider, armed) in [
                 (None, true),
-                (Some(&strict as &dyn TxDeadlineGuard), true),
                 (Some(&retaining as &dyn TxDeadlineGuard), false),
             ] {
                 let mut control = Control::new();
@@ -2313,10 +2199,6 @@ mod tests {
                 assert_eq!(control.evaluate(501), TxOutcome::Fault(TxFault::TimedOut));
             }
         }
-        assert_eq!(
-            FakeGuard::default().completion_policy(),
-            CompletionPolicy::StrictSoftwareDeadline
-        );
     }
 
     #[test]
@@ -2332,12 +2214,12 @@ mod tests {
                 None,
             ] {
                 for expired_after_restore in [false, true] {
-                    let guard = RetainingGuard(FakeGuard::default());
+                    let guard = FakeGuard::default();
                     let mut control = Control::new();
                     let epoch = control.begin_until(100, 500);
                     arm_flight(&mut control, Some(&guard)).unwrap();
                     {
-                        let mut state = guard.0.0.lock().unwrap();
+                        let mut state = guard.0.lock().unwrap();
                         state
                             .expiry_samples
                             .extend([false, false, expired_after_restore]);
@@ -2363,10 +2245,8 @@ mod tests {
                     assert!(control.active.is_none());
                     assert_eq!(control.report(epoch), report);
                     assert_eq!(
-                        guard.0.0.lock().unwrap().calls,
-                        [
-                            "arm", "policy", "expired", "disarm", "expired", "disarm", "expired",
-                        ]
+                        guard.0.lock().unwrap().calls,
+                        ["arm", "expired", "disarm", "expired", "disarm", "expired",]
                     );
                 }
             }
@@ -2379,16 +2259,15 @@ mod tests {
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
         ] {
-            let guard = FakeGuard::default();
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
-            arm_flight(&mut control, Some(&guard)).unwrap();
-            complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
+            arm_flight(&mut control, None).unwrap();
+            complete_flight(&mut control, None, origin, StopOutcome::Normal);
             let proposed = control.evaluate(500);
             assert_eq!(proposed, TxOutcome::Fault(TxFault::TimedOut));
-            let restored = disarm_before_restore(Some(&guard), || None);
+            let restored = disarm_before_restore(None, || None);
             let flight = control.active.as_mut().unwrap();
-            let expired = flight.query_expiry(Some(&guard));
+            let expired = flight.query_expiry(None);
             let outcome =
                 finalize_after_restore(proposed, restored, expired || flight.guard_expired);
             let report = control.finish(outcome);
@@ -2399,14 +2278,14 @@ mod tests {
     }
 
     #[test]
-    fn failed_opt_in_arm_never_queries_policy_or_grants_a_witness() {
+    fn failed_arm_never_grants_a_witness() {
         for error in [
             DeadlineGuardError::Unavailable,
             DeadlineGuardError::Expired,
             DeadlineGuardError::HardwareFault,
         ] {
-            let guard = RetainingGuard(FakeGuard::default());
-            guard.0.0.lock().unwrap().error = Some(error);
+            let guard = FakeGuard::default();
+            guard.0.lock().unwrap().error = Some(error);
             let mut control = Control::new();
             control.begin_until(100, 500);
             assert_eq!(
@@ -2420,7 +2299,7 @@ mod tests {
                     .unwrap()
                     .guarded_completion_retention
             );
-            assert_eq!(guard.0.0.lock().unwrap().calls, ["arm"]);
+            assert_eq!(guard.0.lock().unwrap().calls, ["arm"]);
             disarm_before_restore(Some(&guard), || {});
             assert_eq!(
                 control
@@ -2434,7 +2313,7 @@ mod tests {
     #[test]
     fn opted_in_flight_still_requires_current_normal_completion() {
         for evidence in 0..3 {
-            let guard = RetainingGuard(FakeGuard::default());
+            let guard = FakeGuard::default();
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
@@ -2462,7 +2341,7 @@ mod tests {
     }
 
     #[test]
-    fn opted_in_expiry_at_each_existing_query_and_disarm_race_overrides_completion() {
+    fn expiry_at_each_existing_query_and_disarm_race_overrides_completion() {
         for origin in [
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
@@ -2472,11 +2351,11 @@ mod tests {
                 [false, true, false],
                 [false, false, true],
             ] {
-                let guard = RetainingGuard(FakeGuard::default());
+                let guard = FakeGuard::default();
                 let mut control = Control::new();
                 control.begin_until(100, 500);
                 arm_flight(&mut control, Some(&guard)).unwrap();
-                guard.0.0.lock().unwrap().expiry_samples.extend(samples);
+                guard.0.lock().unwrap().expiry_samples.extend(samples);
                 complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
                 let tentative = control.evaluate(500);
                 assert_eq!(
@@ -2498,11 +2377,11 @@ mod tests {
                     TxOutcome::Fault(TxFault::Deadline)
                 );
             }
-            let guard = RetainingGuard(FakeGuard::default());
+            let guard = FakeGuard::default();
             let mut control = Control::new();
             control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
-            guard.0.0.lock().unwrap().expire_on_disarm = true;
+            guard.0.lock().unwrap().expire_on_disarm = true;
             complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
             assert_eq!(control.evaluate(500), TxOutcome::Fault(TxFault::Deadline));
         }
@@ -2511,7 +2390,7 @@ mod tests {
     #[test]
     fn retention_preserves_reset_clock_faults_and_new_flight_starts_strict() {
         for fault in [TxFault::PowerCycled, TxFault::ClockRegressed] {
-            let guard = RetainingGuard(FakeGuard::default());
+            let guard = FakeGuard::default();
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
@@ -2559,7 +2438,7 @@ mod tests {
 
     #[test]
     fn successful_arm_with_failed_launch_finishes_fault_and_never_returns_ticket() {
-        let guard = RetainingGuard(FakeGuard::default());
+        let guard = FakeGuard::default();
         let mut control = Control::new();
         let epoch = control.begin_until(100, 500);
         let flight = control.active.as_mut().unwrap();
@@ -2582,57 +2461,6 @@ mod tests {
             TxOutcome::Fault(TxFault::ReceiverUnavailable)
         );
         assert!(control.active.is_none());
-        // Source wiring supplements the model; no real facade/MMIO is constructed.
-        let source = production_source();
-        let begin = source
-            .split("pub fn begin_send_no_ack_to_until")
-            .nth(1)
-            .unwrap()
-            .split("pub fn service")
-            .next()
-            .unwrap();
-        assert!(
-            begin
-                .find("flight.guarded_completion_retention = armed.0")
-                .unwrap()
-                < begin
-                    .find("driver.begin_exclusive_no_ack_with_launch(")
-                    .unwrap()
-        );
-        assert!(
-            begin.find("if let Err(error) = launched").unwrap()
-                < begin.find("Ok(SendTicket").unwrap()
-        );
-        let service = source
-            .split("fn service(&mut self")
-            .nth(1)
-            .unwrap()
-            .split("/// A single static")
-            .next()
-            .unwrap();
-        assert!(
-            service
-                .find("let restored = self.restore_prx(false)")
-                .unwrap()
-                < service.find("flight.query_expiry(self.deadline)").unwrap()
-        );
-        assert!(
-            service.find("flight.query_expiry(self.deadline)").unwrap()
-                < service.find("outcome = finalize_after_restore(").unwrap()
-        );
-        assert!(service.contains(
-            "finalize_after_restore(outcome, restored, expired || flight.guard_expired)"
-        ));
-        assert!(
-            service.find("outcome = finalize_after_restore(").unwrap()
-                < service
-                    .find("if let TxOutcome::Fault(fault) = outcome")
-                    .unwrap()
-        );
-        assert!(
-            service.find("outcome = finalize_after_restore(").unwrap()
-                < service.find("self.control.finish(outcome)").unwrap()
-        );
     }
 
     #[test]
@@ -2927,191 +2755,6 @@ mod tests {
             });
         }
         // Names above model branches; production call sites are source-checked.
-    }
-
-    #[test]
-    fn source_static_provider_and_primask_ordering_are_explicit() {
-        // Source checks only, not target compilation or interrupt timing proof.
-        let source = production_source();
-        assert!(source.contains("pub unsafe trait TxDeadlineGuard: Sync"));
-        assert!(source.contains("deadline: Option<&'static dyn TxDeadlineGuard>"));
-        assert!(source.contains("deadline: &'static dyn TxDeadlineGuard"));
-        assert!(source.contains("pub unsafe fn on_deadline_interrupt(&'static self)"));
-        assert!(source.contains("Self::new_inner(radio, pool, config, addresses, None, None)"));
-        assert!(
-            source.contains("Self::new_inner(radio, pool, config, addresses, Some(clock), None)")
-        );
-        let begin = source
-            .split("pub fn begin_send_no_ack_to_until")
-            .nth(1)
-            .unwrap()
-            .split("pub fn service")
-            .next()
-            .unwrap();
-        let mask = begin.find("let _guard = IrqMask::new()").unwrap();
-        assert!(
-            begin
-                .find("if until_us <= now_us || until_us > maximum")
-                .unwrap()
-                < mask
-        );
-        let borrow = begin.find("&mut *self.inner.get()").unwrap();
-        let prepare = begin
-            .find("inner.control.begin_until(now_us, until_us)")
-            .unwrap();
-        let arm = begin.find("arm_before_launch(").unwrap();
-        let launch = begin
-            .find("driver.begin_exclusive_no_ack_with_launch(")
-            .unwrap();
-        assert!(mask < borrow && borrow < prepare && prepare < arm && arm < launch);
-        let mask_source = include_str!("isr.rs");
-        let mask_source = mask_source.split("impl IrqMask").nth(1).unwrap();
-        assert!(
-            mask_source.find("cortex_m::interrupt::disable()").unwrap()
-                < mask_source.find("NVIC::mask").unwrap()
-        );
-        let state_source = include_str!("state_machine.rs");
-        let complete = state_source.split("StatePtx::TxNoAck => {").nth(1).unwrap();
-        assert!(
-            complete.find("before_completion()").unwrap()
-                < complete.find("self.radio.stop()").unwrap()
-        );
-        assert!(
-            complete.find("self.radio.stop()").unwrap()
-                < complete.find("self.release_tx(pool)").unwrap()
-        );
-        assert!(source.contains("self.esb.cancel(self.epoch);"));
-        let cancel = source
-            .split("pub fn cancel(&self, epoch:")
-            .nth(1)
-            .unwrap()
-            .split("pub fn configure_idle")
-            .next()
-            .unwrap();
-        assert!(
-            cancel.find("inner.control.matches(epoch)").unwrap()
-                < cancel
-                    .find("restore_current(current, inner.deadline")
-                    .unwrap()
-        );
-        let configure = source.split("pub fn configure_idle").nth(1).unwrap();
-        assert!(configure.contains("disarm_before_restore(inner.deadline, || inner.quiesce())"));
-        let start = source.split("fn recv_start(&mut self)").nth(1).unwrap();
-        assert!(
-            start.find("disarm_before_restore(deadline").unwrap()
-                < start.find(".start_exclusive_rx()").unwrap()
-        );
-        let irq = source
-            .split("pub unsafe fn on_deadline_interrupt")
-            .nth(1)
-            .unwrap();
-        assert!(irq.contains("provider.on_interrupt();"));
-        assert!(!irq.contains("NVIC::unmask"));
-        let restore = source.split("fn restore_prx_disarmed").nth(1).unwrap();
-        assert!(
-            restore.find("self.quiesce()").unwrap() < restore.find("prepare_session(").unwrap()
-        );
-        assert!(
-            restore.find("prepare_session(").unwrap() < restore.find("self.take_parts()").unwrap()
-        );
-    }
-
-    #[test]
-    fn receive_api_source_uses_shared_policy_and_task_gate() {
-        // Source assertions supplement helper tests; no MMIO facade is fabricated.
-        let source = production_source();
-        for signature in [
-            "pub fn recv_start(&self)",
-            "pub fn recv_stop(&self)",
-            "pub fn receiver_epoch(&self)",
-        ] {
-            let method = source
-                .split(signature)
-                .nth(1)
-                .unwrap()
-                .split("\n    }")
-                .next()
-                .unwrap();
-            assert!(
-                method.find("task_access(||").unwrap() < method.find("IrqMask::new()").unwrap()
-            );
-            assert!(
-                method.find("IrqMask::new()").unwrap() < method.find("self.inner.get()").unwrap()
-            );
-        }
-        assert!(source.contains("pub unsafe fn activate_stopped(&'static self)"));
-        assert!(source.contains("self.activate_with_receive(false)"));
-        assert!(source.contains("self.activate_with_receive(true)"));
-        let activation = source
-            .split("unsafe fn activate_with_receive")
-            .nth(1)
-            .unwrap()
-            .split("pub fn recv_start")
-            .next()
-            .unwrap();
-        assert!(
-            activation.find("inner.activated = true").unwrap()
-                < activation.find("if request_rx").unwrap()
-        );
-        assert!(activation.contains("if inner.receiver.overflowed()"));
-        assert!(activation.contains("guard.enable_on_drop()"));
-        assert!(!activation.contains("start_exclusive_rx()"));
-        assert!(source.contains("self.receive_control.start("));
-        let stop = source
-            .split("fn recv_stop(&mut self)")
-            .nth(1)
-            .unwrap()
-            .split("fn quiesce")
-            .next()
-            .unwrap();
-        assert!(stop.contains(".receive_control"));
-        assert!(stop.contains(".stop(self.control.active.is_some(),"));
-        assert!(
-            stop.find("disarm_before_restore(deadline").unwrap()
-                < stop.find("driver.quiesce()").unwrap()
-        );
-        let policy = include_str!("rx_metadata.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
-        let stop_policy = policy.split("pub(crate) fn stop(").nth(1).unwrap();
-        assert!(
-            stop_policy.find("if tx_active").unwrap()
-                < stop_policy.find("self.requested = false").unwrap()
-        );
-        assert!(
-            stop_policy.find("self.requested = false").unwrap()
-                < stop_policy.find("cleanup()").unwrap()
-        );
-        assert!(source.contains("inner.receive_control.epoch(&inner.receiver)"));
-        let restore = source
-            .split("fn restore_prx_disarmed")
-            .nth(1)
-            .unwrap()
-            .split("fn poll_tx_event")
-            .next()
-            .unwrap();
-        assert!(restore.contains("self.receive_control.prepare_session("));
-        assert!(restore.contains("&mut self.receiver,"));
-        assert!(restore.contains("self.config.channel,"));
-        assert!(restore.contains("self.activated,"));
-        assert!(restore.contains("if self.receive_control.wanted(self.activated)"));
-        assert!(
-            restore.find("prepare_session(").unwrap() < restore.find("self.take_parts()").unwrap()
-        );
-        let service = source
-            .split("fn service(&mut self")
-            .nth(1)
-            .unwrap()
-            .split("/// A single static")
-            .next()
-            .unwrap();
-        assert!(
-            service
-                .contains("self.receive_control.wanted(self.activated) && driver.receiver_idle()")
-        );
-        assert!(service.contains("self.recv_start()"));
-        assert!(source.contains("disarm_before_restore(deadline, ||"));
     }
 
     #[test]

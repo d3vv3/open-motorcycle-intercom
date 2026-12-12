@@ -52,15 +52,14 @@ The nRF runs the Rust Embassy firmware in `rust/firmware`. Run from the reposito
   cargo build --locked --release --target thumbv7em-none-eabihf)
 
 python3 tools/release/nrf_uf2.py \
-  rust/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware \
-  rust/target/thumbv7em-none-eabihf/release/nrf-embassy-firmware.uf2
+  rust/target/thumbv7em-none-eabihf/release/openhelmet-firmware \
+  rust/target/thumbv7em-none-eabihf/release/openhelmet-firmware.uf2
 ```
 
-Building inside the crate directory picks up its pinned toolchain.
-Use the default Cargo features; they are the configuration `tools/release/build.py` builds and checks.
+Building inside `rust/firmware` uses the toolchain pinned in `rust/rust-toolchain.toml`.
 The release check also rejects older prebuilt images marked for early timing service or same-slot audio refitting.
 `nrf_uf2.py` checks the ELF layout and writes the UF2; it does not prove the firmware boots.
-The application image is `nrf-embassy-firmware.uf2`.
+The application image is `openhelmet-firmware.uf2`.
 Both ends need matching LC3 firmware with bridge protocol 6; update the S31 and nRF together.
 
 ## Flash the Boards
@@ -70,7 +69,7 @@ Both ends need matching LC3 firmware with bridge protocol 6; update the S31 and 
 Power off the pair and disconnect the shared `3V3` supply wire before connecting XIAO USB.
 Follow the [USB power and flashing procedure](wiring.md#usb-flashing-or-nrf-serial-capture).
 
-Double-press XIAO RESET to mount its `XIAO-SENSE` UF2 drive, then copy `nrf-embassy-firmware.uf2` onto it.
+Double-press XIAO RESET to mount its `XIAO-SENSE` UF2 drive, then copy `openhelmet-firmware.uf2` onto it.
 The board restarts after the copy. Use the application UF2, not a whole-chip erase or bootloader replacement.
 Repeat for the other nRF.
 

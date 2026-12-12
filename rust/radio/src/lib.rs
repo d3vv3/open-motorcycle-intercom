@@ -16,8 +16,8 @@ pub mod config;
 pub mod error;
 pub mod esb;
 pub use esb::{
-    CompletionPolicy, DeadlineGuardError, Esb, OperationEpoch, SendTicket, TxCompletionOrigin,
-    TxDeadlineGuard, TxFault, TxLaunch, TxOutcome, TxReport,
+    DeadlineGuardError, Esb, OperationEpoch, SendTicket, TxCompletionOrigin, TxDeadlineGuard,
+    TxFault, TxLaunch, TxOutcome, TxReport,
 };
 pub mod header;
 pub mod payload;

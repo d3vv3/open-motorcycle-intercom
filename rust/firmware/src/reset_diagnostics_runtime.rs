@@ -3,7 +3,7 @@
 use core::cell::Cell;
 use core::sync::atomic::{AtomicU32, Ordering};
 use cortex_m_rt::{ExceptionFrame, exception};
-use nrf_embassy_firmware::reset_diagnostics::{
+use openhelmet_firmware::reset_diagnostics::{
     Breadcrumb, COUNTER_MAGIC, RECORD_WORDS, Snapshot, file_hash, next_boot,
 };
 
