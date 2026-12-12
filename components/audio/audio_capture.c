@@ -95,7 +95,6 @@ void audio_capture_init_dsp(void)
 
 static void apply_voice_cleanup(void)
 {
-#if AUDIO_ENABLE_AEC_NS
     if (g_audio.config.mode == AUDIO_MODE_MESH) {
         int64_t cleanup_span = cpu_profile_span_begin();
         /* The "aec" capture timing slot measures this noise-only cleanup step. */
@@ -104,7 +103,6 @@ static void apply_voice_cleanup(void)
         record_capture_timing(CAPTURE_AEC_TIMING, esp_timer_get_time() - cleanup_start_us);
         cpu_profile_span_end(CPU_PROFILE_SPAN_CAP_CLEANUP, cleanup_span);
     }
-#endif
 }
 
 static void capture_peak_abs_update(void)

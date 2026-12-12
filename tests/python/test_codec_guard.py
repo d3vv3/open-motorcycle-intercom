@@ -1,7 +1,7 @@
 """Opus and the retired LC3 build variants must not come back.
 
 LC3 is the only audio codec; the mesh wire IDs MESH_AUDIO_CODEC_OPUS,
-MESH_CAP_OPUS and MESH_MAX_OPUS_BYTES in shared/ stay because they are wire ABI.
+MESH_CAP_OPUS and MESH_MAX_ENCODED_FRAME_BYTES in shared/ stay because they are wire ABI.
 """
 
 from pathlib import Path
@@ -33,7 +33,7 @@ def test_no_opus_or_retired_lc3_variants_in_firmware_or_tools():
 
 def test_shared_wire_codec_ids_are_kept():
     defs = (ROOT / "shared/mesh_protocol_defs.h").read_text()
-    for name in ("MESH_AUDIO_CODEC_OPUS", "MESH_CAP_OPUS", "MESH_MAX_OPUS_BYTES", "MESH_AUDIO_CODEC_LC3"):
+    for name in ("MESH_AUDIO_CODEC_OPUS", "MESH_CAP_OPUS", "MESH_MAX_ENCODED_FRAME_BYTES", "MESH_AUDIO_CODEC_LC3"):
         assert re.search(rf"#define {name}\b", defs), name
 
 

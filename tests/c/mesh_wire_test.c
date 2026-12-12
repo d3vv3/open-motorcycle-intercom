@@ -8,11 +8,11 @@ static void test_legacy_audio_wire_validation(void)
     assert(mesh_audio_wire_payload_valid(MESH_AUDIO_CODEC_OPUS, MESH_FRAME_MS, 1,
                                          MESH_AUDIO_CODEC_OPUS));
     assert(mesh_audio_wire_payload_valid(MESH_AUDIO_CODEC_OPUS, MESH_FRAME_MS,
-                                         MESH_MAX_OPUS_BYTES, MESH_AUDIO_CODEC_OPUS));
+                                         MESH_MAX_ENCODED_FRAME_BYTES, MESH_AUDIO_CODEC_OPUS));
     assert(!mesh_audio_wire_payload_valid(MESH_AUDIO_CODEC_OPUS, MESH_FRAME_MS, 0,
                                           MESH_AUDIO_CODEC_OPUS));
     assert(!mesh_audio_wire_payload_valid(MESH_AUDIO_CODEC_OPUS, MESH_FRAME_MS,
-                                          MESH_MAX_OPUS_BYTES + 1, MESH_AUDIO_CODEC_OPUS));
+                                          MESH_MAX_ENCODED_FRAME_BYTES + 1, MESH_AUDIO_CODEC_OPUS));
     assert(!mesh_audio_wire_payload_valid(MESH_AUDIO_CODEC_OPUS, MESH_FRAME_MS - 1, 20,
                                           MESH_AUDIO_CODEC_OPUS));
     assert(!mesh_audio_wire_payload_valid(MESH_AUDIO_CODEC_OPUS, MESH_FRAME_MS, 20,

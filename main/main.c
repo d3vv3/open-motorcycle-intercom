@@ -153,12 +153,6 @@ static void disable_esp_wifi_for_nrf_transport(void)
 #endif
 }
 
-static esp_err_t init_audio_with_test_flags(void)
-{
-    audio_config_t audio_cfg = AUDIO_CONFIG_DEFAULT();
-    return audio_init_with_config(&audio_cfg);
-}
-
 /**
  * @brief Callback from audio subsystem when encoded frame is ready
  */
@@ -1071,7 +1065,7 @@ static esp_err_t initialize_application(int64_t boot_time)
 
     /* Initialize audio subsystem (after SPI so DMA channels are available) */
     ESP_LOGI(TAG, "");
-    ret = init_audio_with_test_flags();
+    ret = audio_init();
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize audio: %s", esp_err_to_name(ret));
         return ret;

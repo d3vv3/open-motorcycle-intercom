@@ -49,8 +49,6 @@
 #define AUDIO_PLAYOUT_TASK_PRIORITY   8
 #define AUDIO_TASK_CORE               1
 
-#define AUDIO_ENABLE_AEC_NS         1
-
 /* Each DMA descriptor holds one 20 ms hardware frame at 48 kHz. */
 #define I2S_DMA_BUFFER_COUNT 2
 #define I2S_DMA_BUFFER_SIZE  960

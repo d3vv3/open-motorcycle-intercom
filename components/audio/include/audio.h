@@ -166,7 +166,7 @@ typedef struct {
  * @brief Audio frame (one encoded frame)
  */
 typedef struct {
-    uint8_t data[64];     /**< Encoded data (LC3: 48 bytes; sized to MESH_MAX_OPUS_BYTES) */
+    uint8_t data[64];     /**< Encoded data (LC3: 48 bytes; sized to MESH_MAX_ENCODED_FRAME_BYTES) */
     uint16_t len;         /**< Actual length of encoded data */
     int64_t timestamp_ms; /**< Capture timestamp */
     bool active;          /**< Sender VOX active (speech) vs intentional silence/comfort frame */

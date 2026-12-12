@@ -11,7 +11,7 @@
 #define MESH_JITTER_EXPIRY_US (MESH_FRAME_MS * 3 * 1000)
 
 typedef struct {
-    uint8_t data[MESH_MAX_OPUS_BYTES];
+    uint8_t data[MESH_MAX_ENCODED_FRAME_BYTES];
     uint16_t len;
     uint8_t src_id;
     uint8_t seq;

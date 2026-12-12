@@ -380,68 +380,28 @@ static esp_err_t audio_init_with_config_locked(const audio_config_t *config)
     /* The callback may publish an incoming call before audio_init(). */
     g_audio.incoming_call.playing = false;
 
+    esp_err_t ret = ESP_ERR_NO_MEM;
     if (audio_rate_converter_create(&g_audio.capture_rate_converter, AUDIO_HW_SAMPLE_RATE,
                                     g_audio.config.sample_rate) != 0 ||
         audio_rate_converter_create(&g_audio.voice_playback_converter, g_audio.config.sample_rate,
                                     AUDIO_HW_SAMPLE_RATE) != 0 ||
         !audio_capture_fifo_init(&g_audio.capture_fifo, g_audio.capture_fifo_storage,
                                  AUDIO_CAPTURE_FIFO_CAPACITY)) {
-        audio_rate_converter_close(&g_audio.capture_rate_converter);
-        audio_rate_converter_close(&g_audio.voice_playback_converter);
-        return ESP_ERR_NO_MEM;
+        goto close_converters;
     }
 
-    esp_err_t ret = allocate_playback_psram_storage();
-    if (ret != ESP_OK) {
-        audio_rate_converter_close(&g_audio.capture_rate_converter);
-        audio_rate_converter_close(&g_audio.voice_playback_converter);
-        return ret;
-    }
+    ret = allocate_playback_psram_storage();
+    if (ret != ESP_OK) goto close_converters;
     ret = allocate_audio_route_storage();
-    if (ret != ESP_OK) {
-        free_audio_route_storage();
-        audio_rate_converter_close(&g_audio.capture_rate_converter);
-        audio_rate_converter_close(&g_audio.voice_playback_converter);
-        return ret;
-    }
+    if (ret != ESP_OK) goto free_routes;
     ret = audio_hw_i2s_init(&g_audio.config);
-    if (ret != ESP_OK) {
-        free_audio_route_storage();
-        audio_rate_converter_close(&g_audio.capture_rate_converter);
-        audio_rate_converter_close(&g_audio.voice_playback_converter);
-        return ret;
-    }
+    if (ret != ESP_OK) goto free_routes;
     ret = audio_hw_codec_init(&g_audio.config);
-    if (ret != ESP_OK) {
-        audio_hw_i2s_deinit();
-        audio_hw_i2c_deinit();
-        free_audio_route_storage();
-        audio_rate_converter_close(&g_audio.capture_rate_converter);
-        audio_rate_converter_close(&g_audio.voice_playback_converter);
-        return ret;
-    }
+    if (ret != ESP_OK) goto deinit_buses;
     ret = audio_hw_lc3_init();
-    if (ret != ESP_OK) {
-        audio_hw_lc3_deinit();
-        audio_hw_codec_deinit();
-        audio_hw_i2s_deinit();
-        audio_hw_i2c_deinit();
-        free_audio_route_storage();
-        audio_rate_converter_close(&g_audio.capture_rate_converter);
-        audio_rate_converter_close(&g_audio.voice_playback_converter);
-        return ret;
-    }
+    if (ret != ESP_OK) goto deinit_codecs;
     ret = create_sync_resources();
-    if (ret != ESP_OK) {
-        audio_hw_lc3_deinit();
-        audio_hw_codec_deinit();
-        audio_hw_i2s_deinit();
-        audio_hw_i2c_deinit();
-        free_audio_route_storage();
-        audio_rate_converter_close(&g_audio.capture_rate_converter);
-        audio_rate_converter_close(&g_audio.voice_playback_converter);
-        return ret;
-    }
+    if (ret != ESP_OK) goto deinit_codecs;
 
     uint32_t pipeline_epoch = esp_random();
     AUDIO_STATS_LOCK();
@@ -465,20 +425,27 @@ static esp_err_t audio_init_with_config_locked(const audio_config_t *config)
     memset(&g_audio.notification, 0, sizeof(g_audio.notification));
     if (!audio_route_init()) {
         delete_sync_resources();
-        audio_hw_lc3_deinit();
-        audio_hw_codec_deinit();
-        audio_hw_i2s_deinit();
-        audio_hw_i2c_deinit();
-        free_audio_route_storage();
-        audio_rate_converter_close(&g_audio.capture_rate_converter);
-        audio_rate_converter_close(&g_audio.voice_playback_converter);
-        return ESP_ERR_NO_MEM;
+        ret = ESP_ERR_NO_MEM;
+        goto deinit_codecs;
     }
     audio_capture_init_dsp();
     audio_rx_reset_source_metadata();
     g_audio.initialized = true;
     ESP_LOGI(TAG, "Audio subsystem initialized");
     return ESP_OK;
+
+deinit_codecs:
+    audio_hw_lc3_deinit();
+    audio_hw_codec_deinit();
+deinit_buses:
+    audio_hw_i2s_deinit();
+    audio_hw_i2c_deinit();
+free_routes:
+    free_audio_route_storage();
+close_converters:
+    audio_rate_converter_close(&g_audio.capture_rate_converter);
+    audio_rate_converter_close(&g_audio.voice_playback_converter);
+    return ret;
 }
 
 static void audio_join_workers_locked(void);
