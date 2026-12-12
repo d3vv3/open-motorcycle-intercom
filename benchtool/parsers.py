@@ -150,7 +150,6 @@ _IDENTITY_KEYS = {
 
 
 _SNAPSHOT_GAUGE_KEYS = {
-    "adaptive": {"sources"},
     "latency": {"lat_avg_ms", "lat_max_ms"},
     "encode": {"enc_avg_us", "enc_max_us"},
     "decode": {"dec_avg_us", "dec_max_us"},

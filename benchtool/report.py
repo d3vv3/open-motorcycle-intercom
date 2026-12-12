@@ -26,7 +26,6 @@ _SNAPSHOT_NAMES = [
     "audio_pipe",
     "glitch",
     "conceal",
-    "adaptive",
     "latency",
     "encode",
     "decode",
@@ -77,7 +76,6 @@ def _build_port_json(s: PortStats) -> dict[str, Any]:
         "audio_pipe_samples": s.audio_pipe_samples,
         "glitch_samples": s.glitch_samples,
         "conceal_samples": s.conceal_samples,
-        "adaptive_samples": s.adaptive_samples,
         "latency_samples": s.latency_samples,
         "encode_samples": s.encode_samples,
         "decode_samples": s.decode_samples,
@@ -226,26 +224,15 @@ def _playback_lines(s: PortStats, duration: int) -> list[str]:
     if s.last_conceal:
         m, d = s.last_conceal, s.delta("conceal")
         out.append(
-            f"  Last Concealment: plc={m['plc']} grace_empty={m['grace_empty']} "
+            f"  Last Concealment: plc={m['plc']} "
             f"conceal={m.get('conceal', 0)} seq_gap={m.get('seq_gap_frames', 0)} "
             f"seq_reset={m.get('seq_reset', 0)} seq_stale={m.get('seq_stale', 0)}"
         )
         if d:
             out.append(
                 f"  Delta Concealment: plc={d.get('plc', 0)} "
-                f"grace_empty={d.get('grace_empty', 0)} "
                 f"conceal={d.get('conceal', 0)} seq_gap={d.get('seq_gap_frames', 0)} "
                 f"seq_reset={d.get('seq_reset', 0)} seq_stale={d.get('seq_stale', 0)}"
-            )
-    if s.last_adaptive:
-        m, d = s.last_adaptive, s.delta("adaptive")
-        out.append(
-            f"  Last Adaptive: hold={m['hold']} catchup={m['catchup']} "
-            f"sources={m['sources']}"
-        )
-        if d:
-            out.append(
-                f"  Delta Adaptive: hold={d.get('hold', 0)} catchup={d.get('catchup', 0)}"
             )
     return out
 

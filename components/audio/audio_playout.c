@@ -446,11 +446,11 @@ void audio_log_stats(void)
              " uptime_ms=%" PRIu64 " tx_handoff=%" PRIu32 " tx_no_cb=%" PRIu32
              " capture_fifo_discard_samples=%" PRIu32
              " capture_ok=%lu capture_short=%lu capture_timeout=%lu capture_err=%lu"
-             " encode_ok=%lu encode_err=%lu dtx_drop=%lu vox_skip=%" PRIu32,
+             " encode_ok=%lu encode_err=%lu vox_skip=%" PRIu32,
              stats.pipeline_epoch, uptime_ms, stats.tx_handoff, stats.tx_no_cb,
              stats.capture_fifo_discard_samples, stats.capture_frames_ok,
              stats.capture_short_reads, stats.capture_timeouts, stats.capture_errors,
-             stats.frames_encoded, stats.encode_errors, stats.tx_dtx_suppressed,
+             stats.frames_encoded, stats.encode_errors,
              stats.vox_suppressed_frames);
     ESP_LOGI(TAG,
              "PIPE v=1 dev=esp stage=audio part=rx epoch_id=0x%08" PRIx32
@@ -459,7 +459,7 @@ void audio_log_stats(void)
              " rx_inactive=%" PRIu32 " rx_store_pop=%" PRIu32
              " rx_store_purge=%" PRIu32 " rx_store_depth=%" PRIu32
              " rx_store_depth_valid=%u rx_q_drop=%lu rx_lock_drop=%lu"
-             " rx_src_drop=%lu rx_src_evict=%lu jitter_drop=%lu"
+             " rx_src_drop=%lu rx_src_evict=%lu"
              " seq_reset=%lu seq_stale=%lu rx_sources=%u"
              " packet_dup=%lu packet_late=%lu packet_future=%lu",
              stats.pipeline_epoch, uptime_ms, stats.rx_offer, stats.rx_store_ok,
@@ -467,19 +467,19 @@ void audio_log_stats(void)
              stats.rx_store_pop, stats.rx_store_purge, rx_store_depth,
              rx_store_depth_valid ? 1u : 0u, stats.rx_queue_overflows,
              stats.rx_lock_drops, stats.rx_source_rejections, stats.rx_source_evictions,
-             stats.jitter_trim_frames, stats.seq_resets, stats.seq_stale_drops,
+             stats.seq_resets, stats.seq_stale_drops,
              stats.active_rx_sources, stats.packet_duplicate_drops,
              stats.packet_late_drops, stats.packet_future_drops);
     ESP_LOGI(TAG,
              "PIPE v=1 dev=esp stage=audio part=playout epoch_id=0x%08" PRIx32
-             " uptime_ms=%" PRIu64 " grace_empty=%lu sources=%u decode_ok=%lu decode_err=%lu plc=%lu"
-             " hold=%lu catchup=%lu conceal=%lu seq_gap=%lu glitch=%lu"
+             " uptime_ms=%" PRIu64 " decode_ok=%lu decode_err=%lu plc=%lu"
+             " conceal=%lu seq_gap=%lu glitch=%lu"
              " play_ok=%lu i2s_err=%lu notify_drop=%lu pcm_overflow=%lu"
              " pcm_underrun=%lu asrc_ppm=%ld asrc_abs_max_ppm=%lu"
              " asrc_recovery=%u playout_loops=%lu",
-             stats.pipeline_epoch, uptime_ms, stats.grace_empty_polls, stats.active_rx_sources,
+             stats.pipeline_epoch, uptime_ms,
              stats.frames_decoded, stats.decode_errors,
-             stats.plc_frames, stats.hold_frames, stats.catchup_frames,
+             stats.plc_frames,
              stats.conceal_loss_frames, stats.seq_gap_frames, stats.glitches_detected,
              stats.playback_frames, stats.i2s_write_incomplete,
              stats.notification_queue_overflows, stats.pcm_fifo_overflows,

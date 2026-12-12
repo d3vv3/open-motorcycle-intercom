@@ -229,9 +229,6 @@ typedef struct {
     uint32_t rx_queue_underruns;     /**< Legacy alias count for PCM source underruns */
     uint32_t i2s_write_incomplete;   /**< I2S short/timeout writes */
     uint32_t plc_frames;             /**< PLC generated during intentional DTX idle */
-    uint32_t grace_empty_polls;      /**< Legacy compatibility counter; remains zero */
-    uint32_t hold_frames;            /**< Legacy compatibility counter; remains zero */
-    uint32_t catchup_frames;         /**< Legacy compatibility counter; remains zero */
     uint32_t conceal_loss_frames;    /**< PLC frames generated for a detected sequence hole */
     uint32_t seq_gap_frames;         /**< Missing frames detected by playout sequence tracking */
     uint32_t seq_resets;             /**< Sequence discontinuities too large to conceal */
@@ -241,14 +238,12 @@ typedef struct {
     uint8_t rx_q_depth_avg;          /**< Average observed RX queue depth */
     uint8_t rx_q_depth_max;          /**< Maximum observed RX queue depth */
     uint32_t task_loops;             /**< Audio task loop count (health indicator) */
-    uint32_t tx_dtx_suppressed;      /**< Always 0 (Opus DTX is gone; idle LC3 frames count as vox_suppressed_frames) */
     uint32_t encode_errors;          /**< LC3 encode failures */
     uint32_t decode_errors;          /**< LC3 decode and PLC failures */
     uint32_t rx_queue_overflows;     /**< Frames rejected because the playback queue was full */
     uint32_t rx_lock_drops;          /**< Frames rejected because the source lock was unavailable */
     uint32_t rx_source_rejections;   /**< Frames rejected because all source slots are occupied */
     uint32_t rx_source_evictions;    /**< Silent sources displaced by a newly active talker */
-    uint32_t jitter_trim_frames;     /**< Legacy compatibility counter; remains zero */
     uint32_t packet_duplicate_drops; /**< Sequenced packets rejected as duplicates */
     uint32_t packet_late_drops;      /**< Sequenced packets rejected after their deadline */
     uint32_t packet_future_drops;    /**< Sequenced packets beyond the bounded window */

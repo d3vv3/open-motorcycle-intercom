@@ -34,7 +34,6 @@ class PortStats:
     audio_pipe_samples: int = 0
     glitch_samples: int = 0
     conceal_samples: int = 0
-    adaptive_samples: int = 0
     latency_samples: int = 0
     encode_samples: int = 0
     decode_samples: int = 0
@@ -52,8 +51,6 @@ class PortStats:
     last_glitch: dict = field(default_factory=dict)
     first_conceal: dict = field(default_factory=dict)
     last_conceal: dict = field(default_factory=dict)
-    first_adaptive: dict = field(default_factory=dict)
-    last_adaptive: dict = field(default_factory=dict)
     first_latency: dict = field(default_factory=dict)
     last_latency: dict = field(default_factory=dict)
     first_encode: dict = field(default_factory=dict)
@@ -148,8 +145,8 @@ def _pipe_key(record: dict[str, int | str]) -> str:
 _ESP_STAGE_FIELDS = {
     "audio": {
         "frames": ("capture_ok", "encode_ok", "tx_handoff", "rx_store_ok", "rx_store_pop", "decode_ok", "play_ok"),
-        "discards": ("tx_no_cb", "rx_store_reject", "rx_store_purge", "rx_q_drop", "rx_lock_drop", "rx_src_drop", "jitter_drop", "pcm_overflow", "bt_music_overflow", "bt_call_overflow", "bt_mic_overflow"),
-        "attempts_filters": ("capture_short", "capture_timeout", "capture_err", "encode_err", "rx_invalid", "rx_inactive", "decode_err", "packet_dup", "packet_late", "packet_future", "notify_drop", "i2s_err", "dtx_drop"),
+        "discards": ("tx_no_cb", "rx_store_reject", "rx_store_purge", "rx_q_drop", "rx_lock_drop", "rx_src_drop", "pcm_overflow", "bt_music_overflow", "bt_call_overflow", "bt_mic_overflow"),
+        "attempts_filters": ("capture_short", "capture_timeout", "capture_err", "encode_err", "rx_invalid", "rx_inactive", "decode_err", "packet_dup", "packet_late", "packet_future", "notify_drop", "i2s_err"),
         "diagnostics": ("capture_fifo_discard_samples", "rx_src_evict", "seq_gap", "seq_reset", "seq_stale", "conceal", "plc", "glitch", "pcm_underrun", "bt_music_underrun", "bt_call_underrun", "bt_mic_underrun", "bt_music_lock", "bt_call_lock", "bt_playout_lock", "bt_mic_write_lock", "bt_mic_read_lock"),
         "gauges": ("rx_store_depth", "rx_store_depth_valid", "rx_sources"),
     },
