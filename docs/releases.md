@@ -57,8 +57,8 @@ Each release contains five required assets (the current builder names the UF2
 - `omi-VERSION-esp32s31.zip`: ESP application, bootloader, partition table,
   generated flash metadata and matching flashing instructions.
 - `omi-VERSION-nrf52840.uf2`: paired XIAO nRF52840 application firmware (the
-  Rust Embassy `rust/nrf-embassy-firmware` crate, built with cargo; the debug
-  archive keeps the historical `nrf/zephyr.elf` member name).
+  Rust Embassy `rust/firmware` crate, built with cargo; the debug
+  archive contains `nrf/firmware.elf`).
 - `omi-VERSION-debug.zip`: ELF files and dependency/build provenance.
 - `manifest.json`: firmware version, full source commit, protocol versions,
   pinned ESP-IDF builder image, the Rust nRF build (`nrf_build`: cargo argv,
