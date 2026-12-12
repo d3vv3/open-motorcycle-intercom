@@ -195,6 +195,7 @@ impl Default for RelayEntry {
 }
 
 #[derive(Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone, Debug))]
 pub(crate) struct Session {
     pub(crate) peers: [Peer; 8],
     pub(crate) relay_ring: [RelayEntry; 16],
@@ -237,6 +238,7 @@ impl Session {
 }
 
 /// Single owner; no ISR entry, mutexes, globals, allocator, or HAL.
+#[cfg_attr(test, derive(Clone, Debug, PartialEq, Eq))]
 pub struct Runtime {
     pub(crate) membership: Membership,
     pub(crate) talk_channel: u8,

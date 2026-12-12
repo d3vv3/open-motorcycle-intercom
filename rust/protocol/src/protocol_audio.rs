@@ -97,6 +97,7 @@ fn inc(x: &mut u32) {
 }
 
 #[derive(PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone, Debug))]
 pub struct AudioState {
     // Rust-only queue ownership guard, excluded from the source C projection.
     external_ingress: bool,
@@ -884,27 +885,6 @@ impl Runtime {
         p: &mut impl AdaptivePlatform,
     ) -> i32 {
         self.process_audio_ingress(entry, p)
-    }
-    pub(crate) fn audio_test_helpers(
-        &mut self,
-        data: &[u8],
-        id: u8,
-        sequence: u16,
-        p: &mut impl AdaptivePlatform,
-    ) {
-        self.track_rf_e2e_sequence(id, sequence);
-        self.note_tx_starvation(p);
-        let _ = self.relay_queue_empty();
-        let _ = self.is_speaker_granted(id);
-        let _ = self.relay_permitted_for_source(id, 0);
-        self.note_audio_activity(id, 0, p);
-        let _ = self.enqueue_relay_packet(data, 0, 0, 0);
-        self.send_speaker_grant();
-        self.send_speaker_release(None, 0);
-        let _ = self.audio_state.tx_depth();
-        self.consume_local_audio_entries(0, false);
-        let _ = self.local_tail_is_active_v2();
-        let _ = self.deferred_tail_has_proven_successor();
     }
 }
 

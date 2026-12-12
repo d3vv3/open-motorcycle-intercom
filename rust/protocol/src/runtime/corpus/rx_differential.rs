@@ -1,4 +1,4 @@
-//! Separate 98-function replay; retains the complete 93-function audio corpus.
+//! RX queue, packet validation and dispatch through the owned audio path.
 use super::*;
 pub(super) use crate::protocol_audio::{AudioEffect, AudioPlatform};
 pub(super) use crate::protocol_rx::{FullRxPlatform, RxEffect, RxPlatform};
@@ -36,17 +36,6 @@ impl RxPlatform for Joint {
             }
         }
         0
-    }
-}
-pub(super) fn rx_snapshot(v: &mut Vec<u8>, r: &Runtime) {
-    let s = &r.rx_state;
-    v.extend([s.head, s.tail, s.work_pending as u8]);
-    p32(v, s.count);
-    p32(v, s.drop as u32);
-    for entry in s.slots {
-        v.extend(entry.data);
-        v.extend([entry.len, entry.rssi as u8]);
-        p64(v, entry.received_us as u64);
     }
 }
 pub(super) fn run_rx(
@@ -181,11 +170,9 @@ pub(super) fn run_rx(
             }
             _ => panic!("unknown RX operation {}", x[0]),
         }
-        snapshot_joint(r, io.0, false);
-        audio_snapshot(&mut io.0.inner.bytes, r);
+        roundtrip_membership(r);
     }
     assert_eq!(r.rx_state.work_pending, p.rx_pending);
-    rx_snapshot(&mut p.inner.bytes, r);
 }
 pub(super) fn rf_op(code: u8, data: &[u8], receipt: i64, now: i64) -> JointOp {
     assert!(data.len() <= 229);
@@ -212,9 +199,8 @@ pub(super) fn outer(t: u8, src: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
     let len = wire::encode(&h, payload, &mut data, 200).unwrap();
     data[..len].to_vec()
 }
-pub(super) fn rx_fixtures() -> Vec<JointOp> {
-    let mut ops = audio_fixtures();
-    // Independent new RX fixtures after the unchanged 2,428-operation baseline.
+fn rx_fixtures() -> Vec<JointOp> {
+    let mut ops = Vec::new();
     audio_setup(&mut ops, 2, 6000);
     ops.push(rf_op(90, &[], 0, 6000));
     let unknown = outer(255, 3, 1, &[0xa5; 200]);

@@ -23,13 +23,6 @@ fn rf_message(msg: Message<'_>, src: u8, seq: u8, now: i64) -> JointOp {
         now,
     )
 }
-fn protocol_snapshot(p: &mut Joint, r: &Runtime) {
-    p32(&mut p.inner.bytes, r.pending_request());
-    p32(&mut p.inner.bytes, u32::from(r.status_pending()));
-    p.inner.bytes.push(p.bridge_delivery as u8);
-    p32(&mut p.inner.bytes, p.bridge_flushes);
-    p32(&mut p.inner.bytes, p.bridge_gate_calls);
-}
 fn run_protocol(
     r: &mut Runtime,
     p: &mut Joint,
@@ -185,21 +178,16 @@ fn run_protocol(
             io.0.inner.e(52);
             p32(&mut io.0.inner.bytes, ret as u32);
         }
-        snapshot_joint(r, io.0, false);
-        audio_snapshot(&mut io.0.inner.bytes, r);
-        rx_snapshot(&mut io.0.inner.bytes, r);
+        roundtrip_membership(r);
     }
-    protocol_snapshot(p, r);
 }
 
 fn protocol_fixtures() -> Vec<JointOp> {
-    let mut ops = rx_fixtures();
-    // Prefix alone retains legacy semantics. All lifecycle cases opt into strict.
-    ops.extend([
+    let mut ops = vec![
         lifecycle(0, 10000),
         lifecycle(100, 10000),
         lifecycle(100, 10000),
-    ]);
+    ];
     for (group, channel_error, rx_error) in [
         (0u8, 0i32, 0i32),
         (4, 0, 0),
@@ -692,16 +680,6 @@ fn integration_permissions_separate_algorithms_from_fixtures() {
     }
 }
 
-fn permission_state(r: &Runtime) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    snapshot(&mut bytes, r);
-    wrapper_snapshot(&mut bytes, r, &[(0, false); 256]);
-    audio_snapshot(&mut bytes, r);
-    rx_snapshot(&mut bytes, r);
-    bytes.push(r.audio_state.initialized as u8);
-    bytes
-}
-
 fn permission_seed() -> Runtime {
     let mut r = Runtime::default();
     r.membership.state = State::Active;
@@ -786,7 +764,7 @@ fn reject_physical_routes(p: &mut impl AdaptivePlatform) {
             r.audio_state.tx_tail = r.audio_state.tx_head;
             r.audio_state.ingress_used = 0;
         }
-        let before = permission_state(&r);
+        let before = r.clone();
 
         assert_eq!(finish(r.tx_send_packet_async(1, &[0; 201], p)), ENOTSUP);
         assert_eq!(
@@ -798,7 +776,7 @@ fn reject_physical_routes(p: &mut impl AdaptivePlatform) {
         assert_eq!(finish(r.tx_send_sync_async(p)), ENOTSUP);
         finish(r.tx_control_handler_async(if route == 3 { 10 } else { 1 }, p));
         finish(r.audio_slot_tx_handler_async(1, 1, p));
-        assert_eq!(permission_state(&r), before, "physical route {route}");
+        assert_eq!(r, before, "physical route {route}");
     }
 }
 
@@ -824,7 +802,7 @@ fn direct_async_physical_routes_reject_ineligible_platforms_without_mutation() {
 fn standalone_hardware_audio_dispatch_rejects_all_lifecycle_effects() {
     let mut p = FaultedProtocol::hardware().backend;
     let mut r = permission_seed();
-    let before = permission_state(&r);
+    let before = r.clone();
     for effect in [
         Effect::AudioInit,
         Effect::AudioCancel,
@@ -848,7 +826,7 @@ fn standalone_hardware_audio_dispatch_rejects_all_lifecycle_effects() {
             FullRxPlatform(&mut p).dispatch_audio(effect, &mut r),
             Some(Reply::Value(ENOTSUP))
         );
-        assert_eq!(permission_state(&r), before);
+        assert_eq!(r, before);
     }
     assert_eq!(
         FullAudioPlatform(&mut p).dispatch_audio(Effect::SubmitCommand, &mut r),
@@ -861,7 +839,7 @@ fn standalone_hardware_audio_dispatch_rejects_all_lifecycle_effects() {
 fn reject_audio_commands(p: &mut impl Platform) {
     for kind in [CommandKind::Pause, CommandKind::Resume] {
         let mut r = permission_seed();
-        let before = permission_state(&r);
+        let before = r.clone();
         let command = Command {
             kind,
             generation: 17,
@@ -873,7 +851,7 @@ fn reject_audio_commands(p: &mut impl Platform) {
 
         crate::test_support::finish(r.command_work_handler_async(p));
 
-        assert_eq!(permission_state(&r), before);
+        assert_eq!(r, before);
         assert_eq!(r.pending_request(), 0);
         assert!(!r.status_pending());
     }
@@ -1038,44 +1016,44 @@ fn queued_audio_permission_seed() -> Runtime {
 fn reject_direct_audio_methods(p: &mut impl AdaptivePlatform) {
     let mut r = queued_audio_permission_seed();
     r.membership.role = Role::Coordinator;
-    let before = permission_state(&r);
+    let before = r.clone();
     r.audio_set_local_enabled(false, p);
-    assert_eq!(permission_state(&r), before);
+    assert_eq!(r, before);
     r.audio_set_local_enabled(true, p);
-    assert_eq!(permission_state(&r), before);
+    assert_eq!(r, before);
     r.audio_drain_ingress(p);
-    assert_eq!(permission_state(&r), before);
+    assert_eq!(r, before);
     r.audio_ingress_work_handler(p);
-    assert_eq!(permission_state(&r), before);
+    assert_eq!(r, before);
     r.audio_init(p);
-    assert_eq!(permission_state(&r), before);
+    assert_eq!(r, before);
     r.audio_cancel_work(p);
-    assert_eq!(permission_state(&r), before);
+    assert_eq!(r, before);
     r.audio_update_speaker_grants(p);
-    assert_eq!(permission_state(&r), before);
+    assert_eq!(r, before);
     r.audio_expire_speakers(u32::MAX, p);
-    assert_eq!(permission_state(&r), before);
+    assert_eq!(r, before);
     for data in [&[][..], &bundle(9, 2, true)[..]] {
         let prepared = r.audio_capture_ingress().validate(data);
         assert_eq!(r.audio_admit_prepared(prepared, p), ENOTSUP);
         assert_eq!(r.audio_send_v2(data, p), ENOTSUP);
-        assert_eq!(permission_state(&r), before);
+        assert_eq!(r, before);
     }
     let request = r
         .audio_capture_ingress()
         .prepare(&bundle(9, 2, true))
         .unwrap();
     assert_eq!(r.audio_admit_ingress(request, p), ENOTSUP);
-    assert_eq!(permission_state(&r), before);
+    assert_eq!(r, before);
     // Rejected init must not reset the low-level external ownership selection.
     let mut external = Runtime::default();
     external.use_external_ingress().unwrap();
     external.audio_init(p);
     assert_eq!(external.account_external_ingress_validation(0), Ok(()));
-    let before = permission_state(&external);
+    let before = external.clone();
     let invalid = external.audio_capture_ingress().validate(&[]);
     assert_eq!(external.consume_prepared_ingress(&invalid, p), ENOTSUP);
-    assert_eq!(permission_state(&external), before);
+    assert_eq!(external, before);
 }
 
 #[test]

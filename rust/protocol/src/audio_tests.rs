@@ -183,6 +183,10 @@ fn kernel_pause_resume_uses_actual_owned_boundary_not_reply_snapshot() {
 #[test]
 fn rf_and_shared_sequences_do_not_rewind() {
     let mut r = active();
+    for id in [0, 9, 255] {
+        r.track_rf_e2e_sequence(id, 65535);
+        assert!(!r.audio_state.rf_seq[usize::from(id)].initialized);
+    }
     for seq in [100, 99, 100, 103] {
         r.track_rf_e2e_sequence(2, seq);
     }

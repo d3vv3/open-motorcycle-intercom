@@ -24,6 +24,7 @@ pub struct MembershipRx {
 
 /// Only fields missing from Runtime/Session. There is no second membership table.
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone, Debug, PartialEq, Eq))]
 pub struct ProtocolState {
     pub membership_rx: MembershipRx,
     pub(crate) term: u32,
