@@ -19,7 +19,6 @@ use crate::payload::PacketPool;
 use crate::radio::StopOutcome;
 use crate::rx_metadata::{ReceiveControl, RxEpoch, SharedReceiverContext};
 use crate::state_machine::ExclusiveSendError;
-use crate::timer::TimerInstance;
 
 /// Caller-serviced send window in monotonic microseconds.
 pub const SEND_DEADLINE_US: u64 = 1450;
@@ -49,28 +48,13 @@ pub enum TxLaunch {
     Scheduled,
 }
 
-/// Provider contract used to evaluate a normally completed current transmission.
-/// Neither variant qualifies RF timing or diagnostic capture data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompletionPolicy {
-    /// Service at or after the software deadline times out even with completion.
-    StrictSoftwareDeadline,
-    /// Retain current normal completion under the strengthened unsafe provider
-    /// contract, unless matching expiry or a clock/reset/restoration fault wins.
-    RetainGuardedCompletion,
-}
-
 /// Optional static deadline resource owner, not an arbitrary safe callback.
 ///
 /// # Safety
 /// Implementors must uniquely own their timer/PPI capabilities, bound to the
 /// SAME unique RADIO consumed by this facade, initially disarmed at attachment.
 /// Only the bound RADIO TXEN and DISABLE tasks may be written through owned
-/// hardware PPI; raw task endpoints must remain private to the guard. The bound
-/// RADIO EVENTS_END address may also be used solely as a PPI EEP to capture an
-/// owned TIMER for diagnostics. This grants no event register clear, read/modify,
-/// shared RADIO access, or competing owner. The diagnostic owner must always be
-/// the same provider bound to that RADIO; no callback registration is permitted.
+/// hardware PPI; raw task endpoints must remain private to the guard.
 /// The monotonic microsecond domain must match begin's `now_us`.
 /// State must be single-core ISR-safe using critical sections/atomics (`Sync`).
 /// EVERY hook, including arm/disarm before activation, must NEVER synchronously
@@ -90,34 +74,15 @@ pub enum CompletionPolicy {
 /// particular, launch must not enable a group disabled by the deadline). An Err
 /// must synchronously disable every pending launch route before returning;
 /// the facade additionally disarms before stopping hardware and releasing claims.
-/// A provider opting into RetainGuardedCompletion additionally guarantees that
-/// each successful arm establishes an autonomous current-TX cutoff effective no
+/// Each successful arm establishes an autonomous current-TX cutoff effective no
 /// later than the requested monotonic deadline, maintained until completion
 /// disarm. Every reached matching expiry must be observable and preserved,
 /// including expiry racing completion disarm or restoration. This is an unsafe
 /// provider obligation, not hardware qualification supplied by this facade.
 pub unsafe trait TxDeadlineGuard: Sync {
     fn arm(&self, epoch: OperationEpoch, deadline_us: u64) -> Result<(), DeadlineGuardError>;
-    /// Bounded, static capability declaration, queried once after successful arm
-    /// and before driver launch. All hook no-reentry obligations apply. Must not
-    /// mutate resources, expiry, launch gating or owner state.
-    fn completion_policy(&self) -> CompletionPolicy {
-        CompletionPolicy::StrictSoftwareDeadline
-    }
     fn launch(&self, _epoch: OperationEpoch) -> Result<TxLaunch, DeadlineGuardError> {
         Ok(TxLaunch::Cpu)
-    }
-    /// Observe diagnostics only at the first existing current-TX END + DISABLED
-    /// completion hook, after completion disarm and its existing expiry query,
-    /// before stop and PRX restoration. Query only an already frozen copy: no
-    /// hardware capture, clock reads or owner-state mutation.
-    /// Must be bounded and ISR-safe, with the same stable owner and no reentry
-    /// required by this provider's safety contract. Must not mutate diagnostic
-    /// capture PPI, bound RADIO tasks/registers, launch or
-    /// deadline routes, expiry state, or operation/deadline outcomes.
-    /// A returned epoch mismatch is discarded as diagnostics only.
-    fn capture_end(&self, _epoch: OperationEpoch) -> Option<TxEndCapture> {
-        None
     }
     fn disarm(&self);
     fn expired(&self, epoch: OperationEpoch) -> bool;
@@ -146,7 +111,7 @@ fn arm_before_launch<R>(
 ) -> Result<R, TxFault> {
     let armed = if let Some(provider) = provider {
         provider.arm(epoch, deadline_us).map_err(guard_fault)?;
-        GuardArm(provider.completion_policy() == CompletionPolicy::RetainGuardedCompletion)
+        GuardArm(true)
     } else {
         GuardArm(false)
     };
@@ -232,53 +197,10 @@ pub enum TxCompletionOrigin {
     TaskService,
 }
 
-/// Numeric TIMER-domain diagnostic classification only. Even Candidate does not
-/// qualify an RF/IRQ timestamp, latency, or a drained PPI capture pipeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TxEndCaptureReason {
-    Missing,
-    Unstable,
-    NoCompletionEvidence,
-    OutsideEpochRange,
-    ObservationOutsideHorizon,
-    NotArmed,
-    Candidate,
-}
-
-/// Provider-owned numeric TIMER-domain observation, with no absolute SharedClock
-/// mapping. Raw values and the signed cutoff delta are diagnostic candidates,
-/// not qualified RF/IRQ timestamps, latency, or PPI pipeline evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TxEndCapture {
-    pub epoch: OperationEpoch,
-    pub anchor_raw: u32,
-    pub cutoff_raw: u32,
-    pub sampled_cc: [u32; 2],
-    pub observation_raw: u32,
-    pub elapsed_us: u64,
-    pub horizon_us: u32,
-    pub reason: TxEndCaptureReason,
-    pub cutoff_delta_us: Option<i32>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TxObservations {
-    /// First invocation of the driver's existing before-completion hook.
-    pub completion: Option<TxCompletionOrigin>,
-    /// At least one existing matching provider expiry query returned true.
-    /// False includes an absent provider; it is not proof that TX was unexpired.
-    pub provider_expiry_observed: bool,
-    /// Matching provider diagnostics from the first completion hook only.
-    pub end_capture: Option<TxEndCapture>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TxReport {
     pub epoch: OperationEpoch,
     pub outcome: TxOutcome,
-    /// Matching flight evidence, including pending flights. None means no matching
-    /// flight evidence (unknown/stale epoch or context rejection).
-    pub observations: Option<TxObservations>,
 }
 
 /// Pure context policy: the access closure cannot run in any exception class.
@@ -325,7 +247,6 @@ fn wait_step(
         Err(fault) => TxReport {
             epoch: endpoint.epoch(),
             outcome: TxOutcome::Fault(fault),
-            observations: None,
         },
     };
     (report.outcome != TxOutcome::Pending).then_some(report)
@@ -371,18 +292,9 @@ struct Flight {
     completion: Option<TxCompletionOrigin>,
     guard_expired: bool,
     guarded_completion_retention: bool,
-    end_capture: Option<TxEndCapture>,
 }
 
 impl Flight {
-    fn observations(&self) -> TxObservations {
-        TxObservations {
-            completion: self.completion,
-            provider_expiry_observed: self.guard_expired,
-            end_capture: self.end_capture,
-        }
-    }
-
     fn query_expiry(&mut self, provider: Option<&dyn TxDeadlineGuard>) -> bool {
         let expired = guard_expired(provider, self.epoch);
         self.guard_expired |= expired;
@@ -399,23 +311,13 @@ fn observe_tx_event(
 ) -> Option<StopOutcome> {
     let mut expired = guard_expired(provider, flight.epoch);
     let mut completed = false;
-    let capture_first = flight.completion.is_none();
-    let mut end_capture = None;
     let stop = event(&mut || {
         expired |= disarm_completion(provider, flight.epoch);
-        if capture_first && !completed {
-            end_capture = provider
-                .and_then(|guard| guard.capture_end(flight.epoch))
-                .filter(|capture| capture.epoch == flight.epoch);
-        }
         completed = true;
     });
     flight.guard_expired |= expired;
     if completed {
         flight.completion.get_or_insert(origin);
-        if capture_first {
-            flight.end_capture = end_capture;
-        }
     }
     stop
 }
@@ -477,7 +379,6 @@ impl Control {
             completion: None,
             guard_expired: false,
             guarded_completion_retention: false,
-            end_capture: None,
         });
         epoch
     }
@@ -537,7 +438,6 @@ impl Control {
         let report = TxReport {
             epoch: flight.epoch,
             outcome,
-            observations: Some(flight.observations()),
         };
         self.last = Some(report);
         report
@@ -548,11 +448,14 @@ impl Control {
     }
 
     fn report(&self, epoch: OperationEpoch) -> TxReport {
-        if let Some(flight) = self.active.as_ref().filter(|flight| flight.epoch == epoch) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|flight| flight.epoch == epoch)
+        {
             return TxReport {
                 epoch,
                 outcome: TxOutcome::Pending,
-                observations: Some(flight.observations()),
             };
         }
         match self.last {
@@ -560,20 +463,19 @@ impl Control {
             _ => TxReport {
                 epoch,
                 outcome: TxOutcome::Fault(TxFault::StaleEpoch),
-                observations: None,
             },
         }
     }
 }
 
-enum Role<T: TimerInstance, const N: usize, const SIZE: usize> {
-    Prx(EsbPrx<T, N, SIZE>),
-    Ptx(EsbPtx<T, N, SIZE>),
+enum Role<const N: usize, const SIZE: usize> {
+    Prx(EsbPrx<N, SIZE>),
+    Ptx(EsbPtx<N, SIZE>),
 }
 
-struct Inner<T: TimerInstance, const N: usize, const SIZE: usize> {
+struct Inner<const N: usize, const SIZE: usize> {
     // None exists only during a masked, synchronous, consuming conversion.
-    role: Option<Role<T, N, SIZE>>,
+    role: Option<Role<N, SIZE>>,
     config: EsbConfig,
     addresses: EsbAddresses,
     next_pid: u8,
@@ -585,7 +487,7 @@ struct Inner<T: TimerInstance, const N: usize, const SIZE: usize> {
     deadline: Option<&'static dyn TxDeadlineGuard>,
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> Inner<T, N, SIZE> {
+impl<const N: usize, const SIZE: usize> Inner<N, SIZE> {
     fn recv_start(&mut self) -> Result<RxEpoch, TxFault> {
         let role = &mut self.role;
         let deadline = self.deadline;
@@ -665,10 +567,10 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Inner<T, N, SIZE> {
         }
     }
 
-    /// Only called after quiesce with RADIO/TIMER + PRIMASK masked. These
+    /// Only called after quiesce with RADIO + PRIMASK masked. These
     /// consuming helpers enforce Idle/no DMA indices and move the real owners;
     /// the temporary empty role is never visible to an IRQ or an await point.
-    fn take_parts(&mut self) -> DriverParts<T, N, SIZE> {
+    fn take_parts(&mut self) -> DriverParts<N, SIZE> {
         match self.role.take().expect("owner must be published") {
             Role::Prx(driver) => driver.into_parts(),
             Role::Ptx(driver) => {
@@ -768,12 +670,12 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Inner<T, N, SIZE> {
     }
 }
 
-/// A single static RADIO/TIMER owner, initially PRX. Inner drivers and their
+/// A single static RADIO owner, initially PRX. Inner drivers and their
 /// addresses are never exposed; IRQs bind to this stable outer address only.
 /// Safe state/control and receive calls reject every exception context, including
 /// NMI, before masking IRQs or borrowing state/pool, even before activation.
-pub struct Esb<T: TimerInstance, const N: usize = 4, const SIZE: usize = 256> {
-    inner: UnsafeCell<Inner<T, N, SIZE>>,
+pub struct Esb<const N: usize = 4, const SIZE: usize = 256> {
+    inner: UnsafeCell<Inner<N, SIZE>>,
     pool: &'static PacketPool<N, SIZE>,
     tx_notifier: AtomicWaker,
 }
@@ -787,21 +689,20 @@ pub struct Esb<T: TimerInstance, const N: usize = 4, const SIZE: usize = 256> {
 // synchronous hook reentry even in ThreadMode and before activation.
 // TX Waker clone/drop/wake always run outside Inner/IrqMask loans. Activation
 // additionally requires deferred polling on this same core's ThreadMode executor.
-unsafe impl<T: TimerInstance, const N: usize, const SIZE: usize> Send for Esb<T, N, SIZE> {}
-unsafe impl<T: TimerInstance, const N: usize, const SIZE: usize> Sync for Esb<T, N, SIZE> {}
+unsafe impl<const N: usize, const SIZE: usize> Send for Esb<N, SIZE> {}
+unsafe impl<const N: usize, const SIZE: usize> Sync for Esb<N, SIZE> {}
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
+impl<const N: usize, const SIZE: usize> Esb<N, SIZE> {
     /// Checks thread mode, then validates the NoAck config and pool before
-    /// RADIO/TIMER MMIO. Leaves IRQs masked; receiving begins only after static
+    /// RADIO MMIO. Leaves IRQs masked; receiving begins only after static
     /// placement and unsafe activation. Exception context returns Busy.
     pub fn new(
-        timer: embassy_nrf::Peri<'static, T>,
         radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
         pool: &'static PacketPool<N, SIZE>,
         config: &EsbConfig,
         addresses: &EsbAddresses,
     ) -> Result<Self, Error> {
-        Self::new_inner(timer, radio, pool, config, addresses, None, None)
+        Self::new_inner(radio, pool, config, addresses, None, None)
     }
 
     /// Like new, with an actor-independent static shared-clock accessor.
@@ -810,21 +711,19 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// None or a negative time means unavailable, not a fabricated zero.
     /// This hook does not timestamp RADIO END or service TX deadlines.
     pub fn new_with_rx_clock(
-        timer: embassy_nrf::Peri<'static, T>,
         radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
         pool: &'static PacketPool<N, SIZE>,
         config: &EsbConfig,
         addresses: &EsbAddresses,
         clock: fn() -> Option<i64>,
     ) -> Result<Self, Error> {
-        Self::new_inner(timer, radio, pool, config, addresses, Some(clock), None)
+        Self::new_inner(radio, pool, config, addresses, Some(clock), None)
     }
 
     /// Like new_with_rx_clock, with a static unsafe-implemented deadline owner.
-    /// No TIMER4/PPI driver is supplied here. The existing RADIO/TIMER tokens
+    /// No TIMER4/PPI driver is supplied here. The existing RADIO tokens
     /// are consumed unchanged; no additional peripheral token is fabricated.
     pub fn new_with_rx_clock_and_deadline(
-        timer: embassy_nrf::Peri<'static, T>,
         radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
         pool: &'static PacketPool<N, SIZE>,
         config: &EsbConfig,
@@ -832,19 +731,10 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         clock: fn() -> Option<i64>,
         deadline: &'static dyn TxDeadlineGuard,
     ) -> Result<Self, Error> {
-        Self::new_inner(
-            timer,
-            radio,
-            pool,
-            config,
-            addresses,
-            Some(clock),
-            Some(deadline),
-        )
+        Self::new_inner(radio, pool, config, addresses, Some(clock), Some(deadline))
     }
 
     fn new_inner(
-        timer: embassy_nrf::Peri<'static, T>,
         radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
         pool: &'static PacketPool<N, SIZE>,
         config: &EsbConfig,
@@ -853,8 +743,8 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         deadline: Option<&'static dyn TxDeadlineGuard>,
     ) -> Result<Self, Error> {
         task_access(|| {
-            let mut driver = EsbPrx::new(timer, radio, pool, config, addresses)?;
-            let _guard = IrqMask::<T>::new();
+            let mut driver = EsbPrx::new(radio, pool, config, addresses)?;
+            let _guard = IrqMask::new();
             if let Some(deadline) = deadline {
                 deadline.disarm();
             }
@@ -886,7 +776,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// # Safety
     /// On a single Cortex-M core, both vectors must dispatch exclusively to this
     /// exact static owner. Configure clocks and equal preemption priorities so
-    /// RADIO/TIMER never nest/reenter. No raw peripheral/state borrows or other
+    /// RADIO never nest/reenter. No raw peripheral/state borrows or other
     /// owners may coexist. Waker clone/drop/wake must NEVER synchronously poll
     /// tasks or reenter facade/driver/actor state, and must schedule only this
     /// same core's ThreadMode executor. NMI/fault handlers must not access it.
@@ -896,7 +786,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// An installed RX clock must be single-core/ISR-safe and must not reenter
     /// the facade, any driver, Runtime or TDMA actor, or poll tasks synchronously.
     /// It may access only independent clock state, never aliased owner state.
-    /// An installed deadline IRQ must also never nest RADIO/protocol TIMER;
+    /// An installed deadline IRQ must also never nest RADIO;
     /// its provider controls setup/enabling. Activation never unmasks TIMER4.
     pub unsafe fn activate(&'static self) -> Result<(), Error> {
         unsafe { self.activate_with_receive(true) }
@@ -906,19 +796,19 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// Call `recv_start` in ThreadMode to request the first receive session.
     ///
     /// # Safety
-    /// All static placement, single-core, non-nesting RADIO/protocol TIMER/deadline
+    /// All static placement, single-core, non-nesting RADIO/deadline
     /// vector, independent-clock and deferred-waker obligations of `activate` apply.
     pub unsafe fn activate_stopped(&'static self) -> Result<(), Error> {
         unsafe { self.activate_with_receive(false) }
     }
 
     unsafe fn activate_with_receive(&'static self, request_rx: bool) -> Result<(), Error> {
-        let mut guard = IrqMask::<T>::new();
+        let mut guard = IrqMask::new();
         let inner = unsafe { &mut *self.inner.get() };
         if inner.activated {
             return Err(Error::Busy);
         }
-        unpend_irqs::<T>();
+        unpend_irqs();
         if let Some(deadline) = inner.deadline {
             deadline.disarm();
         }
@@ -953,7 +843,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// sticky and fail-closed, requiring a new owner. No clock callback is invoked.
     pub fn recv_start(&self) -> Result<RxEpoch, TxFault> {
         task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             unsafe { &mut *self.inner.get() }.recv_start()
         })?
     }
@@ -964,7 +854,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// Safe in ThreadMode even before activation; repeated stops are idempotent.
     pub fn recv_stop(&self) -> Result<(), TxFault> {
         task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             unsafe { &mut *self.inner.get() }.recv_stop()
         })?
     }
@@ -977,7 +867,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// advances it without invalidating older queued/held records.
     pub fn receiver_epoch(&self) -> Result<Option<RxEpoch>, TxFault> {
         task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             let inner = unsafe { &*self.inner.get() };
             inner.receive_control.epoch(&inner.receiver)
         })
@@ -994,7 +884,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         pipe: u8,
         payload: &[u8],
         now_us: u64,
-    ) -> Result<SendTicket<'_, T, N, SIZE>, Error> {
+    ) -> Result<SendTicket<'_, N, SIZE>, Error> {
         let until_us = now_us.saturating_add(SEND_DEADLINE_US);
         self.begin_send_no_ack_to_until(pipe, payload, now_us, until_us)
     }
@@ -1007,7 +897,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         payload: &[u8],
         now_us: u64,
         until_us: u64,
-    ) -> Result<SendTicket<'_, T, N, SIZE>, Error> {
+    ) -> Result<SendTicket<'_, N, SIZE>, Error> {
         task_access(|| {
             let maximum = now_us
                 .checked_add(SEND_DEADLINE_US)
@@ -1015,7 +905,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
             if until_us <= now_us || until_us > maximum {
                 return Err(Error::InvalidParam);
             }
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             let inner = unsafe { &mut *self.inner.get() };
             if !inner.activated || inner.receiver.overflowed() {
                 return Err(Error::NotReady);
@@ -1103,7 +993,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// Exception-context calls return None without servicing or accessing state.
     pub fn service(&self, now_us: u64) -> Option<TxReport> {
         let report = task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             unsafe { &mut *self.inner.get() }.service(now_us)
         })
         .unwrap_or(None);
@@ -1115,7 +1005,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
 
     fn poll_epoch(&self, epoch: OperationEpoch, now_us: u64) -> TxReport {
         let (report, published) = task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             let inner = unsafe { &mut *self.inner.get() };
             // Keep the generation check and service in one critical section. A
             // retained stale ticket must not service/timeout a newer operation.
@@ -1127,7 +1017,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
                 TxReport {
                     epoch,
                     outcome: TxOutcome::Fault(fault),
-                    observations: None,
                 },
                 false,
             )
@@ -1143,7 +1032,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// WrongContext rejects this call only; it does not terminate the operation.
     pub fn check_tx_outcome(&self, epoch: OperationEpoch) -> TxOutcome {
         task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             unsafe { &*self.inner.get() }.control.outcome(epoch)
         })
         .unwrap_or_else(TxOutcome::Fault)
@@ -1153,7 +1042,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// WrongContext leaves the operation pending and must be retried in task context.
     pub fn cancel(&self, epoch: OperationEpoch) -> TxOutcome {
         let outcome = task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             let inner = unsafe { &mut *self.inner.get() };
             let current = inner.control.matches(epoch);
             let expired = current
@@ -1207,7 +1096,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
             if channel.0 > Channel::MAX {
                 return Err(Error::InvalidParam);
             }
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             let inner = unsafe { &mut *self.inner.get() };
             if inner.control.active.is_some() {
                 return Err(Error::Busy);
@@ -1248,7 +1137,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// In exception context returns Some(WrongContext) without reading/changing it.
     pub fn last_fault(&self) -> Option<TxFault> {
         task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             unsafe { &*self.inner.get() }.last_fault
         })
         .unwrap_or(Some(TxFault::WrongContext))
@@ -1282,7 +1171,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     }
 
     /// # Safety
-    /// Only the bound RADIO IRQ may call this after activation. RADIO/TIMER
+    /// Only the bound RADIO IRQ may call this after activation. RADIO
     /// must not nest or overlap any facade/driver/peripheral state borrow.
     /// Never call from NMI/fault handlers. This intentionally has no task gate.
     /// The RX clock hook must obey the single-core, independent-clock and no
@@ -1312,28 +1201,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         self.tx_notifier.wake();
     }
 
-    /// # Safety
-    /// Only the bound TIMER IRQ may call this after activation, without nesting,
-    /// reentrancy or overlapping RADIO/TIMER/facade state borrows.
-    /// Never call from NMI/fault handlers. This intentionally has no task gate.
-    pub unsafe fn on_timer_interrupt(&self) {
-        {
-            let inner = unsafe { &mut *self.inner.get() };
-            match inner
-                .role
-                .as_mut()
-                .expect("role moves only with IRQs masked")
-            {
-                Role::Prx(driver) if inner.receive_control.wanted(inner.activated) => {
-                    driver.exclusive_timer_event()
-                }
-                Role::Prx(_) => {}
-                Role::Ptx(driver) => driver.exclusive_timer_event(),
-            }
-        }
-        self.tx_notifier.wake();
-    }
-
     /// Dispatch to the provider if present, then notify the waiter outside state
     /// loans. Task service still publishes TX reports. No provider means only a
     /// spurious notification. This hook alone does not enforce a hard deadline:
@@ -1341,7 +1208,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     ///
     /// # Safety
     /// Bind the deadline vector to this exact static outer owner on one core.
-    /// RADIO, protocol TIMER (e.g. TIMER2) and deadline TIMER (e.g. TIMER4) must
+    /// RADIO and deadline TIMER (e.g. TIMER4) must
     /// have equal preemption priorities and never nest/reenter or overlap ANY
     /// facade/driver/Runtime/TDMA borrow. No NMI/fault calls. Complete provider
     /// setup before enabling its IRQ; activate does not unmask the deadline IRQ.
@@ -1362,29 +1229,29 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
 /// Neither Send nor Sync: keep the ticket in its creating task, not IRQ handlers.
 ///
 /// ```compile_fail
-/// use embassy_nrf_esb::{SendTicket, timer::TimerInstance};
-/// fn require_send<T: TimerInstance>() {
+/// use openhelmet_radio::SendTicket;
+/// fn require_send() {
 ///     fn assert_send<S: Send>() {}
-///     assert_send::<SendTicket<'static, T, 4, 256>>();
+///     assert_send::<SendTicket<'static, 4, 256>>();
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// use embassy_nrf_esb::{SendTicket, timer::TimerInstance};
-/// fn require_sync<T: TimerInstance>() {
+/// use openhelmet_radio::SendTicket;
+/// fn require_sync() {
 ///     fn assert_sync<S: Sync>() {}
-///     assert_sync::<SendTicket<'static, T, 4, 256>>();
+///     assert_sync::<SendTicket<'static, 4, 256>>();
 /// }
 /// ```
 #[must_use = "poll/service the send deadline or drop the ticket to cancel"]
-pub struct SendTicket<'a, T: TimerInstance, const N: usize, const SIZE: usize> {
-    esb: &'a Esb<T, N, SIZE>,
+pub struct SendTicket<'a, const N: usize, const SIZE: usize> {
+    esb: &'a Esb<N, SIZE>,
     epoch: OperationEpoch,
     finished: bool,
     _thread_owner: PhantomData<*mut ()>,
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> SendTicket<'_, T, N, SIZE> {
+impl<const N: usize, const SIZE: usize> SendTicket<'_, N, SIZE> {
     pub fn epoch(&self) -> OperationEpoch {
         self.epoch
     }
@@ -1416,30 +1283,21 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> SendTicket<'_, T, N, S
     /// hard deadline guarantee. Notifications may be spurious; poll checks epochs.
     ///
     /// ```compile_fail
-    /// use embassy_nrf_esb::{SendTicket, timer::TimerInstance};
-    /// fn require_send<T: TimerInstance>(ticket: SendTicket<'_, T, 4, 256>) {
+    /// use openhelmet_radio::SendTicket;
+    /// fn require_send(ticket: SendTicket<'_, 4, 256>) {
     ///     fn assert_send<S: Send>(_: S) {}
     ///     assert_send(ticket.wait(|| 0));
     /// }
     /// ```
     ///
     /// ```compile_fail
-    /// use embassy_nrf_esb::{SendTicket, timer::TimerInstance};
-    /// fn require_sync<T: TimerInstance>(ticket: SendTicket<'_, T, 4, 256>) {
+    /// use openhelmet_radio::SendTicket;
+    /// fn require_sync(ticket: SendTicket<'_, 4, 256>) {
     ///     fn assert_sync<S: Sync>(_: S) {}
     ///     assert_sync(ticket.wait(|| 0));
     /// }
     /// ```
     pub async fn wait(self, now_us: fn() -> u64) -> TxReport {
-        wait_with(self, now_us, || embassy_time::Timer::after_micros(250)).await
-    }
-
-    /// Like `wait`, with a capturing clock callback. All of `wait`'s clock,
-    /// context and cancellation restrictions apply. The callback may retain an
-    /// already sampled value in local diagnostic state, but must not reenter
-    /// facade/actor state or change operation epochs. This is a task evaluation
-    /// sample, not an RF timestamp.
-    pub async fn wait_with_clock(self, now_us: impl FnMut() -> u64) -> TxReport {
         wait_with(self, now_us, || embassy_time::Timer::after_micros(250)).await
     }
 
@@ -1452,9 +1310,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> SendTicket<'_, T, N, S
     }
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> WaitEndpoint
-    for SendTicket<'_, T, N, SIZE>
-{
+impl<const N: usize, const SIZE: usize> WaitEndpoint for SendTicket<'_, N, SIZE> {
     fn epoch(&self) -> OperationEpoch {
         self.epoch
     }
@@ -1474,7 +1330,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> WaitEndpoint
     }
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> Drop for SendTicket<'_, T, N, SIZE> {
+impl<const N: usize, const SIZE: usize> Drop for SendTicket<'_, N, SIZE> {
     fn drop(&mut self) {
         if !self.finished {
             self.esb.cancel(self.epoch);
@@ -1487,15 +1343,12 @@ mod tests {
     extern crate std;
 
     use super::{
-        CompletionPolicy, Control, DeadlineGuardError, OperationEpoch, SEND_DEADLINE_US,
-        TxDeadlineGuard, TxFault, TxLaunch, TxOutcome, arm_before_launch, disarm_before_restore,
-        disarm_completion, finalize_after_restore, guard_expired, restore_current, ticket_finished,
+        Control, DeadlineGuardError, OperationEpoch, SEND_DEADLINE_US, TxDeadlineGuard, TxFault,
+        TxLaunch, TxOutcome, arm_before_launch, disarm_before_restore, disarm_completion,
+        finalize_after_restore, guard_expired, restore_current, ticket_finished,
         with_thread_context,
     };
-    use super::{
-        TxCompletionOrigin, TxEndCapture, TxEndCaptureReason, TxObservations, TxReport,
-        observe_tx_event,
-    };
+    use super::{TxCompletionOrigin, TxReport, observe_tx_event};
     use crate::error::Error;
     use crate::isr::ReceivedPacket;
     use crate::payload::PacketPool;
@@ -1505,14 +1358,6 @@ mod tests {
     use cortex_m::peripheral::scb::VectActive;
     use std::sync::Mutex;
     use std::vec::Vec;
-
-    fn production_source() -> &'static str {
-        let source = include_str!("esb.rs");
-        let end = source
-            .find("\n#[cfg(test)]\nmod tests")
-            .expect("esb.rs must contain the final test-module boundary");
-        &source[..end]
-    }
 
     struct WaitModel {
         control: RefCell<Control>,
@@ -1711,11 +1556,6 @@ mod tests {
             Poll::Ready(super::TxReport {
                 epoch: OperationEpoch(1),
                 outcome: TxOutcome::PhysicalComplete,
-                observations: Some(TxObservations {
-                    completion: Some(TxCompletionOrigin::RadioIrq),
-                    provider_expiry_observed: false,
-                    end_capture: None,
-                }),
             })
         );
         assert!(model.restored.get());
@@ -1756,10 +1596,6 @@ mod tests {
                 panic!("terminal report expected")
             };
             assert_eq!(report.outcome, TxOutcome::PhysicalComplete);
-            assert_eq!(
-                report.observations.unwrap().completion,
-                Some(TxCompletionOrigin::RadioIrq)
-            );
             assert!(model.restored.get());
         }
         assert_eq!(samples, [100, 100, 100, 200]);
@@ -1843,7 +1679,6 @@ mod tests {
         };
         assert_eq!(report.epoch, current);
         assert_eq!(report.outcome, TxOutcome::Fault(TxFault::PowerCycled));
-        assert_eq!(report.observations.unwrap().completion, None);
         assert!(model.restored.get());
     }
 
@@ -1899,7 +1734,6 @@ mod tests {
                 panic!("context rejection expected")
             };
             assert_eq!(report.outcome, TxOutcome::Fault(TxFault::WrongContext));
-            assert_eq!(report.observations, None);
             assert_eq!(
                 (
                     model.registrations.get(),
@@ -1942,7 +1776,6 @@ mod tests {
             panic!("stale report expected")
         };
         assert_eq!(report.outcome, TxOutcome::Fault(TxFault::StaleEpoch));
-        assert_eq!(report.observations, None);
         assert_ne!(current, newest);
         assert!(model.control.borrow().matches(newest));
         assert_eq!(model.cancels.get(), 0);
@@ -1959,7 +1792,6 @@ mod tests {
         expiry_samples: std::collections::VecDeque<bool>,
         routed: bool,
         launch_result: Option<Result<TxLaunch, DeadlineGuardError>>,
-        capture: Option<TxEndCapture>,
         calls: Vec<&'static str>,
     }
 
@@ -2018,7 +1850,7 @@ mod tests {
         let epoch = control.begin(100);
         let deadline = control.active.as_ref().unwrap().deadline_us;
         arm_before_launch(Some(&guard), epoch, deadline, |armed| {
-            assert!(!armed.0);
+            assert!(armed.0);
             let mut state = guard.0.lock().unwrap();
             assert_eq!(state.epoch, Some(epoch));
             assert_eq!(state.deadline, 100 + SEND_DEADLINE_US);
@@ -2184,60 +2016,6 @@ mod tests {
     }
 
     #[test]
-    fn exclusive_source_prepares_owned_state_before_provider_and_cpu_launch() {
-        // Source-order evidence only, not MMIO or hardware timing qualification.
-        let sm = include_str!("state_machine.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
-        let exclusive = sm
-            .split("fn start_exclusive_no_ack_with_launch")
-            .nth(1)
-            .unwrap()
-            .split("fn take_no_ack_completion")
-            .next()
-            .unwrap();
-        let claim = exclusive.find("pool.claim_allocated_tx(idx)").unwrap();
-        let index = exclusive.find("self.tx_idx = idx").unwrap();
-        let state = exclusive.find("self.state = StatePtx::TxNoAck").unwrap();
-        let helper = exclusive.find("prepare_and_launch(").unwrap();
-        assert!(claim < index && index < state && state < helper);
-        assert!(!exclusive.contains("release_tx"));
-        assert!(!exclusive.contains("StatePtx::Idle;"));
-        let helper = sm.split("fn prepare_and_launch<C>").nth(1).unwrap();
-        assert!(helper.find("prepare(context)").unwrap() < helper.find("match launch()?").unwrap());
-        assert!(helper.contains("TxLaunch::Scheduled => {}"));
-        let radio = include_str!("radio.rs");
-        let prepare = radio
-            .split("fn prepare_transmit")
-            .nth(1)
-            .unwrap()
-            .split("fn launch_transmit_cpu")
-            .next()
-            .unwrap();
-        assert!(
-            prepare.find("packetptr()").unwrap()
-                < prepare.find("compiler_fence(Ordering::Release)").unwrap()
-        );
-        assert!(
-            prepare.find("compiler_fence(Ordering::Release)").unwrap()
-                < prepare.find("cortex_m::asm::dmb()").unwrap()
-        );
-        assert!(!prepare.contains("tasks_txen"));
-        let driver = include_str!("isr.rs");
-        assert!(driver.contains(".start_exclusive_no_ack_with_launch("));
-        let facade = production_source();
-        assert!(facade.contains("provider.launch(epoch)"));
-        let contract = facade
-            .split("pub unsafe trait TxDeadlineGuard")
-            .next()
-            .unwrap();
-        assert!(contract.contains("including arm/disarm before activation"));
-        assert!(contract.contains("NEVER synchronously"));
-        assert!(contract.contains("MUST NEVER re-enable gating after cutoff"));
-    }
-
-    #[test]
     fn every_arm_error_is_terminal_without_launch_and_disarms_before_restore() {
         for (error, fault) in [
             (DeadlineGuardError::Unavailable, TxFault::DeadlineGuardFault),
@@ -2263,14 +2041,6 @@ mod tests {
                     .extend(["quiesce", "disabled", "release", "take", "rx_epoch", "rx"]);
             });
             let report = control.finish(TxOutcome::Fault(fault));
-            assert_eq!(
-                report.observations,
-                Some(TxObservations {
-                    completion: None,
-                    provider_expiry_observed: false,
-                    end_capture: None,
-                })
-            );
             assert!(ticket_finished(report.outcome));
             assert_ne!(report.outcome, TxOutcome::Fault(TxFault::WrongContext));
             assert_eq!(
@@ -2323,88 +2093,7 @@ mod tests {
             let outcome = control.evaluate(1550);
             assert_eq!(outcome, TxOutcome::Fault(TxFault::TimedOut));
             let report = control.finish(outcome);
-            assert_eq!(
-                report.observations,
-                Some(TxObservations {
-                    completion: Some(origin),
-                    provider_expiry_observed: false,
-                    end_capture: None,
-                })
-            );
             assert_eq!(control.report(epoch), report);
-        }
-    }
-
-    struct CaptureGuard(FakeGuard);
-
-    // SAFETY: delegates to independent host-only Mutex state; no capabilities,
-    // hardware, actor callbacks or reentry are exercised by this model.
-    unsafe impl TxDeadlineGuard for CaptureGuard {
-        fn arm(&self, epoch: OperationEpoch, deadline_us: u64) -> Result<(), DeadlineGuardError> {
-            self.0.arm(epoch, deadline_us)
-        }
-        fn launch(&self, epoch: OperationEpoch) -> Result<TxLaunch, DeadlineGuardError> {
-            self.0.launch(epoch)
-        }
-        fn disarm(&self) {
-            self.0.disarm();
-        }
-        fn expired(&self, epoch: OperationEpoch) -> bool {
-            self.0.expired(epoch)
-        }
-        fn on_interrupt(&self) {
-            self.0.on_interrupt();
-        }
-        fn capture_end(&self, epoch: OperationEpoch) -> Option<TxEndCapture> {
-            let mut state = self.0.0.lock().unwrap();
-            assert_eq!(state.epoch, Some(epoch));
-            assert!(!state.routed); // Original guard disarm and expiry query come first.
-            assert_eq!(state.calls.last(), Some(&"expired"));
-            state.calls.push("capture");
-            state.capture
-        }
-    }
-
-    fn candidate(epoch: OperationEpoch) -> TxEndCapture {
-        TxEndCapture {
-            epoch,
-            anchor_raw: 100,
-            cutoff_raw: 1550,
-            sampled_cc: [200; 2],
-            observation_raw: 250,
-            elapsed_us: 150,
-            horizon_us: 1450,
-            reason: TxEndCaptureReason::Candidate,
-            cutoff_delta_us: Some(-1350),
-        }
-    }
-
-    struct RetainingGuard(CaptureGuard);
-
-    // SAFETY: software-only orchestration model with independent Mutex state.
-    // The modeled contract is not evidence of autonomous physical cutoff timing.
-    unsafe impl TxDeadlineGuard for RetainingGuard {
-        fn arm(&self, epoch: OperationEpoch, deadline_us: u64) -> Result<(), DeadlineGuardError> {
-            self.0.arm(epoch, deadline_us)
-        }
-        fn completion_policy(&self) -> CompletionPolicy {
-            self.0.0.0.lock().unwrap().calls.push("policy");
-            CompletionPolicy::RetainGuardedCompletion
-        }
-        fn launch(&self, epoch: OperationEpoch) -> Result<TxLaunch, DeadlineGuardError> {
-            self.0.launch(epoch)
-        }
-        fn disarm(&self) {
-            self.0.disarm();
-        }
-        fn expired(&self, epoch: OperationEpoch) -> bool {
-            self.0.expired(epoch)
-        }
-        fn on_interrupt(&self) {
-            self.0.on_interrupt();
-        }
-        fn capture_end(&self, epoch: OperationEpoch) -> Option<TxEndCapture> {
-            self.0.capture_end(epoch)
         }
     }
 
@@ -2443,60 +2132,50 @@ mod tests {
             TxCompletionOrigin::TaskService,
         ] {
             for now in [499, 500, 501, 10_000] {
-                for captured in [false, true] {
-                    let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
-                    let mut control = Control::new();
-                    let epoch = control.begin_until(100, 500);
-                    assert!(
-                        !control
-                            .active
-                            .as_ref()
-                            .unwrap()
-                            .guarded_completion_retention
-                    );
-                    arm_flight(&mut control, Some(&guard)).unwrap();
-                    assert!(
-                        control
-                            .active
-                            .as_ref()
-                            .unwrap()
-                            .guarded_completion_retention
-                    );
-                    if captured {
-                        guard.0.0.0.lock().unwrap().capture = Some(candidate(epoch));
-                    }
-                    assert_eq!(guard.0.0.0.lock().unwrap().calls, ["arm", "policy"]);
-                    complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
-                    assert_eq!(control.evaluate(now), TxOutcome::PhysicalComplete);
-                    // Model the unchanged service restoration and final expiry query.
-                    disarm_before_restore(Some(&guard), || {});
-                    control.active.as_mut().unwrap().query_expiry(Some(&guard));
-                    assert_eq!(control.evaluate(now), TxOutcome::PhysicalComplete);
-                    let report = control.finish(TxOutcome::PhysicalComplete);
-                    assert_eq!(report.observations.unwrap().completion, Some(origin));
-                    assert_eq!(
-                        guard.0.0.0.lock().unwrap().calls,
-                        [
-                            "arm", "policy", "expired", "disarm", "expired", "capture", "disarm",
-                            "expired",
-                        ]
-                    );
-                }
+                let guard = FakeGuard::default();
+                let mut control = Control::new();
+                let epoch = control.begin_until(100, 500);
+                assert!(
+                    !control
+                        .active
+                        .as_ref()
+                        .unwrap()
+                        .guarded_completion_retention
+                );
+                arm_flight(&mut control, Some(&guard)).unwrap();
+                assert!(
+                    control
+                        .active
+                        .as_ref()
+                        .unwrap()
+                        .guarded_completion_retention
+                );
+                assert_eq!(guard.0.lock().unwrap().calls, ["arm"]);
+                complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
+                assert_eq!(control.evaluate(now), TxOutcome::PhysicalComplete);
+                // Model the unchanged service restoration and final expiry query.
+                disarm_before_restore(Some(&guard), || {});
+                control.active.as_mut().unwrap().query_expiry(Some(&guard));
+                assert_eq!(control.evaluate(now), TxOutcome::PhysicalComplete);
+                let report = control.finish(TxOutcome::PhysicalComplete);
+                assert_eq!(report.epoch, epoch);
+                assert_eq!(
+                    guard.0.lock().unwrap().calls,
+                    ["arm", "expired", "disarm", "expired", "disarm", "expired",]
+                );
             }
         }
     }
 
     #[test]
-    fn absent_default_and_unarmed_providers_cannot_authorize_late_completion() {
+    fn absent_and_unarmed_providers_cannot_authorize_late_completion() {
         for origin in [
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
         ] {
-            let strict = CaptureGuard(FakeGuard::default());
-            let retaining = RetainingGuard(CaptureGuard(FakeGuard::default()));
+            let retaining = FakeGuard::default();
             for (provider, armed) in [
                 (None, true),
-                (Some(&strict as &dyn TxDeadlineGuard), true),
                 (Some(&retaining as &dyn TxDeadlineGuard), false),
             ] {
                 let mut control = Control::new();
@@ -2508,7 +2187,6 @@ mod tests {
                     // cannot grant this flight a witness from pointer presence.
                     retaining.arm(epoch, 500).unwrap();
                 }
-                strict.0.0.lock().unwrap().capture = Some(candidate(epoch));
                 complete_flight(&mut control, provider, origin, StopOutcome::Normal);
                 assert!(
                     !control
@@ -2521,10 +2199,6 @@ mod tests {
                 assert_eq!(control.evaluate(501), TxOutcome::Fault(TxFault::TimedOut));
             }
         }
-        assert_eq!(
-            FakeGuard::default().completion_policy(),
-            CompletionPolicy::StrictSoftwareDeadline
-        );
     }
 
     #[test]
@@ -2540,58 +2214,40 @@ mod tests {
                 None,
             ] {
                 for expired_after_restore in [false, true] {
-                    for captured in [false, true] {
-                        let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
-                        let mut control = Control::new();
-                        let epoch = control.begin_until(100, 500);
-                        arm_flight(&mut control, Some(&guard)).unwrap();
-                        let capture = captured.then(|| candidate(epoch));
-                        {
-                            let mut state = guard.0.0.0.lock().unwrap();
-                            state.capture = capture;
-                            state
-                                .expiry_samples
-                                .extend([false, false, expired_after_restore]);
-                        }
-                        complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
-                        let proposed = control.evaluate(10_000);
-                        assert_eq!(proposed, TxOutcome::PhysicalComplete);
-                        // Supply the restoration result without MMIO. Execute the same
-                        // production arbitration as service, then publish its result.
-                        let restored = disarm_before_restore(Some(&guard), || restoration_fault);
-                        let flight = control.active.as_mut().unwrap();
-                        let expired = flight.query_expiry(Some(&guard));
-                        let outcome = finalize_after_restore(
-                            proposed,
-                            restored,
-                            expired || flight.guard_expired,
-                        );
-                        let expected = if expired_after_restore {
-                            TxOutcome::Fault(TxFault::Deadline)
-                        } else {
-                            restoration_fault.map_or(TxOutcome::PhysicalComplete, TxOutcome::Fault)
-                        };
-                        let report = control.finish(outcome);
-                        assert_eq!(report.epoch, epoch);
-                        assert_eq!(report.outcome, expected);
-                        assert_eq!(
-                            report.observations,
-                            Some(TxObservations {
-                                completion: Some(origin),
-                                provider_expiry_observed: expired_after_restore,
-                                end_capture: capture,
-                            })
-                        );
-                        assert!(control.active.is_none());
-                        assert_eq!(control.report(epoch), report);
-                        assert_eq!(
-                            guard.0.0.0.lock().unwrap().calls,
-                            [
-                                "arm", "policy", "expired", "disarm", "expired", "capture",
-                                "disarm", "expired",
-                            ]
-                        );
+                    let guard = FakeGuard::default();
+                    let mut control = Control::new();
+                    let epoch = control.begin_until(100, 500);
+                    arm_flight(&mut control, Some(&guard)).unwrap();
+                    {
+                        let mut state = guard.0.lock().unwrap();
+                        state
+                            .expiry_samples
+                            .extend([false, false, expired_after_restore]);
                     }
+                    complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
+                    let proposed = control.evaluate(10_000);
+                    assert_eq!(proposed, TxOutcome::PhysicalComplete);
+                    // Supply the restoration result without MMIO. Execute the same
+                    // production arbitration as service, then publish its result.
+                    let restored = disarm_before_restore(Some(&guard), || restoration_fault);
+                    let flight = control.active.as_mut().unwrap();
+                    let expired = flight.query_expiry(Some(&guard));
+                    let outcome =
+                        finalize_after_restore(proposed, restored, expired || flight.guard_expired);
+                    let expected = if expired_after_restore {
+                        TxOutcome::Fault(TxFault::Deadline)
+                    } else {
+                        restoration_fault.map_or(TxOutcome::PhysicalComplete, TxOutcome::Fault)
+                    };
+                    let report = control.finish(outcome);
+                    assert_eq!(report.epoch, epoch);
+                    assert_eq!(report.outcome, expected);
+                    assert!(control.active.is_none());
+                    assert_eq!(control.report(epoch), report);
+                    assert_eq!(
+                        guard.0.lock().unwrap().calls,
+                        ["arm", "expired", "disarm", "expired", "disarm", "expired",]
+                    );
                 }
             }
         }
@@ -2603,44 +2259,33 @@ mod tests {
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
         ] {
-            let guard = CaptureGuard(FakeGuard::default());
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
-            arm_flight(&mut control, Some(&guard)).unwrap();
-            let capture = Some(candidate(epoch));
-            guard.0.0.lock().unwrap().capture = capture;
-            complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
+            arm_flight(&mut control, None).unwrap();
+            complete_flight(&mut control, None, origin, StopOutcome::Normal);
             let proposed = control.evaluate(500);
             assert_eq!(proposed, TxOutcome::Fault(TxFault::TimedOut));
-            let restored = disarm_before_restore(Some(&guard), || None);
+            let restored = disarm_before_restore(None, || None);
             let flight = control.active.as_mut().unwrap();
-            let expired = flight.query_expiry(Some(&guard));
+            let expired = flight.query_expiry(None);
             let outcome =
                 finalize_after_restore(proposed, restored, expired || flight.guard_expired);
             let report = control.finish(outcome);
             assert_eq!(report.epoch, epoch);
             assert_eq!(report.outcome, TxOutcome::Fault(TxFault::TimedOut));
-            assert_eq!(
-                report.observations,
-                Some(TxObservations {
-                    completion: Some(origin),
-                    provider_expiry_observed: false,
-                    end_capture: capture,
-                })
-            );
             assert_eq!(control.report(epoch), report);
         }
     }
 
     #[test]
-    fn failed_opt_in_arm_never_queries_policy_or_grants_a_witness() {
+    fn failed_arm_never_grants_a_witness() {
         for error in [
             DeadlineGuardError::Unavailable,
             DeadlineGuardError::Expired,
             DeadlineGuardError::HardwareFault,
         ] {
-            let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
-            guard.0.0.0.lock().unwrap().error = Some(error);
+            let guard = FakeGuard::default();
+            guard.0.lock().unwrap().error = Some(error);
             let mut control = Control::new();
             control.begin_until(100, 500);
             assert_eq!(
@@ -2654,7 +2299,7 @@ mod tests {
                     .unwrap()
                     .guarded_completion_retention
             );
-            assert_eq!(guard.0.0.0.lock().unwrap().calls, ["arm"]);
+            assert_eq!(guard.0.lock().unwrap().calls, ["arm"]);
             disarm_before_restore(Some(&guard), || {});
             assert_eq!(
                 control
@@ -2668,7 +2313,7 @@ mod tests {
     #[test]
     fn opted_in_flight_still_requires_current_normal_completion() {
         for evidence in 0..3 {
-            let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
+            let guard = FakeGuard::default();
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
@@ -2696,7 +2341,7 @@ mod tests {
     }
 
     #[test]
-    fn opted_in_expiry_at_each_existing_query_and_disarm_race_overrides_capture() {
+    fn expiry_at_each_existing_query_and_disarm_race_overrides_completion() {
         for origin in [
             TxCompletionOrigin::RadioIrq,
             TxCompletionOrigin::TaskService,
@@ -2706,15 +2351,11 @@ mod tests {
                 [false, true, false],
                 [false, false, true],
             ] {
-                let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
+                let guard = FakeGuard::default();
                 let mut control = Control::new();
-                let epoch = control.begin_until(100, 500);
+                control.begin_until(100, 500);
                 arm_flight(&mut control, Some(&guard)).unwrap();
-                {
-                    let mut state = guard.0.0.0.lock().unwrap();
-                    state.capture = Some(candidate(epoch)); // Negative cutoff delta.
-                    state.expiry_samples.extend(samples);
-                }
+                guard.0.lock().unwrap().expiry_samples.extend(samples);
                 complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
                 let tentative = control.evaluate(500);
                 assert_eq!(
@@ -2731,19 +2372,16 @@ mod tests {
                 let outcome =
                     finalize_after_restore(tentative, None, expired || flight.guard_expired);
                 assert_eq!(outcome, TxOutcome::Fault(TxFault::Deadline));
-                assert!(
-                    control
-                        .finish(outcome)
-                        .observations
-                        .unwrap()
-                        .provider_expiry_observed
+                assert_eq!(
+                    control.finish(outcome).outcome,
+                    TxOutcome::Fault(TxFault::Deadline)
                 );
             }
-            let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
+            let guard = FakeGuard::default();
             let mut control = Control::new();
             control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
-            guard.0.0.0.lock().unwrap().expire_on_disarm = true;
+            guard.0.lock().unwrap().expire_on_disarm = true;
             complete_flight(&mut control, Some(&guard), origin, StopOutcome::Normal);
             assert_eq!(control.evaluate(500), TxOutcome::Fault(TxFault::Deadline));
         }
@@ -2752,7 +2390,7 @@ mod tests {
     #[test]
     fn retention_preserves_reset_clock_faults_and_new_flight_starts_strict() {
         for fault in [TxFault::PowerCycled, TxFault::ClockRegressed] {
-            let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
+            let guard = FakeGuard::default();
             let mut control = Control::new();
             let epoch = control.begin_until(100, 500);
             arm_flight(&mut control, Some(&guard)).unwrap();
@@ -2800,7 +2438,7 @@ mod tests {
 
     #[test]
     fn successful_arm_with_failed_launch_finishes_fault_and_never_returns_ticket() {
-        let guard = RetainingGuard(CaptureGuard(FakeGuard::default()));
+        let guard = FakeGuard::default();
         let mut control = Control::new();
         let epoch = control.begin_until(100, 500);
         let flight = control.active.as_mut().unwrap();
@@ -2823,368 +2461,6 @@ mod tests {
             TxOutcome::Fault(TxFault::ReceiverUnavailable)
         );
         assert!(control.active.is_none());
-        // Source wiring supplements the model; no real facade/MMIO is constructed.
-        let source = production_source();
-        let begin = source
-            .split("pub fn begin_send_no_ack_to_until")
-            .nth(1)
-            .unwrap()
-            .split("pub fn service")
-            .next()
-            .unwrap();
-        assert!(
-            begin
-                .find("flight.guarded_completion_retention = armed.0")
-                .unwrap()
-                < begin
-                    .find("driver.begin_exclusive_no_ack_with_launch(")
-                    .unwrap()
-        );
-        assert!(
-            begin.find("if let Err(error) = launched").unwrap()
-                < begin.find("Ok(SendTicket").unwrap()
-        );
-        let service = source
-            .split("fn service(&mut self")
-            .nth(1)
-            .unwrap()
-            .split("/// A single static")
-            .next()
-            .unwrap();
-        assert!(
-            service
-                .find("let restored = self.restore_prx(false)")
-                .unwrap()
-                < service.find("flight.query_expiry(self.deadline)").unwrap()
-        );
-        assert!(
-            service.find("flight.query_expiry(self.deadline)").unwrap()
-                < service.find("outcome = finalize_after_restore(").unwrap()
-        );
-        assert!(service.contains(
-            "finalize_after_restore(outcome, restored, expired || flight.guard_expired)"
-        ));
-        assert!(
-            service.find("outcome = finalize_after_restore(").unwrap()
-                < service
-                    .find("if let TxOutcome::Fault(fault) = outcome")
-                    .unwrap()
-        );
-        assert!(
-            service.find("outcome = finalize_after_restore(").unwrap()
-                < service.find("self.control.finish(outcome)").unwrap()
-        );
-    }
-
-    #[test]
-    fn default_capture_observer_is_inert_and_preserves_completion_query_sequence() {
-        let guard = FakeGuard::default(); // Intentionally no capture_end override.
-        let mut control = Control::new();
-        let epoch = control.begin(100);
-        assert_eq!(guard.capture_end(epoch), None);
-        assert!(guard.0.lock().unwrap().calls.is_empty());
-        guard.arm(epoch, 1550).unwrap();
-        let stop = observe_tx_event(
-            control.active.as_mut().unwrap(),
-            Some(&guard),
-            TxCompletionOrigin::RadioIrq,
-            |hook| {
-                hook();
-                guard.0.lock().unwrap().calls.push("stop");
-                Some(StopOutcome::Normal)
-            },
-        )
-        .unwrap();
-        control.signal(epoch, stop);
-        assert_eq!(control.evaluate(101), TxOutcome::PhysicalComplete);
-        assert_eq!(
-            control.report(epoch).observations.unwrap().end_capture,
-            None
-        );
-        assert_eq!(
-            guard.0.lock().unwrap().calls,
-            ["arm", "expired", "disarm", "expired", "stop"]
-        );
-    }
-
-    #[test]
-    fn matching_capture_survives_late_timeout_finish_poll_and_wait_per_epoch() {
-        use core::future::Future;
-        let model = WaitModel::new();
-        let guard = CaptureGuard(FakeGuard::default());
-        for origin in [
-            TxCompletionOrigin::RadioIrq,
-            TxCompletionOrigin::TaskService,
-        ] {
-            let epoch = model.control.borrow().active.as_ref().unwrap().epoch;
-            let start = model.control.borrow().clock_us;
-            let deadline = model.control.borrow().active.as_ref().unwrap().deadline_us;
-            let capture = candidate(epoch);
-            guard.arm(epoch, deadline).unwrap();
-            guard.0.0.lock().unwrap().capture = Some(capture);
-            {
-                let mut control = model.control.borrow_mut();
-                let stop = observe_tx_event(
-                    control.active.as_mut().unwrap(),
-                    Some(&guard),
-                    origin,
-                    |hook| {
-                        hook();
-                        guard.0.0.lock().unwrap().calls.push("stop_release");
-                        Some(StopOutcome::Normal)
-                    },
-                )
-                .unwrap();
-                control.signal(epoch, stop);
-                disarm_before_restore(Some(&guard), || {
-                    guard.0.0.lock().unwrap().calls.push("restore")
-                });
-                control.active.as_mut().unwrap().query_expiry(Some(&guard));
-                assert_eq!(control.evaluate(start + 1), TxOutcome::PhysicalComplete);
-                assert_eq!(
-                    control.report(epoch).observations.unwrap().end_capture,
-                    Some(capture)
-                );
-                let outcome = control.evaluate(deadline);
-                assert_eq!(outcome, TxOutcome::Fault(TxFault::TimedOut));
-                let report = control.finish(outcome);
-                assert_eq!(
-                    report.observations,
-                    Some(TxObservations {
-                        completion: Some(origin),
-                        provider_expiry_observed: false,
-                        end_capture: Some(capture),
-                    })
-                );
-                assert_eq!(control.report(epoch), report);
-            }
-            let retained = model.control.borrow().report(epoch);
-            let current = model.control.borrow_mut().begin(deadline);
-            assert_eq!(
-                model
-                    .control
-                    .borrow()
-                    .report(current)
-                    .observations
-                    .unwrap()
-                    .end_capture,
-                None
-            );
-            let (_, waker) = model_waker();
-            {
-                let mut future = core::pin::pin!(super::wait_with(
-                    model.endpoint(epoch),
-                    || model.clock(),
-                    || model.fallback()
-                ));
-                assert_eq!(
-                    future
-                        .as_mut()
-                        .poll(&mut core::task::Context::from_waker(&waker)),
-                    Poll::Ready(retained)
-                );
-            }
-            assert!(model.control.borrow().matches(current));
-            assert_eq!(
-                guard.0.0.lock().unwrap().calls,
-                [
-                    "arm",
-                    "expired",
-                    "disarm",
-                    "expired",
-                    "capture",
-                    "stop_release",
-                    "disarm",
-                    "restore",
-                    "expired"
-                ]
-            );
-            guard.0.0.lock().unwrap().calls.clear();
-        }
-    }
-
-    #[test]
-    fn wrong_capture_epoch_is_diagnostic_only_with_existing_outcome_precedence() {
-        for (expired, now, expected) in [
-            (false, 101, TxOutcome::PhysicalComplete),
-            (false, 1550, TxOutcome::Fault(TxFault::TimedOut)),
-            (true, 101, TxOutcome::Fault(TxFault::Deadline)),
-        ] {
-            let guard = CaptureGuard(FakeGuard::default());
-            let mut control = Control::new();
-            let epoch = control.begin(100);
-            guard.arm(epoch, 1550).unwrap();
-            {
-                let mut state = guard.0.0.lock().unwrap();
-                state.capture = Some(candidate(OperationEpoch(0)));
-                state.expired = expired;
-            }
-            let stop = observe_tx_event(
-                control.active.as_mut().unwrap(),
-                Some(&guard),
-                TxCompletionOrigin::RadioIrq,
-                |hook| {
-                    hook();
-                    Some(StopOutcome::Normal)
-                },
-            )
-            .unwrap();
-            control.signal(epoch, stop);
-            let outcome = control.evaluate(now);
-            assert_eq!(outcome, expected);
-            assert_eq!(
-                control.finish(outcome).observations,
-                Some(TxObservations {
-                    completion: Some(TxCompletionOrigin::RadioIrq),
-                    provider_expiry_observed: expired,
-                    end_capture: None,
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn retained_capture_does_not_leak_into_wrong_context_or_stale_reports() {
-        use core::future::Future;
-        let model = WaitModel::new();
-        let guard = CaptureGuard(FakeGuard::default());
-        let epoch = OperationEpoch(1);
-        guard.arm(epoch, 1550).unwrap();
-        guard.0.0.lock().unwrap().capture = Some(candidate(epoch));
-        {
-            let mut control = model.control.borrow_mut();
-            let _ = observe_tx_event(
-                control.active.as_mut().unwrap(),
-                Some(&guard),
-                TxCompletionOrigin::RadioIrq,
-                |hook| {
-                    hook();
-                    Some(StopOutcome::Normal)
-                },
-            );
-            let retained = control.finish(TxOutcome::PhysicalComplete);
-            assert_eq!(
-                retained.observations.unwrap().end_capture,
-                Some(candidate(epoch))
-            );
-        }
-        model.context.set(VectActive::from(11).unwrap());
-        let (_, waker) = model_waker();
-        {
-            let mut future = core::pin::pin!(super::wait_with(
-                model.endpoint(epoch),
-                || model.clock(),
-                || model.fallback()
-            ));
-            assert_eq!(
-                future
-                    .as_mut()
-                    .poll(&mut core::task::Context::from_waker(&waker)),
-                Poll::Ready(TxReport {
-                    epoch,
-                    outcome: TxOutcome::Fault(TxFault::WrongContext),
-                    observations: None,
-                })
-            );
-        }
-        assert_eq!(model.clocks.get(), 0);
-        assert_eq!(model.registrations.get(), 0);
-        assert_eq!(model.arms.get(), 0);
-        let mut control = model.control.borrow_mut();
-        assert_eq!(
-            control.report(epoch).observations.unwrap().end_capture,
-            Some(candidate(epoch))
-        );
-        control.begin(200);
-        control.finish(TxOutcome::Fault(TxFault::Cancelled));
-        assert_eq!(control.report(epoch).observations, None);
-        assert_eq!(control.report(OperationEpoch(0)).observations, None);
-    }
-
-    #[test]
-    fn capture_requires_completion_hook_even_with_power_cycle_stop_result() {
-        for stop in [
-            None,
-            Some(StopOutcome::Normal),
-            Some(StopOutcome::PowerCycled),
-        ] {
-            let guard = CaptureGuard(FakeGuard::default());
-            let mut control = Control::new();
-            let epoch = control.begin(100);
-            guard.arm(epoch, 1550).unwrap();
-            guard.0.0.lock().unwrap().capture = Some(candidate(epoch));
-            let observed = observe_tx_event(
-                control.active.as_mut().unwrap(),
-                Some(&guard),
-                TxCompletionOrigin::TaskService,
-                |_| stop,
-            );
-            if let Some(stop) = observed {
-                control.signal(epoch, stop);
-            }
-            assert_eq!(
-                control.report(epoch).observations,
-                Some(TxObservations {
-                    completion: None,
-                    provider_expiry_observed: false,
-                    end_capture: None,
-                })
-            );
-            assert_eq!(guard.0.0.lock().unwrap().calls, ["arm", "expired"]);
-        }
-    }
-
-    #[test]
-    fn first_capture_and_origin_are_immutable_including_absent_or_wrong_epoch_capture() {
-        for first in [
-            None,
-            Some(candidate(OperationEpoch(1))),
-            Some(candidate(OperationEpoch(0))),
-        ] {
-            let guard = CaptureGuard(FakeGuard::default());
-            let mut control = Control::new();
-            let epoch = control.begin(100);
-            guard.arm(epoch, 1550).unwrap();
-            guard.0.0.lock().unwrap().capture = first;
-            let _ = observe_tx_event(
-                control.active.as_mut().unwrap(),
-                Some(&guard),
-                TxCompletionOrigin::RadioIrq,
-                |hook| {
-                    hook();
-                    hook(); // Even repeated invocations within the same event.
-                    Some(StopOutcome::Normal)
-                },
-            );
-            guard.0.0.lock().unwrap().capture = Some(TxEndCapture {
-                sampled_cc: [300; 2],
-                ..candidate(epoch)
-            });
-            let _ = observe_tx_event(
-                control.active.as_mut().unwrap(),
-                Some(&guard),
-                TxCompletionOrigin::TaskService,
-                |hook| {
-                    hook();
-                    Some(StopOutcome::Normal)
-                },
-            );
-            assert_eq!(
-                control.report(epoch).observations,
-                Some(TxObservations {
-                    completion: Some(TxCompletionOrigin::RadioIrq),
-                    provider_expiry_observed: false,
-                    end_capture: first.filter(|capture| capture.epoch == epoch),
-                })
-            );
-            assert_eq!(
-                guard.0.0.lock().unwrap().calls,
-                [
-                    "arm", "expired", "disarm", "expired", "capture", "disarm", "expired",
-                    "expired", "disarm", "expired"
-                ]
-            );
-        }
     }
 
     #[test]
@@ -3205,7 +2481,7 @@ mod tests {
             if let Some(stop) = observed {
                 control.signal(epoch, stop);
             }
-            assert_eq!(control.report(epoch).observations.unwrap().completion, None);
+            assert!(control.active.as_ref().unwrap().completion.is_none());
         }
     }
 
@@ -3227,51 +2503,7 @@ mod tests {
         control.signal(epoch, StopOutcome::Normal);
         let outcome = control.evaluate(101);
         assert_eq!(outcome, TxOutcome::Fault(TxFault::PowerCycled));
-        assert_eq!(
-            control.finish(outcome).observations.unwrap().completion,
-            Some(TxCompletionOrigin::RadioIrq)
-        );
-    }
-
-    #[test]
-    fn production_observation_dispatch_and_report_gate_remain_scoped() {
-        // Source wiring checks complement the executed helper models, not MMIO.
-        let source = production_source();
-        assert_eq!(source.matches(".poll_tx_event(").count(), 2);
-        assert!(source.contains("self.poll_tx_event(TxCompletionOrigin::TaskService)"));
-        assert!(source.contains("inner.poll_tx_event(TxCompletionOrigin::RadioIrq)"));
-        let poll = source
-            .split("fn poll_epoch(")
-            .nth(1)
-            .unwrap()
-            .split("pub fn check_tx_outcome")
-            .next()
-            .unwrap();
-        assert!(poll.find("task_access(||").unwrap() < poll.find("IrqMask::<T>::new()").unwrap());
-        assert!(poll.find("IrqMask::<T>::new()").unwrap() < poll.find("self.inner.get()").unwrap());
-        assert!(poll.contains("inner.control.matches(epoch) && inner.service(now_us).is_some()"));
-        assert!(poll.contains("inner.control.report(epoch)"));
-        assert!(poll.contains("observations: None"));
-        let event = source
-            .split("fn observe_tx_event(")
-            .nth(1)
-            .unwrap()
-            .split("struct Control")
-            .next()
-            .unwrap();
-        assert!(
-            event.find("let stop = event(").unwrap()
-                < event
-                    .find("flight.completion.get_or_insert(origin)")
-                    .unwrap()
-        );
-        assert!(event.contains("if completed"));
-        assert!(
-            event
-                .find("expired |= disarm_completion(provider, flight.epoch)")
-                .unwrap()
-                < event.find("guard.capture_end(flight.epoch)").unwrap()
-        );
+        assert_eq!(control.finish(outcome).outcome, outcome);
     }
 
     #[test]
@@ -3306,10 +2538,7 @@ mod tests {
             control.active.as_mut().unwrap().query_expiry(Some(&guard));
             let outcome = control.evaluate(101);
             let report = control.finish(outcome);
-            assert_eq!(
-                report.observations.unwrap().provider_expiry_observed,
-                samples.contains(&true)
-            );
+            assert_eq!(report.epoch, epoch);
             assert_eq!(
                 outcome,
                 if samples.contains(&true) {
@@ -3365,12 +2594,8 @@ mod tests {
                 TxFault::Cancelled
             }));
             assert_eq!(
-                report.observations,
-                Some(TxObservations {
-                    completion: None,
-                    provider_expiry_observed: initial || latched || at_disarm,
-                    end_capture: None,
-                })
+                report.outcome == TxOutcome::Fault(TxFault::Deadline),
+                initial || latched || at_disarm
             );
             let mut calls = std::vec!["arm", "expired", "disarm", "restore"];
             if !initial && !latched {
@@ -3397,18 +2622,13 @@ mod tests {
         let current = control.begin(200);
         control.active.as_mut().unwrap().guard_expired = true;
         assert_eq!(control.report(old), old_report);
-        assert_eq!(control.report(OperationEpoch(0)).observations, None);
-        assert_eq!(
-            control.report(current).observations,
-            Some(TxObservations {
-                completion: None,
-                provider_expiry_observed: true,
-                end_capture: None,
-            })
-        );
+        assert_eq!(control.report(current).outcome, TxOutcome::Pending);
         assert_eq!(control.clock_us, 200);
         control.finish(TxOutcome::Fault(TxFault::Deadline));
-        assert_eq!(control.report(old).observations, None);
+        assert_eq!(
+            control.report(old).outcome,
+            TxOutcome::Fault(TxFault::StaleEpoch)
+        );
     }
 
     #[test]
@@ -3458,14 +2678,8 @@ mod tests {
         assert_eq!(control.evaluate(101), TxOutcome::Fault(TxFault::Deadline));
         assert_eq!(control.active.as_ref().unwrap().signal, None);
         assert_eq!(
-            control
-                .finish(TxOutcome::Fault(TxFault::Deadline))
-                .observations,
-            Some(TxObservations {
-                completion: None,
-                provider_expiry_observed: true,
-                end_capture: None,
-            })
+            control.finish(TxOutcome::Fault(TxFault::Deadline)).epoch,
+            epoch
         );
     }
 
@@ -3541,200 +2755,6 @@ mod tests {
             });
         }
         // Names above model branches; production call sites are source-checked.
-    }
-
-    #[test]
-    fn source_static_provider_and_primask_ordering_are_explicit() {
-        // Source checks only, not target compilation or interrupt timing proof.
-        let source = production_source();
-        assert!(source.contains("pub unsafe trait TxDeadlineGuard: Sync"));
-        assert!(source.contains("deadline: Option<&'static dyn TxDeadlineGuard>"));
-        assert!(source.contains("deadline: &'static dyn TxDeadlineGuard"));
-        assert!(source.contains("pub unsafe fn on_deadline_interrupt(&'static self)"));
-        assert!(
-            source.contains("Self::new_inner(timer, radio, pool, config, addresses, None, None)")
-        );
-        assert!(
-            source.contains(
-                "Self::new_inner(timer, radio, pool, config, addresses, Some(clock), None)"
-            )
-        );
-        let begin = source
-            .split("pub fn begin_send_no_ack_to_until")
-            .nth(1)
-            .unwrap()
-            .split("pub fn service")
-            .next()
-            .unwrap();
-        let mask = begin.find("let _guard = IrqMask::<T>::new()").unwrap();
-        assert!(
-            begin
-                .find("if until_us <= now_us || until_us > maximum")
-                .unwrap()
-                < mask
-        );
-        let borrow = begin.find("&mut *self.inner.get()").unwrap();
-        let prepare = begin
-            .find("inner.control.begin_until(now_us, until_us)")
-            .unwrap();
-        let arm = begin.find("arm_before_launch(").unwrap();
-        let launch = begin
-            .find("driver.begin_exclusive_no_ack_with_launch(")
-            .unwrap();
-        assert!(mask < borrow && borrow < prepare && prepare < arm && arm < launch);
-        let mask_source = include_str!("isr.rs");
-        let mask_source = mask_source
-            .split("impl<T: TimerInstance> IrqMask<T>")
-            .nth(1)
-            .unwrap();
-        assert!(
-            mask_source.find("cortex_m::interrupt::disable()").unwrap()
-                < mask_source.find("NVIC::mask").unwrap()
-        );
-        let state_source = include_str!("state_machine.rs");
-        let complete = state_source.split("StatePtx::TxNoAck => {").nth(1).unwrap();
-        assert!(
-            complete.find("before_completion()").unwrap()
-                < complete.find("self.radio.stop()").unwrap()
-        );
-        assert!(
-            complete.find("self.radio.stop()").unwrap()
-                < complete.find("self.release_tx(pool)").unwrap()
-        );
-        assert!(source.contains("self.esb.cancel(self.epoch);"));
-        let cancel = source
-            .split("pub fn cancel(&self, epoch:")
-            .nth(1)
-            .unwrap()
-            .split("pub fn configure_idle")
-            .next()
-            .unwrap();
-        assert!(
-            cancel.find("inner.control.matches(epoch)").unwrap()
-                < cancel
-                    .find("restore_current(current, inner.deadline")
-                    .unwrap()
-        );
-        let configure = source.split("pub fn configure_idle").nth(1).unwrap();
-        assert!(configure.contains("disarm_before_restore(inner.deadline, || inner.quiesce())"));
-        let start = source.split("fn recv_start(&mut self)").nth(1).unwrap();
-        assert!(
-            start.find("disarm_before_restore(deadline").unwrap()
-                < start.find(".start_exclusive_rx()").unwrap()
-        );
-        let irq = source
-            .split("pub unsafe fn on_deadline_interrupt")
-            .nth(1)
-            .unwrap();
-        assert!(irq.contains("provider.on_interrupt();"));
-        assert!(!irq.contains("NVIC::unmask"));
-        let restore = source.split("fn restore_prx_disarmed").nth(1).unwrap();
-        assert!(
-            restore.find("self.quiesce()").unwrap() < restore.find("prepare_session(").unwrap()
-        );
-        assert!(
-            restore.find("prepare_session(").unwrap() < restore.find("self.take_parts()").unwrap()
-        );
-    }
-
-    #[test]
-    fn receive_api_source_uses_shared_policy_and_task_gate() {
-        // Source assertions supplement helper tests; no MMIO facade is fabricated.
-        let source = production_source();
-        for signature in [
-            "pub fn recv_start(&self)",
-            "pub fn recv_stop(&self)",
-            "pub fn receiver_epoch(&self)",
-        ] {
-            let method = source
-                .split(signature)
-                .nth(1)
-                .unwrap()
-                .split("\n    }")
-                .next()
-                .unwrap();
-            assert!(
-                method.find("task_access(||").unwrap()
-                    < method.find("IrqMask::<T>::new()").unwrap()
-            );
-            assert!(
-                method.find("IrqMask::<T>::new()").unwrap()
-                    < method.find("self.inner.get()").unwrap()
-            );
-        }
-        assert!(source.contains("pub unsafe fn activate_stopped(&'static self)"));
-        assert!(source.contains("self.activate_with_receive(false)"));
-        assert!(source.contains("self.activate_with_receive(true)"));
-        let activation = source
-            .split("unsafe fn activate_with_receive")
-            .nth(1)
-            .unwrap()
-            .split("pub fn recv_start")
-            .next()
-            .unwrap();
-        assert!(
-            activation.find("inner.activated = true").unwrap()
-                < activation.find("if request_rx").unwrap()
-        );
-        assert!(activation.contains("if inner.receiver.overflowed()"));
-        assert!(activation.contains("guard.enable_on_drop()"));
-        assert!(!activation.contains("start_exclusive_rx()"));
-        assert!(source.contains("self.receive_control.start("));
-        let stop = source
-            .split("fn recv_stop(&mut self)")
-            .nth(1)
-            .unwrap()
-            .split("fn quiesce")
-            .next()
-            .unwrap();
-        assert!(stop.contains(".receive_control"));
-        assert!(stop.contains(".stop(self.control.active.is_some(),"));
-        assert!(
-            stop.find("disarm_before_restore(deadline").unwrap()
-                < stop.find("driver.quiesce()").unwrap()
-        );
-        let policy = include_str!("rx_metadata.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
-        let stop_policy = policy.split("pub(crate) fn stop(").nth(1).unwrap();
-        assert!(
-            stop_policy.find("if tx_active").unwrap()
-                < stop_policy.find("self.requested = false").unwrap()
-        );
-        assert!(
-            stop_policy.find("self.requested = false").unwrap()
-                < stop_policy.find("cleanup()").unwrap()
-        );
-        assert!(source.contains("inner.receive_control.epoch(&inner.receiver)"));
-        let restore = source
-            .split("fn restore_prx_disarmed")
-            .nth(1)
-            .unwrap()
-            .split("fn poll_tx_event")
-            .next()
-            .unwrap();
-        assert!(restore.contains("self.receive_control.prepare_session("));
-        assert!(restore.contains("&mut self.receiver,"));
-        assert!(restore.contains("self.config.channel,"));
-        assert!(restore.contains("self.activated,"));
-        assert!(restore.contains("if self.receive_control.wanted(self.activated)"));
-        assert!(
-            restore.find("prepare_session(").unwrap() < restore.find("self.take_parts()").unwrap()
-        );
-        let service = source
-            .split("fn service(&mut self")
-            .nth(1)
-            .unwrap()
-            .split("/// A single static")
-            .next()
-            .unwrap();
-        assert!(
-            service
-                .contains("self.receive_control.wanted(self.activated) && driver.receiver_idle()")
-        );
-        assert!(service.contains("self.recv_start()"));
-        assert!(source.contains("disarm_before_restore(deadline, ||"));
     }
 
     #[test]
@@ -3967,7 +2987,7 @@ mod tests {
 
     #[test]
     fn shared_pool_preserves_received_handle_during_software_tx_claim() {
-        // Software pool transitions only: no RADIO/TIMER registers, consuming
+        // Software pool transitions only: no RADIO registers, consuming
         // driver conversions, actual DMA, or ticket Drop are executed here.
         let pool = PacketPool::<2, 16>::new();
         assert!(pool.rx_to_dma(0));

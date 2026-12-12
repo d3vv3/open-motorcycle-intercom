@@ -1,4 +1,4 @@
-use nrf_embassy::ws::{
+use openhelmet_protocol::ws::{
     evaluate, SampleDecision, WsSampler, WsStats, EXPECTED_EDGES_PER_FRAME, MAX_ELAPSED_FRAMES,
 };
 
@@ -81,7 +81,7 @@ fn sampler_counts_every_sample_and_folds_only_valid_corrections() {
     let r = sampler.sample(960, 2);
     assert_eq!(
         r,
-        nrf_embassy::ws::SampleResult {
+        openhelmet_protocol::ws::SampleResult {
             valid: true,
             correction_us: 0
         }

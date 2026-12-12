@@ -1,5 +1,3 @@
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use crate::addresses::EsbAddresses;
 use crate::config::EsbConfig;
 use crate::error::Error;
@@ -8,7 +6,6 @@ use crate::header::EsbHeader;
 use crate::payload::PacketPool;
 use crate::radio::{EsbRadio, StopOutcome};
 use crate::state_machine::{ExclusiveSendError, PrxStateMachine, PtxStateMachine};
-use crate::timer::{EsbTimer, TimerInstance};
 
 /// Default pool size (number of packet buffers).
 pub const DEFAULT_POOL_N: usize = 4;
@@ -17,14 +14,13 @@ pub const DEFAULT_POOL_N: usize = 4;
 pub const DEFAULT_POOL_SIZE: usize = 256;
 
 /// Unique owners moved only between quiescent, consuming role conversions.
-pub(crate) struct DriverParts<T: TimerInstance, const N: usize, const SIZE: usize> {
+pub(crate) struct DriverParts<const N: usize, const SIZE: usize> {
     pub(crate) radio: EsbRadio,
-    timer: EsbTimer<T>,
     radio_token: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
     pool: &'static PacketPool<N, SIZE>,
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> DriverParts<T, N, SIZE> {
+impl<const N: usize, const SIZE: usize> DriverParts<N, SIZE> {
     pub(crate) fn prepare(
         &mut self,
         config: &EsbConfig,
@@ -37,8 +33,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> DriverParts<T, N, SIZE
             self.radio.reset_detection_state();
         }
         self.radio.clear_all_events();
-        self.timer.clear_all_events();
-        unpend_irqs::<T>();
+        unpend_irqs();
     }
 }
 
@@ -49,51 +44,39 @@ fn unpend_radio_irq() {
     cortex_m::peripheral::NVIC::unpend(crate::pac::Interrupt::RADIO);
 }
 
-pub(crate) struct IrqMask<T: TimerInstance> {
+pub(crate) struct IrqMask {
     radio_enabled: bool,
-    timer_enabled: bool,
     interrupts_enabled: bool,
-    _timer: core::marker::PhantomData<T>,
 }
 
-impl<T: TimerInstance> IrqMask<T> {
+impl IrqMask {
     pub(crate) fn new() -> Self {
         // PRIMASK also serializes safe task calls made from other IRQ contexts.
         let interrupts_enabled = cortex_m::register::primask::read().is_active();
         cortex_m::interrupt::disable();
         let radio_enabled = cortex_m::peripheral::NVIC::is_enabled(crate::pac::Interrupt::RADIO);
-        let timer_enabled =
-            cortex_m::peripheral::NVIC::is_enabled(crate::timer::timer_interrupt::<T>());
         cortex_m::peripheral::NVIC::mask(crate::pac::Interrupt::RADIO);
-        cortex_m::peripheral::NVIC::mask(crate::timer::timer_interrupt::<T>());
         Self {
             radio_enabled,
-            timer_enabled,
             interrupts_enabled,
-            _timer: core::marker::PhantomData,
         }
     }
 
     fn keep_masked(mut self) {
         self.radio_enabled = false;
-        self.timer_enabled = false;
     }
 
     pub(crate) fn enable_on_drop(&mut self) {
         self.radio_enabled = true;
-        self.timer_enabled = true;
     }
 }
 
-impl<T: TimerInstance> Drop for IrqMask<T> {
+impl Drop for IrqMask {
     fn drop(&mut self) {
         // SAFETY: restore only the states saved before this non-awaiting guard.
         unsafe {
             if self.radio_enabled {
                 cortex_m::peripheral::NVIC::unmask(crate::pac::Interrupt::RADIO);
-            }
-            if self.timer_enabled {
-                cortex_m::peripheral::NVIC::unmask(crate::timer::timer_interrupt::<T>());
             }
             if self.interrupts_enabled {
                 cortex_m::interrupt::enable();
@@ -102,9 +85,8 @@ impl<T: TimerInstance> Drop for IrqMask<T> {
     }
 }
 
-pub(crate) fn unpend_irqs<T: TimerInstance>() {
+pub(crate) fn unpend_irqs() {
     unpend_radio_irq();
-    cortex_m::peripheral::NVIC::unpend(crate::timer::timer_interrupt::<T>());
 }
 
 fn validate_pool<const N: usize, const SIZE: usize>(payload_length: u8) -> Result<(), Error> {
@@ -118,36 +100,28 @@ fn validate_pool<const N: usize, const SIZE: usize>(payload_length: u8) -> Resul
 
 /// Embassy async PTX (Primary Transmitter) driver.
 ///
-/// Combines radio, timer, packet pool, and PTX state machine.
+/// Combines radio, packet pool, and PTX state machine.
 /// Place in a `static` via `static_cell`.
-pub struct EsbPtx<
-    T: TimerInstance,
-    const N: usize = DEFAULT_POOL_N,
-    const SIZE: usize = DEFAULT_POOL_SIZE,
-> {
-    sm: PtxStateMachine<T>,
+pub struct EsbPtx<const N: usize = DEFAULT_POOL_N, const SIZE: usize = DEFAULT_POOL_SIZE> {
+    sm: PtxStateMachine,
     _radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
     pool: &'static PacketPool<N, SIZE>,
-    /// Shared flag set by TIMER ISR, read/cleared by RADIO ISR.
-    timer_flag: AtomicBool,
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
-    pub(crate) fn from_parts(parts: DriverParts<T, N, SIZE>, next_pid: u8) -> Self {
+impl<const N: usize, const SIZE: usize> EsbPtx<N, SIZE> {
+    pub(crate) fn from_parts(parts: DriverParts<N, SIZE>, next_pid: u8) -> Self {
         Self {
-            sm: PtxStateMachine::from_parts(parts.radio, parts.timer, next_pid),
+            sm: PtxStateMachine::from_parts(parts.radio, next_pid),
             _radio: parts.radio_token,
             pool: parts.pool,
-            timer_flag: AtomicBool::new(false),
         }
     }
 
-    pub(crate) fn into_parts(self) -> (DriverParts<T, N, SIZE>, u8) {
-        let (radio, timer, next_pid) = self.sm.into_parts();
+    pub(crate) fn into_parts(self) -> (DriverParts<N, SIZE>, u8) {
+        let (radio, next_pid) = self.sm.into_parts();
         (
             DriverParts {
                 radio,
-                timer,
                 radio_token: self._radio,
                 pool: self.pool,
             },
@@ -158,8 +132,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
     pub(crate) fn quiesce(&mut self) -> StopOutcome {
         let sm = &mut self.sm;
         let stop = sm.quiesce(self.pool);
-        self.timer_flag.store(false, Ordering::Release);
-        unpend_irqs::<T>();
+        unpend_irqs();
         if sm.radio.take_stop_fault() {
             StopOutcome::PowerCycled
         } else {
@@ -181,9 +154,8 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
         &mut self,
         before_completion: impl FnOnce(),
     ) -> Option<StopOutcome> {
-        let timer = self.timer_flag.swap(false, Ordering::AcqRel);
         let sm = &mut self.sm;
-        sm.handle_radio_event_with_completion(self.pool, timer, before_completion);
+        sm.handle_radio_event_with_completion(self.pool, before_completion);
         let completion = sm.take_no_ack_completion();
         if sm.radio.take_stop_fault() {
             Some(StopOutcome::PowerCycled)
@@ -191,40 +163,28 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
             completion
         }
     }
-
-    pub(crate) fn exclusive_timer_event(&mut self) {
-        self.timer_flag.store(true, Ordering::Release);
-        self.sm.handle_timer_event();
-    }
 }
 
 /// Embassy async PRX (Primary Receiver) driver.
-pub struct EsbPrx<
-    T: TimerInstance,
-    const N: usize = DEFAULT_POOL_N,
-    const SIZE: usize = DEFAULT_POOL_SIZE,
-> {
-    sm: PrxStateMachine<T>,
+pub struct EsbPrx<const N: usize = DEFAULT_POOL_N, const SIZE: usize = DEFAULT_POOL_SIZE> {
+    sm: PrxStateMachine,
     _radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
     pool: &'static PacketPool<N, SIZE>,
-    timer_flag: AtomicBool,
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
-    pub(crate) fn from_parts(parts: DriverParts<T, N, SIZE>, addresses: &EsbAddresses) -> Self {
+impl<const N: usize, const SIZE: usize> EsbPrx<N, SIZE> {
+    pub(crate) fn from_parts(parts: DriverParts<N, SIZE>, addresses: &EsbAddresses) -> Self {
         Self {
-            sm: PrxStateMachine::from_parts(parts.radio, parts.timer, addresses.enabled_mask()),
+            sm: PrxStateMachine::from_parts(parts.radio, addresses.enabled_mask()),
             _radio: parts.radio_token,
             pool: parts.pool,
-            timer_flag: AtomicBool::new(false),
         }
     }
 
-    pub(crate) fn into_parts(self) -> DriverParts<T, N, SIZE> {
-        let (radio, timer) = self.sm.into_parts();
+    pub(crate) fn into_parts(self) -> DriverParts<N, SIZE> {
+        let radio = self.sm.into_parts();
         DriverParts {
             radio,
-            timer,
             radio_token: self._radio,
             pool: self.pool,
         }
@@ -233,8 +193,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
     pub(crate) fn quiesce(&mut self) -> StopOutcome {
         let sm = &mut self.sm;
         let stop = sm.quiesce(self.pool);
-        self.timer_flag.store(false, Ordering::Release);
-        unpend_irqs::<T>();
+        unpend_irqs();
         if sm.radio.take_stop_fault() {
             StopOutcome::PowerCycled
         } else {
@@ -254,13 +213,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
     }
 
     pub(crate) fn exclusive_radio_event(&mut self) {
-        let timer = self.timer_flag.swap(false, Ordering::AcqRel);
-        self.sm.handle_radio_event(self.pool, timer);
-    }
-
-    pub(crate) fn exclusive_timer_event(&mut self) {
-        self.timer_flag.store(true, Ordering::Release);
-        self.sm.handle_timer_event();
+        self.sm.handle_radio_event(self.pool);
     }
 
     pub(crate) fn take_stop_fault(&mut self) -> bool {
@@ -275,7 +228,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
     /// Validates configuration/pool before MMIO and returns with both IRQs
     /// masked and unpended. Place statically, bind IRQs, then activate.
     pub fn new(
-        timer: embassy_nrf::Peri<'static, T>,
         _radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
         pool: &'static PacketPool<N, SIZE>,
         config: &EsbConfig,
@@ -283,25 +235,19 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
     ) -> Result<Self, Error> {
         config.validate()?;
         validate_pool::<N, SIZE>(config.payload_length)?;
-        let guard = IrqMask::<T>::new();
-        unpend_irqs::<T>();
+        let guard = IrqMask::new();
+        unpend_irqs();
         let mut radio = EsbRadio::new(crate::pac::RADIO);
         radio.stop();
         radio.init(config, addresses);
 
-        let esb_timer = EsbTimer::new(timer);
         let enabled_pipes = addresses.enabled_mask();
-        let sm = PrxStateMachine::new(radio, esb_timer, enabled_pipes);
+        let sm = PrxStateMachine::new(radio, enabled_pipes);
 
-        unpend_irqs::<T>();
+        unpend_irqs();
         guard.keep_masked();
 
-        Ok(Self {
-            sm,
-            _radio,
-            pool,
-            timer_flag: AtomicBool::new(false),
-        })
+        Ok(Self { sm, _radio, pool })
     }
 }
 
@@ -316,7 +262,6 @@ pub struct ReceivedPacket<'a, const N: usize, const SIZE: usize> {
     idx: usize,
 }
 
-#[allow(dead_code)]
 impl<const N: usize, const SIZE: usize> ReceivedPacket<'_, N, SIZE> {
     pub(crate) fn from_pool(pool: &PacketPool<N, SIZE>, idx: usize) -> ReceivedPacket<'_, N, SIZE> {
         ReceivedPacket { pool, idx }
@@ -361,6 +306,7 @@ impl<const N: usize, const SIZE: usize> ReceivedPacket<'_, N, SIZE> {
     }
 
     /// Get the pool index (for advanced use).
+    #[cfg(test)]
     pub(crate) fn index(&self) -> usize {
         self.idx
     }

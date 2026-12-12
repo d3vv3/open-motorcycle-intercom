@@ -1,6 +1,6 @@
 use super::*;
-use nrf_embassy::bridge::{Consumer, EAGAIN, TRANSFER_SIZE};
-use nrf_embassy::runtime::{Role, State as RuntimeState};
+use openhelmet_protocol::bridge::{Consumer, EAGAIN, TRANSFER_SIZE};
+use openhelmet_protocol::runtime::{Role, State as RuntimeState};
 use openhelmet_wire::{
     audio_bundle::{BundleView, audio_bundle_encode},
     bridge as frame,

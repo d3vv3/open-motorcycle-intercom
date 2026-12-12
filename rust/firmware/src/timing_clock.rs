@@ -32,29 +32,12 @@ impl TimingTime {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClockProfile {
-    Normalized,
-    LegacyNrfRtc10000,
-}
-
-impl ClockProfile {
-    /// Timing microseconds per physical microsecond, as numerator/denominator.
-    pub const fn ratio(self) -> (u64, u64) {
-        match self {
-            Self::Normalized => (1, 1),
-            Self::LegacyNrfRtc10000 => (32_768, 30_000),
-        }
-    }
-}
+// TDMA timing units per physical microsecond on the nRF RTC.
+const RTC_RATIO: (u64, u64) = (32_768, 30_000);
 
 /// Select the fixed boot mapping with zero physical and timing anchors.
 pub const fn boot_mapping() -> ClockMapping {
-    ClockMapping::new(
-        ClockProfile::LegacyNrfRtc10000,
-        PhysicalTime::new(0),
-        TimingTime::new(0),
-    )
+    ClockMapping::new(PhysicalTime::new(0), TimingTime::new(0))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +69,6 @@ impl PhysicalWindow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockMapping {
-    profile: ClockProfile,
     physical_anchor: PhysicalTime,
     timing_anchor: TimingTime,
 }
@@ -139,20 +121,11 @@ impl TdmaClock {
 }
 
 impl ClockMapping {
-    pub const fn new(
-        profile: ClockProfile,
-        physical_anchor: PhysicalTime,
-        timing_anchor: TimingTime,
-    ) -> Self {
+    pub const fn new(physical_anchor: PhysicalTime, timing_anchor: TimingTime) -> Self {
         Self {
-            profile,
             physical_anchor,
             timing_anchor,
         }
-    }
-
-    pub const fn profile(self) -> ClockProfile {
-        self.profile
     }
 
     pub const fn physical_anchor(self) -> PhysicalTime {
@@ -168,7 +141,7 @@ impl ClockMapping {
             .value()
             .checked_sub(self.physical_anchor.value())
             .ok_or(ClockError::PhysicalBeforeAnchor)?;
-        let (numerator, denominator) = self.profile.ratio();
+        let (numerator, denominator) = RTC_RATIO;
         // Exact common path. Overflow falls back to the full-domain reference
         // calculation below, preserving even signed-anchor edge cases.
         if let Some(scaled) = delta.checked_mul(numerator) {
@@ -209,7 +182,7 @@ impl ClockMapping {
         // Ordered signed endpoints span at most u64::MAX. Wrapping subtraction
         // computes that nonnegative distance exactly, including MIN..MAX.
         let distance = timing.value().wrapping_sub(self.timing_anchor.value()) as u64;
-        let (numerator, denominator) = self.profile.ratio();
+        let (numerator, denominator) = RTC_RATIO;
         if let Some(scaled) = distance.checked_mul(denominator) {
             let delta =
                 scaled / numerator + u64::from(round_up && !scaled.is_multiple_of(numerator));
@@ -224,7 +197,7 @@ impl ClockMapping {
             .checked_sub(i128::from(self.timing_anchor.value()))
             .ok_or(ClockError::CheckedArithmeticOverflow)?;
         let delta = u128::try_from(delta).map_err(|_| ClockError::CheckedArithmeticOverflow)?;
-        let (numerator, denominator) = self.profile.ratio();
+        let (numerator, denominator) = RTC_RATIO;
         let scaled = delta
             .checked_mul(u128::from(denominator))
             .ok_or(ClockError::CheckedArithmeticOverflow)?;
@@ -254,34 +227,14 @@ impl ClockMapping {
         }
         Ok(PhysicalWindow { start, deadline })
     }
-
-    /// Callers must quiesce TDMA generation timers and retire stale work before
-    /// installing a different mapping. This pure method manages no active clock,
-    /// ownership, or epoch invalidation. A different profile preserves the current
-    /// integer timing value, dropping less than one timing unit of fractional carry.
-    pub fn reprofile(
-        self,
-        profile: ClockProfile,
-        physical_now: PhysicalTime,
-    ) -> Result<Self, ClockError> {
-        if physical_now.value() < self.physical_anchor.value() {
-            return Err(ClockError::PhysicalBeforeAnchor);
-        }
-        if profile == self.profile {
-            // Keep the original anchor and fractional carry to avoid rounding drift.
-            return Ok(self);
-        }
-        let timing_now = self.timing_at(physical_now)?;
-        Ok(Self::new(profile, physical_now, timing_now))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn mapping(profile: ClockProfile) -> ClockMapping {
-        ClockMapping::new(profile, PhysicalTime::new(0), TimingTime::new(0))
+    fn mapping() -> ClockMapping {
+        ClockMapping::new(PhysicalTime::new(0), TimingTime::new(0))
     }
 
     // Original wide arithmetic oracle. Products for the two fixed ratios fit
@@ -290,7 +243,7 @@ mod tests {
         let delta = physical
             .checked_sub(clock.physical_anchor.value())
             .ok_or(ClockError::PhysicalBeforeAnchor)?;
-        let (n, d) = clock.profile.ratio();
+        let (n, d) = RTC_RATIO;
         let scaled = u128::from(delta) * u128::from(n) / u128::from(d);
         i64::try_from(i128::from(clock.timing_anchor.value()) + scaled as i128)
             .map(TimingTime::new)
@@ -306,7 +259,7 @@ mod tests {
             return Err(ClockError::TimingBeforeAnchor);
         }
         let delta = (i128::from(timing) - i128::from(clock.timing_anchor.value())) as u128;
-        let (n, d) = clock.profile.ratio();
+        let (n, d) = RTC_RATIO;
         let scaled = delta * u128::from(d);
         let n = u128::from(n);
         let delta = scaled / n + u128::from(ceil && !scaled.is_multiple_of(n));
@@ -317,19 +270,16 @@ mod tests {
 
     #[test]
     fn fast_conversions_match_wide_oracle_residues_and_full_domain_edges() {
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let (n, d) = profile.ratio();
+        {
+            let (n, d) = RTC_RATIO;
             // Exhaust every remainder of both divisors, at small and large
             // quotients, including the checked-multiply/fallback transition.
             for (factor, divisor) in [(n, d), (d, n)] {
                 for base in [0, (u64::MAX / factor / divisor) * divisor] {
                     for remainder in 0..divisor {
                         let value = base + remainder;
-                        let clock = ClockMapping::new(
-                            profile,
-                            PhysicalTime::new(0),
-                            TimingTime::new(i64::MIN),
-                        );
+                        let clock =
+                            ClockMapping::new(PhysicalTime::new(0), TimingTime::new(i64::MIN));
                         assert_eq!(
                             clock.timing_at(PhysicalTime::new(value)),
                             wide_timing(clock, value)
@@ -352,7 +302,6 @@ mod tests {
                 for anchor in [0, 1, u64::MAX - 1, u64::MAX, state] {
                     for timing_anchor in [i64::MIN, -1, 0, i64::MAX, state as i64] {
                         let clock = ClockMapping::new(
-                            profile,
                             PhysicalTime::new(anchor),
                             TimingTime::new(timing_anchor),
                         );
@@ -376,10 +325,8 @@ mod tests {
 
     #[test]
     fn boot_mapping_selects_fixed_profile_and_zero_anchors() {
-        let (profile, timing_value, physical_ceiling) =
-            (ClockProfile::LegacyNrfRtc10000, 32_768, 18_311);
+        let (timing_value, physical_ceiling) = (32_768, 18_311);
         let mapping = boot_mapping();
-        assert_eq!(mapping.profile(), profile);
         assert_eq!(mapping.physical_anchor(), PhysicalTime::new(0));
         assert_eq!(mapping.timing_anchor(), TimingTime::new(0));
         let physical = PhysicalTime::new(30_000);
@@ -404,33 +351,14 @@ mod tests {
         assert_traits::<PhysicalTime>();
         assert_traits::<TimingTime>();
         assert_traits::<PhysicalWindow>();
-        assert_traits::<ClockProfile>();
         assert_traits::<ClockMapping>();
         assert_traits::<ClockReading>();
         assert_traits::<ClockError>();
     }
 
     #[test]
-    fn production_owner_normalized_pair_is_the_exact_sample() {
-        let mut clock = TdmaClock::new(mapping(ClockProfile::Normalized));
-        assert_eq!(clock.last_timing(), TimingTime::new(0));
-        assert_eq!(clock.last_reading(), None);
-        assert_eq!(
-            clock.sample(PhysicalTime::new(1_000)),
-            Ok(TimingTime::new(1_000))
-        );
-        assert_eq!(
-            clock.last_reading(),
-            Some(ClockReading {
-                physical: PhysicalTime::new(1_000),
-                timing: TimingTime::new(1_000),
-            })
-        );
-    }
-
-    #[test]
     fn production_owner_legacy_pair_survives_other_physical_observations() {
-        let mut clock = TdmaClock::new(mapping(ClockProfile::LegacyNrfRtc10000));
+        let mut clock = TdmaClock::new(mapping());
         assert_eq!(
             clock.sample(PhysicalTime::new(1_000)),
             Ok(TimingTime::new(1_092))
@@ -452,11 +380,7 @@ mod tests {
 
     #[test]
     fn production_owner_before_anchor_failure_clears_pair_and_retains_time() {
-        let mapping = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(100),
-            TimingTime::new(-50),
-        );
+        let mapping = ClockMapping::new(PhysicalTime::new(100), TimingTime::new(-50));
         let mut clock = TdmaClock::new(mapping);
         assert_eq!(
             clock.sample(PhysicalTime::new(110)),
@@ -474,7 +398,6 @@ mod tests {
     #[test]
     fn production_owner_overflow_clears_pair_and_retains_time() {
         let mut clock = TdmaClock::new(ClockMapping::new(
-            ClockProfile::LegacyNrfRtc10000,
             PhysicalTime::new(0),
             TimingTime::new(i64::MAX - 1),
         ));
@@ -493,7 +416,6 @@ mod tests {
     #[test]
     fn production_owner_initial_failure_keeps_zero_diagnostic_fallback() {
         let mut clock = TdmaClock::new(ClockMapping::new(
-            ClockProfile::Normalized,
             PhysicalTime::new(10),
             TimingTime::new(-100),
         ));
@@ -507,62 +429,21 @@ mod tests {
 
     #[test]
     fn production_owner_clear_preserves_mapping_and_last_timing() {
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mapping = ClockMapping::new(profile, PhysicalTime::new(100), TimingTime::new(-10));
+        {
+            let mapping = ClockMapping::new(PhysicalTime::new(100), TimingTime::new(-10));
             let mut clock = TdmaClock::new(mapping);
             let timing = clock.sample(PhysicalTime::new(1_000)).unwrap();
             clock.clear_reading();
             assert_eq!(clock.last_reading(), None);
             assert_eq!(clock.last_timing(), timing);
             assert_eq!(clock.mapping(), mapping);
-            assert_eq!(clock.mapping().profile(), profile);
-            // A copied mapping can change without changing the owner's mapping.
-            let other = match profile {
-                ClockProfile::Normalized => ClockProfile::LegacyNrfRtc10000,
-                ClockProfile::LegacyNrfRtc10000 => ClockProfile::Normalized,
-            };
-            let changed = clock
-                .mapping()
-                .reprofile(other, PhysicalTime::new(1_000))
-                .unwrap();
-            assert_eq!(changed.profile(), other);
-            assert_eq!(clock.mapping(), mapping);
-        }
-    }
-
-    #[test]
-    fn normalized_identity_and_signed_anchored_offsets() {
-        let identity = mapping(ClockProfile::Normalized);
-        for value in [0, 1, 20_000, i64::MAX as u64] {
-            let physical = PhysicalTime::new(value);
-            let timing = TimingTime::new(value as i64);
-            assert_eq!(identity.timing_at(physical), Ok(timing));
-            assert_eq!(identity.physical_not_before(timing), Ok(physical));
-            assert_eq!(identity.physical_not_after(timing), Ok(physical));
-        }
-        for timing_anchor in [i64::MIN, -20_000, 0, i64::MAX - 100] {
-            let clock = ClockMapping::new(
-                ClockProfile::Normalized,
-                PhysicalTime::new(u64::MAX - 100),
-                TimingTime::new(timing_anchor),
-            );
-            assert_eq!(clock.profile(), ClockProfile::Normalized);
-            assert_eq!(clock.physical_anchor().value(), u64::MAX - 100);
-            assert_eq!(clock.timing_anchor().value(), timing_anchor);
-            for delta in [0, 1, 100] {
-                let physical = PhysicalTime::new(u64::MAX - 100 + delta);
-                let timing = TimingTime::new(timing_anchor + delta as i64);
-                assert_eq!(clock.timing_at(physical), Ok(timing));
-                assert_eq!(clock.physical_not_before(timing), Ok(physical));
-                assert_eq!(clock.physical_not_after(timing), Ok(physical));
-            }
         }
     }
 
     #[test]
     fn legacy_source_ratio_and_twenty_thousand_timing_units() {
-        let clock = mapping(ClockProfile::LegacyNrfRtc10000);
-        assert_eq!(clock.profile().ratio(), (32_768, 30_000));
+        let clock = mapping();
+        assert_eq!(RTC_RATIO, (32_768, 30_000));
         assert_eq!(
             clock.timing_at(PhysicalTime::new(30_000)).unwrap().value(),
             32_768
@@ -579,7 +460,6 @@ mod tests {
             20_000
         );
         let aligned = ClockMapping::new(
-            ClockProfile::LegacyNrfRtc10000,
             PhysicalTime::new(u64::MAX - 30_000),
             TimingTime::new(-32_768),
         );
@@ -599,8 +479,8 @@ mod tests {
 
     #[test]
     fn before_anchor_and_range_errors_are_explicit() {
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let clock = ClockMapping::new(profile, PhysicalTime::new(10), TimingTime::new(-5));
+        {
+            let clock = ClockMapping::new(PhysicalTime::new(10), TimingTime::new(-5));
             assert_eq!(
                 clock.timing_at(PhysicalTime::new(9)),
                 Err(ClockError::PhysicalBeforeAnchor)
@@ -616,21 +496,19 @@ mod tests {
                 );
             }
             for anchor in [0, i64::MAX] {
-                let clock =
-                    ClockMapping::new(profile, PhysicalTime::new(0), TimingTime::new(anchor));
+                let clock = ClockMapping::new(PhysicalTime::new(0), TimingTime::new(anchor));
                 assert_eq!(
                     clock.timing_at(PhysicalTime::new(u64::MAX)),
                     Err(ClockError::TimingOverflow)
                 );
             }
-            let clock = ClockMapping::new(profile, PhysicalTime::new(0), TimingTime::new(i64::MAX));
+            let clock = ClockMapping::new(PhysicalTime::new(0), TimingTime::new(i64::MAX));
             assert_eq!(
                 clock.timing_at(PhysicalTime::new(1)),
                 Err(ClockError::TimingOverflow)
             );
             for anchor in [u64::MAX - 1, u64::MAX] {
-                let clock =
-                    ClockMapping::new(profile, PhysicalTime::new(anchor), TimingTime::new(0));
+                let clock = ClockMapping::new(PhysicalTime::new(anchor), TimingTime::new(0));
                 assert_eq!(
                     clock.physical_not_before(TimingTime::new(i64::MAX)),
                     Err(ClockError::PhysicalOverflow)
@@ -645,36 +523,8 @@ mod tests {
 
     #[test]
     fn full_signed_timing_span_uses_wide_arithmetic() {
-        let clock = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(0),
-            TimingTime::new(i64::MIN),
-        );
         let target = TimingTime::new(i64::MAX);
-        assert_eq!(
-            clock.physical_not_before(target),
-            Ok(PhysicalTime::new(u64::MAX))
-        );
-        assert_eq!(
-            clock.physical_not_after(target),
-            Ok(PhysicalTime::new(u64::MAX))
-        );
-        assert_eq!(clock.timing_at(PhysicalTime::new(u64::MAX)), Ok(target));
-        let shifted =
-            ClockMapping::new(clock.profile(), PhysicalTime::new(1), clock.timing_anchor());
-        assert_eq!(
-            shifted.physical_not_before(target),
-            Err(ClockError::PhysicalOverflow)
-        );
-        assert_eq!(
-            shifted.physical_not_after(target),
-            Err(ClockError::PhysicalOverflow)
-        );
-        let legacy = ClockMapping::new(
-            ClockProfile::LegacyNrfRtc10000,
-            PhysicalTime::new(0),
-            TimingTime::new(i64::MIN),
-        );
+        let legacy = ClockMapping::new(PhysicalTime::new(0), TimingTime::new(i64::MIN));
         let open = legacy.physical_not_before(target).unwrap();
         let close = legacy.physical_not_after(target).unwrap();
         let span = u128::from(u64::MAX) * 30_000;
@@ -684,7 +534,7 @@ mod tests {
 
     #[test]
     fn invalid_and_rounded_empty_windows_are_rejected() {
-        let clock = mapping(ClockProfile::LegacyNrfRtc10000);
+        let clock = mapping();
         for (start, end) in [(1, 1), (2, 1)] {
             assert_eq!(
                 clock.convert(TimingTime::new(start), TimingTime::new(end)),
@@ -701,22 +551,13 @@ mod tests {
             clock.convert(TimingTime::new(-1), TimingTime::new(2)),
             Err(ClockError::TimingBeforeAnchor)
         );
-        let window = mapping(ClockProfile::Normalized)
-            .convert(TimingTime::new(1), TimingTime::new(2))
-            .unwrap();
-        assert_eq!(window.start().value(), 1);
-        assert_eq!(window.deadline().value(), 2);
     }
 
     #[test]
     fn deterministic_intervals_obey_continuous_rational_limits() {
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let clock = ClockMapping::new(
-                profile,
-                PhysicalTime::new(1_000_000),
-                TimingTime::new(-50_000),
-            );
-            let (numerator, denominator) = profile.ratio();
+        {
+            let clock = ClockMapping::new(PhysicalTime::new(1_000_000), TimingTime::new(-50_000));
+            let (numerator, denominator) = RTC_RATIO;
             let mut state = 0x5eed_u64;
             for _ in 0..10_000 {
                 state = state
@@ -748,77 +589,6 @@ mod tests {
     }
 
     #[test]
-    fn different_profiles_preserve_current_integer_time_and_future_monotonicity() {
-        for (old, new) in [
-            (ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000),
-            (ClockProfile::LegacyNrfRtc10000, ClockProfile::Normalized),
-        ] {
-            let clock = ClockMapping::new(old, PhysicalTime::new(100), TimingTime::new(-500));
-            let now = PhysicalTime::new(117);
-            let current = clock.timing_at(now).unwrap();
-            let changed = clock.reprofile(new, now).unwrap();
-            assert_eq!(changed.profile(), new);
-            assert_eq!(changed.physical_anchor(), now);
-            assert_eq!(changed.timing_anchor(), current);
-            assert_eq!(changed.timing_at(now), Ok(current));
-            assert!(changed.timing_at(PhysicalTime::new(118)).unwrap().value() > current.value());
-            assert_eq!(
-                changed.timing_at(PhysicalTime::new(116)),
-                Err(ClockError::PhysicalBeforeAnchor)
-            );
-            assert_eq!(clock.physical_anchor(), PhysicalTime::new(100));
-            assert_eq!(
-                clock.reprofile(new, PhysicalTime::new(99)),
-                Err(ClockError::PhysicalBeforeAnchor)
-            );
-        }
-    }
-
-    #[test]
-    fn same_profile_preserves_fractional_carry_and_exact_mapping() {
-        let clock = mapping(ClockProfile::LegacyNrfRtc10000);
-        let mut unchanged = clock;
-        for now in 1..100 {
-            unchanged = unchanged
-                .reprofile(clock.profile(), PhysicalTime::new(now))
-                .unwrap();
-            assert_eq!(unchanged, clock);
-        }
-        assert_eq!(
-            unchanged.timing_at(PhysicalTime::new(11)),
-            Ok(TimingTime::new(12))
-        );
-        let reset = ClockMapping::new(clock.profile(), PhysicalTime::new(1), TimingTime::new(1));
-        assert_eq!(
-            reset.timing_at(PhysicalTime::new(11)),
-            Ok(TimingTime::new(11))
-        );
-        let anchored =
-            ClockMapping::new(clock.profile(), PhysicalTime::new(10), TimingTime::new(0));
-        assert_eq!(
-            anchored.reprofile(clock.profile(), PhysicalTime::new(9)),
-            Err(ClockError::PhysicalBeforeAnchor)
-        );
-    }
-
-    #[test]
-    fn reprofile_propagates_timing_overflow_for_a_different_profile() {
-        let clock = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(0),
-            TimingTime::new(i64::MAX),
-        );
-        assert_eq!(
-            clock.reprofile(ClockProfile::LegacyNrfRtc10000, PhysicalTime::new(1)),
-            Err(ClockError::TimingOverflow)
-        );
-        assert_eq!(
-            clock.reprofile(clock.profile(), PhysicalTime::new(1)),
-            Ok(clock)
-        );
-    }
-
-    #[test]
     fn legacy_control_metadata_converts_before_physical_ticket_admission() {
         fn admits(window: PhysicalWindow, now_us: u64, end_us: u64) -> bool {
             now_us >= window.start().value()
@@ -827,7 +597,7 @@ mod tests {
                 && end_us <= window.deadline().value()
         }
 
-        let clock = mapping(ClockProfile::LegacyNrfRtc10000);
+        let clock = mapping();
         let frame_end = clock.physical_not_after(TimingTime::new(20_000)).unwrap();
         let control = clock
             .convert(TimingTime::new(16_000), TimingTime::new(17_500))

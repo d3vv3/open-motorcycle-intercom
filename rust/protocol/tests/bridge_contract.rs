@@ -1,6 +1,8 @@
 //! Requirements for the nRF SPI bridge owner: queue priority and bounds, sequence
 //! accounting, keepalive cadence, ingress validation/dedupe and command dispatch.
-use nrf_embassy::bridge::{Bridge, Consumer, Entry, Prepared, Snapshot, EAGAIN, EINVAL, EMSGSIZE};
+use openhelmet_protocol::bridge::{
+    Bridge, Consumer, Entry, Prepared, Snapshot, EAGAIN, EINVAL, EMSGSIZE,
+};
 use openhelmet_wire::bridge as frame;
 use std::fmt::Write as _;
 

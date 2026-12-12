@@ -1,11 +1,11 @@
 //! Policies shared by the live composition and host tests, not protocol algorithms.
 
 use crate::bridge_rpc::Request;
-use crate::timing_clock::{ClockError, ClockMapping, ClockProfile, PhysicalTime, TimingTime};
-use nrf_embassy::platform::Effect;
-use nrf_embassy::protocol_audio::IngressAdmissionGate;
-use nrf_embassy::protocol_tx::{RadioSendResult, SubmissionDisposition};
-use nrf_embassy::tdma::{Snapshot, WorkMetadata};
+use crate::timing_clock::{ClockError, ClockMapping, PhysicalTime, TimingTime};
+use openhelmet_protocol::platform::Effect;
+use openhelmet_protocol::protocol_audio::IngressAdmissionGate;
+use openhelmet_protocol::protocol_tx::{RadioSendResult, SubmissionDisposition};
+use openhelmet_protocol::tdma::{Snapshot, WorkMetadata};
 
 /// A due alarm is serviced at the next phase boundary instead of waiting for the
 /// rest of the pass. Command events only enqueue work; finish that work first.
@@ -52,22 +52,6 @@ pub fn slot_remaining_physical_us(
         return 0;
     }
     let slot = snapshot.slot;
-    let default_mapping = ClockMapping::new(
-        ClockProfile::Normalized,
-        PhysicalTime::new(0),
-        TimingTime::new(0),
-    );
-    if mapping == default_mapping {
-        // Like evaluate_for_clock, preserve normalized numeric history even
-        // when the slot starts before zero.
-        return if physical_now < slot.start_us {
-            0
-        } else {
-            slot.deadline_us
-                .saturating_sub(physical_now)
-                .clamp(0, i64::from(u32::MAX)) as u32
-        };
-    }
     let Ok(window) = mapping.convert(
         TimingTime::new(slot.start_us),
         TimingTime::new(slot.deadline_us),
@@ -178,9 +162,6 @@ impl TxWindow {
         evaluation
     }
 
-    /// Live admission preserves original numeric behavior only for the exact
-    /// default Normalized mapping anchored at physical zero and timing zero.
-    /// All other mappings retain checked conversion and before-anchor rejection.
     pub fn deadline_for_clock(
         self,
         snapshot: Snapshot,
@@ -200,26 +181,14 @@ impl TxWindow {
         packet_len: usize,
         mapping: ClockMapping,
     ) -> AdmissionEvaluation {
-        const DEFAULT_MAPPING: ClockMapping = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(0),
-            TimingTime::new(0),
-        );
-        if mapping == DEFAULT_MAPPING {
-            self.evaluate(snapshot, physical_now, packet_len)
-        } else {
-            match u64::try_from(physical_now) {
-                Ok(now) => self.evaluate_with_mapping(
-                    snapshot,
-                    PhysicalTime::new(now),
-                    packet_len,
-                    mapping,
-                ),
-                Err(_) => AdmissionEvaluation {
-                    result: Err(AdmissionRejection::NegativePhysicalClock),
-                    ..AdmissionEvaluation::new()
-                },
+        match u64::try_from(physical_now) {
+            Ok(now) => {
+                self.evaluate_with_mapping(snapshot, PhysicalTime::new(now), packet_len, mapping)
             }
+            Err(_) => AdmissionEvaluation {
+                result: Err(AdmissionRejection::NegativePhysicalClock),
+                ..AdmissionEvaluation::new()
+            },
         }
     }
 
@@ -479,9 +448,9 @@ impl CallbackBuffer {
 }
 
 pub fn status_tx(
-    input: &[u8; nrf_embassy::bridge::TRANSFER_SIZE],
+    input: &[u8; openhelmet_protocol::bridge::TRANSFER_SIZE],
     capable: bool,
-) -> [u8; nrf_embassy::bridge::TRANSFER_SIZE] {
+) -> [u8; openhelmet_protocol::bridge::TRANSFER_SIZE] {
     if capable {
         *input
     } else {
@@ -645,7 +614,7 @@ mod tests {
     }
 
     fn audio_slot(start: i64, deadline: i64) -> Snapshot {
-        let mut snapshot = nrf_embassy::tdma::Tdma::new().snapshot();
+        let mut snapshot = openhelmet_protocol::tdma::Tdma::new().snapshot();
         snapshot.running = true;
         snapshot.slot_index = 0;
         snapshot.slot.start_us = start;
@@ -705,25 +674,9 @@ mod tests {
     }
 
     #[test]
-    fn audio_remaining_normalized_matches_old_numeric_value() {
-        let mapping = clock_mapping(ClockProfile::Normalized);
-        for start in [-100, 0, 100] {
-            let snapshot = audio_slot(start, 1500);
-            for now in [0, 99, 100, 673, 1499, 1500, 1501, i64::MAX] {
-                let old = if now < start {
-                    0
-                } else {
-                    (1500_i64 - now).clamp(0, i64::from(u32::MAX)) as u32
-                };
-                assert_eq!(slot_remaining_physical_us(snapshot, now, mapping), old);
-            }
-        }
-    }
-
-    #[test]
     fn audio_remaining_slot_boundaries_and_stopped_states() {
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mapping = clock_mapping(profile);
+        {
+            let mapping = clock_mapping();
             let snapshot = audio_slot(100, 1500);
             let window = mapping
                 .convert(TimingTime::new(100), TimingTime::new(1500))
@@ -761,7 +714,7 @@ mod tests {
                 0
             );
         }
-        let legacy = clock_mapping(ClockProfile::LegacyNrfRtc10000);
+        let legacy = clock_mapping();
         // 1500 timing units end at 1373.291... us. The floored end has no
         // remaining airtime even though timing_at(1373) is still only 1499.
         assert_eq!(
@@ -782,9 +735,9 @@ mod tests {
     }
 
     #[test]
-    fn audio_remaining_exact_budget_matches_admission_for_both_profiles() {
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mapping = clock_mapping(profile);
+    fn audio_remaining_exact_budget_matches_admission() {
+        {
+            let mapping = clock_mapping();
             let snapshot = audio_slot(0, 1500);
             let end = mapping
                 .physical_not_after(TimingTime::new(1500))
@@ -808,8 +761,8 @@ mod tests {
 
     #[test]
     fn audio_remaining_invalid_negative_and_overflow_fail_closed() {
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mapping = clock_mapping(profile);
+        {
+            let mapping = clock_mapping();
             for (start, end) in [(0, 0), (100, 99), (-2, -1)] {
                 assert_eq!(
                     slot_remaining_physical_us(audio_slot(start, end), 0, mapping),
@@ -820,13 +773,12 @@ mod tests {
                 slot_remaining_physical_us(audio_slot(0, 1500), -1, mapping),
                 0
             );
-            let overflow =
-                ClockMapping::new(profile, PhysicalTime::new(u64::MAX - 1), TimingTime::new(0));
+            let overflow = ClockMapping::new(PhysicalTime::new(u64::MAX - 1), TimingTime::new(0));
             assert_eq!(
                 slot_remaining_physical_us(audio_slot(0, i64::MAX), 0, overflow),
                 0
             );
-            let anchored = ClockMapping::new(profile, PhysicalTime::new(100), TimingTime::new(-50));
+            let anchored = ClockMapping::new(PhysicalTime::new(100), TimingTime::new(-50));
             assert_eq!(
                 slot_remaining_physical_us(audio_slot(-51, 1500), 100, anchored),
                 0
@@ -836,14 +788,14 @@ mod tests {
                 0
             );
         }
-        let legacy = clock_mapping(ClockProfile::LegacyNrfRtc10000);
+        let legacy = clock_mapping();
         assert_eq!(slot_remaining_physical_us(audio_slot(0, 1), 0, legacy), 0);
     }
 
     #[test]
     fn audio_remaining_signed_anchors_and_large_spans_are_checked_and_clamped() {
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mapping = ClockMapping::new(profile, PhysicalTime::new(100), TimingTime::new(-50));
+        {
+            let mapping = ClockMapping::new(PhysicalTime::new(100), TimingTime::new(-50));
             let snapshot = audio_slot(-50, 1500);
             let end = mapping
                 .physical_not_after(TimingTime::new(1500))
@@ -862,25 +814,21 @@ mod tests {
                 slot_remaining_physical_us(audio_slot(-50, i64::MAX), 100, mapping),
                 expected(mapping)
             );
-            let wide = ClockMapping::new(profile, PhysicalTime::new(0), TimingTime::new(i64::MIN));
+            let wide = ClockMapping::new(PhysicalTime::new(0), TimingTime::new(i64::MIN));
             assert_eq!(
                 slot_remaining_physical_us(audio_slot(i64::MIN, i64::MAX), 0, wide),
                 expected(wide)
             );
         }
         assert_eq!(
-            slot_remaining_physical_us(
-                audio_slot(0, i64::MAX),
-                0,
-                clock_mapping(ClockProfile::Normalized)
-            ),
+            slot_remaining_physical_us(audio_slot(0, i64::MAX), 0, clock_mapping()),
             u32::MAX
         );
     }
 
     #[test]
     fn audio_remaining_legacy_core_fit_strips_prev1_and_passes_physical_admission() {
-        let mapping = clock_mapping(ClockProfile::LegacyNrfRtc10000);
+        let mapping = clock_mapping();
         let snapshot = audio_slot(0, 1500);
         let now = 673;
         let remaining = slot_remaining_physical_us(snapshot, now, mapping);
@@ -1027,7 +975,7 @@ mod tests {
                 i64::MAX as usize,
                 (i64::MAX / 4) as usize,
             ][case % 8];
-            for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
+            {
                 for (physical_anchor, timing_anchor) in [
                     (0, 0),
                     (1000, -2000),
@@ -1039,7 +987,6 @@ mod tests {
                     (0, i64::MAX),
                 ] {
                     let mapping = ClockMapping::new(
-                        profile,
                         PhysicalTime::new(physical_anchor),
                         TimingTime::new(timing_anchor),
                     );
@@ -1099,22 +1046,18 @@ mod tests {
         use AdmissionRejection::*;
         let base = snapshot_at_frame_start(-17_000);
         let window = TxWindow::Control(base.control);
-        let default = clock_mapping(ClockProfile::Normalized);
+        let default = clock_mapping();
         let stopped = Snapshot {
             running: false,
             generation: base.generation.wrapping_add(1),
             ..base
         };
-        let evaluation = window.evaluate_for_clock(stopped, -1, usize::MAX, default);
+        let evaluation = window.evaluate(stopped, -1, usize::MAX);
         assert_eq!(evaluation.result, Err(Stopped));
         assert_eq!(evaluation.timing_now, Some(-1));
         assert_eq!(evaluation.physical_window_deadline, None);
         assert_eq!(evaluation.budget_us, None);
-        let anchored = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(1),
-            TimingTime::new(0),
-        );
+        let anchored = ClockMapping::new(PhysicalTime::new(1), TimingTime::new(0));
         let evaluation = window.evaluate_for_clock(stopped, -1, 0, anchored);
         assert_eq!(evaluation.result, Err(NegativePhysicalClock));
         assert_eq!(evaluation.timing_now, None);
@@ -1122,7 +1065,7 @@ mod tests {
             window.evaluate(base, -1, 0).result,
             Err(NegativeBudgetClock)
         );
-        let accepted = window.evaluate_for_clock(base, 0, 29, default);
+        let accepted = window.evaluate(base, 0, 29);
         assert_eq!(accepted.result, Ok(500));
         assert_eq!(accepted.physical_window_start, None);
         assert_eq!(
@@ -1130,7 +1073,7 @@ mod tests {
             Some(PhysicalTime::new(500))
         );
         assert_eq!(accepted.budget_us, Some(389));
-        let mapped = window.evaluate_with_mapping(base, PhysicalTime::new(0), 29, default);
+        let mapped = window.evaluate_for_clock(base, 0, 29, default);
         assert_eq!(
             mapped.result,
             Err(Conversion {
@@ -1162,7 +1105,7 @@ mod tests {
     fn conversion_failure_stage_and_reachability_are_preserved() {
         use AdmissionRejection::*;
         let base = control_snapshot();
-        let mapping = clock_mapping(ClockProfile::LegacyNrfRtc10000);
+        let mapping = clock_mapping();
         let current = Snapshot {
             control: WorkMetadata {
                 start_us: 1,
@@ -1204,11 +1147,7 @@ mod tests {
                 .result,
             Err(TimingExpired)
         );
-        let overflow = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(0),
-            TimingTime::new(i64::MAX),
-        );
+        let overflow = ClockMapping::new(PhysicalTime::new(0), TimingTime::new(i64::MAX));
         let evaluation = TxWindow::Control(base.control).evaluate_with_mapping(
             base,
             PhysicalTime::new(1),
@@ -1400,11 +1339,7 @@ mod tests {
             (i64::MAX as u64 - 1000, PhysicalDeadlineNarrowing),
             (i64::MAX as u64 + 1, PhysicalNowNarrowing),
         ] {
-            let mapping = ClockMapping::new(
-                ClockProfile::Normalized,
-                PhysicalTime::new(anchor),
-                TimingTime::new(16_000),
-            );
+            let mapping = ClockMapping::new(PhysicalTime::new(anchor), TimingTime::new(16_000));
             let evaluation =
                 window.evaluate_with_mapping(base, PhysicalTime::new(anchor), 0, mapping);
             assert_eq!(evaluation.result, Err(expected));
@@ -1415,7 +1350,7 @@ mod tests {
             );
             assert_eq!(
                 evaluation.physical_window_deadline,
-                Some(PhysicalTime::new(anchor + 1500))
+                Some(PhysicalTime::new(anchor + 1373))
             );
             assert_eq!(evaluation.budget_us, None);
         }
@@ -1456,7 +1391,7 @@ mod tests {
     }
 
     struct Timing(i64);
-    impl nrf_embassy::tdma::Clock for Timing {
+    impl openhelmet_protocol::tdma::Clock for Timing {
         fn now_us(&mut self) -> i64 {
             self.0
         }
@@ -1464,19 +1399,19 @@ mod tests {
             (self.0 / 1000) as u32
         }
     }
-    impl nrf_embassy::tdma::Timers for Timing {
-        fn init_timer(&mut self, _: nrf_embassy::tdma::TimerKind) {}
-        fn arm_timer(&mut self, _: nrf_embassy::tdma::TimerKind, _: i64) {}
-        fn cancel_timer(&mut self, _: nrf_embassy::tdma::TimerKind) {}
+    impl openhelmet_protocol::tdma::Timers for Timing {
+        fn init_timer(&mut self, _: openhelmet_protocol::tdma::TimerKind) {}
+        fn arm_timer(&mut self, _: openhelmet_protocol::tdma::TimerKind, _: i64) {}
+        fn cancel_timer(&mut self, _: openhelmet_protocol::tdma::TimerKind) {}
     }
-    impl nrf_embassy::tdma::WorkQueue for Timing {
-        fn init_work(&mut self, _: nrf_embassy::tdma::WorkKind) {}
-        fn submit_work(&mut self, _: nrf_embassy::tdma::WorkKind) -> i32 {
+    impl openhelmet_protocol::tdma::WorkQueue for Timing {
+        fn init_work(&mut self, _: openhelmet_protocol::tdma::WorkKind) {}
+        fn submit_work(&mut self, _: openhelmet_protocol::tdma::WorkKind) -> i32 {
             1
         }
-        fn cancel_work(&mut self, _: nrf_embassy::tdma::WorkKind) {}
+        fn cancel_work(&mut self, _: openhelmet_protocol::tdma::WorkKind) {}
     }
-    impl nrf_embassy::tdma::WsCapture for Timing {
+    impl openhelmet_protocol::tdma::WsCapture for Timing {
         fn capture_ws(&mut self) -> Option<u32> {
             None
         }
@@ -1484,140 +1419,42 @@ mod tests {
             None
         }
     }
-    impl nrf_embassy::tdma::Callbacks for Timing {
+    impl openhelmet_protocol::tdma::Callbacks for Timing {
         fn slot_callback(&mut self, _: u8, _: u32) {}
         fn control_callback(&mut self, _: u32) {}
     }
     fn control_snapshot() -> Snapshot {
-        let mut tdma = nrf_embassy::tdma::Tdma::new();
+        let mut tdma = openhelmet_protocol::tdma::Tdma::new();
         tdma.start(0, true, &mut Timing(0)).unwrap();
-        tdma.timer_expired(nrf_embassy::tdma::TimerKind::Frame, &mut Timing(20_000))
-            .unwrap();
+        tdma.timer_expired(
+            openhelmet_protocol::tdma::TimerKind::Frame,
+            &mut Timing(20_000),
+        )
+        .unwrap();
         tdma.snapshot()
     }
 
     fn snapshot_at_frame_start(frame_start: i64) -> Snapshot {
-        let mut tdma = nrf_embassy::tdma::Tdma::new();
+        let mut tdma = openhelmet_protocol::tdma::Tdma::new();
         tdma.start(0, true, &mut Timing(frame_start - 20_000))
             .unwrap();
         tdma.timer_expired(
-            nrf_embassy::tdma::TimerKind::Frame,
+            openhelmet_protocol::tdma::TimerKind::Frame,
             &mut Timing(frame_start),
         )
         .unwrap();
         tdma.snapshot()
     }
 
-    fn clock_mapping(profile: ClockProfile) -> ClockMapping {
-        ClockMapping::new(profile, PhysicalTime::new(0), TimingTime::new(0))
+    fn clock_mapping() -> ClockMapping {
+        ClockMapping::new(PhysicalTime::new(0), TimingTime::new(0))
     }
 
     #[test]
-    fn live_dispatcher_maps_normalized_negative_and_positive_offsets() {
-        let snapshot = snapshot_at_frame_start(-17_000);
-        assert_eq!(snapshot.frame_start_us, -17_000);
-        assert_eq!(snapshot.frame_counter, 1);
-        assert_eq!(
-            (snapshot.control.start_us, snapshot.control.deadline_us),
-            (-1000, 500)
-        );
-        let window = TxWindow::capture(
-            snapshot,
-            ActorCallback::Control {
-                frame: snapshot.frame_counter,
-            },
-            0,
-        )
-        .unwrap();
-        let mapping = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(0),
-            TimingTime::new(-2000),
-        );
-        // 29 bytes need 389 physical us; the remaining 500 physical us fit.
-        assert_eq!(
-            window.deadline_for_clock(snapshot, 2000, 29, mapping),
-            Some(2500),
-        );
-        assert_eq!(window.deadline(snapshot, 2000, 29), None);
-
-        let snapshot = snapshot_at_frame_start(0);
-        let window = TxWindow::Control(snapshot.control);
-        let mapping = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(0),
-            TimingTime::new(10),
-        );
-        assert_eq!(
-            window.deadline_for_clock(snapshot, 17_000, 29, mapping),
-            Some(17_490),
-        );
-        assert_eq!(window.deadline(snapshot, 17_000, 29), Some(17_500));
-        assert_eq!(
-            window.deadline_for_clock(snapshot, 17_102, 29, mapping),
-            None,
-        );
-    }
-
-    #[test]
-    fn live_dispatcher_reserves_numeric_history_for_exact_default_mapping() {
-        let initial = snapshot_at_frame_start(-17_000);
-        let window = TxWindow::Control(initial.control);
-        let default = clock_mapping(ClockProfile::Normalized);
-        assert_eq!(
-            window.deadline_for_clock(initial, 0, 29, default),
-            Some(500),
-        );
-        assert_eq!(window.deadline_for_clock(initial, -1, 0, default), None);
-        let anchored = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(1000),
-            TimingTime::new(1000),
-        );
-        assert_eq!(window.deadline_for_clock(initial, 0, 29, anchored), None);
-        // Even equal nonzero anchors reject a window beginning before the anchor.
-        let before_anchor = snapshot_at_frame_start(-15_500);
-        let window = TxWindow::Control(before_anchor.control);
-        assert_eq!(window.deadline(before_anchor, 1000, 29), Some(2000));
-        assert_eq!(
-            window.deadline_for_clock(before_anchor, 1000, 29, anchored),
-            None,
-        );
-        let after_anchor = snapshot_at_frame_start(0);
-        let window = TxWindow::Control(after_anchor.control);
-        assert_eq!(
-            window.deadline_for_clock(after_anchor, 17_000, 29, anchored),
-            Some(17_500),
-        );
-        assert_eq!(
-            window.deadline_for_clock(after_anchor, -1, 0, anchored),
-            None,
-        );
-        // Compare the production dispatcher against all original numeric cases
-        // across initial, zero-based and later frames, including late windows.
-        for snapshot in [initial, after_anchor, control_snapshot()] {
-            for window in [
-                TxWindow::Slot(snapshot.slot),
-                TxWindow::Control(snapshot.control),
-            ] {
-                let metadata = window.metadata();
-                for now in metadata.start_us - 1..=metadata.deadline_us + 1 {
-                    for packet_len in [0, 29, 200, usize::MAX] {
-                        assert_eq!(
-                            window.deadline_for_clock(snapshot, now, packet_len, default),
-                            window.deadline(snapshot, now, packet_len),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn live_dispatcher_revalidates_metadata_generation_frame_and_time_for_both_profiles() {
+    fn live_dispatcher_revalidates_metadata_generation_frame_and_time() {
         let snapshot = control_snapshot();
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mapping = ClockMapping::new(profile, PhysicalTime::new(1000), TimingTime::new(10));
+        {
+            let mapping = ClockMapping::new(PhysicalTime::new(1000), TimingTime::new(10));
             for window in [
                 TxWindow::Slot(snapshot.slot),
                 TxWindow::Control(snapshot.control),
@@ -1700,32 +1537,6 @@ mod tests {
     }
 
     #[test]
-    fn normalized_mapped_deadlines_match_existing_slot_and_control_admission() {
-        let mapping = clock_mapping(ClockProfile::Normalized);
-        for snapshot in [snapshot_at_frame_start(0), control_snapshot()] {
-            for window in [
-                TxWindow::Slot(snapshot.slot),
-                TxWindow::Control(snapshot.control),
-            ] {
-                let metadata = window.metadata();
-                for now in (metadata.start_us - 1).max(0)..=metadata.deadline_us + 1 {
-                    for packet_len in [0, 29, 200] {
-                        assert_eq!(
-                            window.deadline_with_mapping(
-                                snapshot,
-                                PhysicalTime::new(now as u64),
-                                packet_len,
-                                mapping,
-                            ),
-                            window.deadline(snapshot, now, packet_len),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn legacy_control_window_rounds_inward_and_uses_physical_airtime() {
         let snapshot = snapshot_at_frame_start(0);
         let window = TxWindow::capture(
@@ -1741,7 +1552,7 @@ mod tests {
             (snapshot.control.start_us, snapshot.control.deadline_us),
             (16_000, 17_500)
         );
-        let mapping = clock_mapping(ClockProfile::LegacyNrfRtc10000);
+        let mapping = clock_mapping();
         let physical_window = mapping
             .convert(TimingTime::new(16_000), TimingTime::new(17_500))
             .unwrap();
@@ -1792,10 +1603,10 @@ mod tests {
     }
 
     #[test]
-    fn both_profiles_keep_slot_and_control_airtime_costs_in_physical_us() {
+    fn mapped_clock_keeps_slot_and_control_airtime_costs_in_physical_us() {
         let snapshot = control_snapshot();
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mapping = clock_mapping(profile);
+        {
+            let mapping = clock_mapping();
             for window in [
                 TxWindow::Slot(snapshot.slot),
                 TxWindow::Control(snapshot.control),
@@ -1860,8 +1671,8 @@ mod tests {
     #[test]
     fn mapped_admission_revalidates_authoritative_metadata_and_existing_state_rules() {
         let snapshot = control_snapshot();
-        for profile in [ClockProfile::Normalized, ClockProfile::LegacyNrfRtc10000] {
-            let mapping = clock_mapping(profile);
+        {
+            let mapping = clock_mapping();
             for window in [
                 TxWindow::Slot(snapshot.slot),
                 TxWindow::Control(snapshot.control),
@@ -1954,28 +1765,15 @@ mod tests {
         assert_eq!(window.deadline(snapshot, 0, 29), Some(500));
         assert_eq!(window.deadline(snapshot, -1, 0), None);
         assert_eq!(
-            window.deadline_with_mapping(
-                snapshot,
-                PhysicalTime::new(0),
-                29,
-                clock_mapping(ClockProfile::Normalized),
-            ),
+            window.deadline_with_mapping(snapshot, PhysicalTime::new(0), 29, clock_mapping(),),
             None,
         );
-        let mapping = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(0),
-            TimingTime::new(-2000),
-        );
+        let mapping = ClockMapping::new(PhysicalTime::new(0), TimingTime::new(-2000));
         assert_eq!(
-            window.deadline_with_mapping(snapshot, PhysicalTime::new(2000), 29, mapping),
-            Some(2500),
+            window.deadline_with_mapping(snapshot, PhysicalTime::new(1832), 29, mapping),
+            Some(2288),
         );
-        let later_anchor = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(2000),
-            TimingTime::new(-500),
-        );
+        let later_anchor = ClockMapping::new(PhysicalTime::new(2000), TimingTime::new(-500));
         assert_eq!(
             window.deadline_with_mapping(snapshot, PhysicalTime::new(2000), 0, later_anchor),
             None,
@@ -2002,7 +1800,7 @@ mod tests {
                 empty_snapshot,
                 PhysicalTime::new(1),
                 0,
-                clock_mapping(ClockProfile::LegacyNrfRtc10000),
+                clock_mapping(),
             ),
             None,
         );
@@ -2013,11 +1811,7 @@ mod tests {
             u64::MAX - 1000,
             u64::MAX,
         ] {
-            let mapping = ClockMapping::new(
-                ClockProfile::Normalized,
-                PhysicalTime::new(anchor),
-                TimingTime::new(16_000),
-            );
+            let mapping = ClockMapping::new(PhysicalTime::new(anchor), TimingTime::new(16_000));
             assert_eq!(
                 TxWindow::Control(snapshot.control).deadline_with_mapping(
                     snapshot,
@@ -2120,7 +1914,9 @@ mod tests {
         let mut rpc = State::inactive();
         rpc.initialize().unwrap();
         let ticket = rpc
-            .reserve(Request::Status(nrf_embassy::runtime::Membership::default()))
+            .reserve(Request::Status(
+                openhelmet_protocol::runtime::Membership::default(),
+            ))
             .unwrap();
         let mut now = 36_000;
         let mut physical_attempts = 0;
@@ -2134,7 +1930,7 @@ mod tests {
                         Poll::Pending
                     } else {
                         let (claimed, request) = rpc.claim().unwrap();
-                        let result = request.apply(&mut nrf_embassy::bridge::Bridge::new());
+                        let result = request.apply(&mut openhelmet_protocol::bridge::Bridge::new());
                         rpc.complete(claimed, result).unwrap();
                         assert_eq!(rpc.take_result(ticket).unwrap(), Some(result));
                         Poll::Ready(())
@@ -2155,7 +1951,7 @@ mod tests {
     #[test]
     fn capability_requires_all_three_software_boundaries() {
         let mut capability = Capability::default();
-        let mut bridge = nrf_embassy::bridge::Bridge::new();
+        let mut bridge = openhelmet_protocol::bridge::Bridge::new();
         let input = *bridge.prepare().bytes();
         assert!(!capability.ready());
         capability.gate_published();
@@ -2163,7 +1959,7 @@ mod tests {
         assert!(!capability.ready());
         let masked = status_tx(&input, capability.ready());
         assert_eq!(
-            &openhelmet_wire::bridge::decode(&masked, nrf_embassy::bridge::MAX_PAYLOAD)
+            &openhelmet_wire::bridge::decode(&masked, openhelmet_protocol::bridge::MAX_PAYLOAD)
                 .unwrap()
                 .payload[7..10],
             &[0, 0, 0]
@@ -2172,7 +1968,7 @@ mod tests {
         assert!(capability.ready());
         let ready = status_tx(&input, capability.ready());
         assert_eq!(
-            &openhelmet_wire::bridge::decode(&ready, nrf_embassy::bridge::MAX_PAYLOAD)
+            &openhelmet_wire::bridge::decode(&ready, openhelmet_protocol::bridge::MAX_PAYLOAD)
                 .unwrap()
                 .payload[7..10],
             &[0xa5, 2, 20]
@@ -2201,7 +1997,7 @@ mod tests {
     #[test]
     fn actual_output_requests_preserve_results_and_bridge_mutations() {
         use crate::bridge_rpc::State;
-        use nrf_embassy::{
+        use openhelmet_protocol::{
             bridge::Bridge,
             runtime::{Command, CommandKind, Membership},
         };

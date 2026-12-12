@@ -6,8 +6,8 @@
 // bounded_air_deadline function (lines 136..144, trailing LF) SHA-256:
 // 8319725733784f50b073ecec4008895887ef92b50bb4c52c7ca4cf7f78394c92
 use crate::actor_policy::ActorCallback;
-use crate::timing_clock::{ClockMapping, ClockProfile, PhysicalTime, TimingTime};
-use nrf_embassy::tdma::{Snapshot, WorkMetadata};
+use crate::timing_clock::{ClockMapping, PhysicalTime, TimingTime};
+use openhelmet_protocol::tdma::{Snapshot, WorkMetadata};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxWindow {
@@ -58,9 +58,6 @@ impl TxWindow {
         bounded_air_deadline(now, self.metadata().deadline_us, packet_len)
     }
 
-    /// Live admission preserves original numeric behavior only for the exact
-    /// default Normalized mapping anchored at physical zero and timing zero.
-    /// All other mappings retain checked conversion and before-anchor rejection.
     pub fn deadline_for_clock(
         self,
         snapshot: Snapshot,
@@ -68,21 +65,12 @@ impl TxWindow {
         packet_len: usize,
         mapping: ClockMapping,
     ) -> Option<u64> {
-        const DEFAULT_MAPPING: ClockMapping = ClockMapping::new(
-            ClockProfile::Normalized,
-            PhysicalTime::new(0),
-            TimingTime::new(0),
-        );
-        if mapping == DEFAULT_MAPPING {
-            self.deadline(snapshot, physical_now, packet_len)
-        } else {
-            self.deadline_with_mapping(
-                snapshot,
-                PhysicalTime::new(u64::try_from(physical_now).ok()?),
-                packet_len,
-                mapping,
-            )
-        }
+        self.deadline_with_mapping(
+            snapshot,
+            PhysicalTime::new(u64::try_from(physical_now).ok()?),
+            packet_len,
+            mapping,
+        )
     }
 
     /// Mapped admission. Metadata stays in timing units; the
