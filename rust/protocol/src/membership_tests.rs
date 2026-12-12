@@ -512,7 +512,9 @@ fn run_op(r: &mut Runtime, p: &mut Simulation, op: Op) {
         15 => Some(Input::CoordinatorTimeout),
         16 => r.timers[usize::from(x[1] % 2)].map(Input::Timer),
         17 => {
-            r.mesh_log(format_args!("fixture {}/{}", 255u8, -7i8), p);
+            crate::test_support::finish(
+                r.mesh_log_impl(format_args!("fixture {}/{}", 255u8, -7i8), p),
+            );
             None
         }
         18 => {
@@ -564,7 +566,8 @@ fn run_op(r: &mut Runtime, p: &mut Simulation, op: Op) {
         }
         _ => panic!("unknown fixture"),
     };
-    let result = input.is_some_and(|i| r.membership_handle(i, p).unwrap());
+    let result = input
+        .is_some_and(|i| crate::test_support::finish(r.membership_handle_async(i, p)).unwrap());
     p.bytes.extend([b'R', result as u8]);
     snapshot(&mut p.bytes, r);
     let s = r.membership_snapshot();
@@ -940,7 +943,10 @@ fn ack_requires_target_and_term_and_retires_join_timer_on_activation() {
     assert!(peer.announced);
     let before = r.membership;
     let effects = p.bytes.len();
-    assert!(!r.membership_handle(Input::Timer(stale), &mut p).unwrap());
+    assert!(
+        !crate::test_support::finish(r.membership_handle_async(Input::Timer(stale), &mut p))
+            .unwrap()
+    );
     assert_eq!(r.membership, before);
     assert_eq!(p.bytes.len(), effects);
 }
@@ -1016,7 +1022,7 @@ fn membership_rejects_undefined_arithmetic_and_short_backing_storage_only() {
     r.session.peers[0].node_id = 2;
     r.session.peers[0].last_seen_ms = i64::MIN;
     assert_eq!(
-        r.membership_handle(Input::CheckPeerTimeouts, &mut p),
+        crate::test_support::finish(r.membership_handle_async(Input::CheckPeerTimeouts, &mut p)),
         Err(crate::protocol_membership::Error::UndefinedArithmetic)
     );
     let op = join(remote(2), 2, 0, 0);
@@ -1032,24 +1038,24 @@ fn membership_rejects_undefined_arithmetic_and_short_backing_storage_only() {
         payload_len: wire::JoinV3::SIZE as u16,
     };
     assert_eq!(
-        r.membership_handle(
+        crate::test_support::finish(r.membership_handle_async(
             Input::Packet {
                 header: h,
                 payload: &[]
             },
             &mut p
-        ),
+        )),
         Err(crate::protocol_membership::Error::ShortPayload)
     );
     r.membership.slot_index = -1;
     assert_eq!(
-        r.membership_handle(
+        crate::test_support::finish(r.membership_handle_async(
             Input::Packet {
                 header: h,
                 payload: &op.0[36..36 + wire::JoinV3::SIZE]
             },
             &mut p
-        ),
+        )),
         Ok(true)
     );
     // Target mismatch returned before the shift. Matching leader reaches C UB.
@@ -1058,13 +1064,13 @@ fn membership_rejects_undefined_arithmetic_and_short_backing_storage_only() {
         address: local().address,
     };
     assert_eq!(
-        r.membership_handle(
+        crate::test_support::finish(r.membership_handle_async(
             Input::Packet {
                 header: h,
                 payload: &op.0[36..36 + wire::JoinV3::SIZE]
             },
             &mut p
-        ),
+        )),
         Err(crate::protocol_membership::Error::UndefinedArithmetic)
     );
 }
@@ -1073,7 +1079,9 @@ fn membership_rejects_undefined_arithmetic_and_short_backing_storage_only() {
 fn membership_reset_preserves_kernel_ownership_and_rejects_missing_backend() {
     let mut r = Runtime::default();
     assert_eq!(
-        r.membership_handle(Input::ScanWork, &mut crate::platform::NotIntegrated),
+        crate::test_support::finish(
+            r.membership_handle_async(Input::ScanWork, &mut crate::platform::NotIntegrated)
+        ),
         Err(crate::protocol_membership::Error::NotIntegrated)
     );
     let mut p = Simulation {
@@ -1103,7 +1111,7 @@ fn membership_reset_preserves_kernel_ownership_and_rejects_missing_backend() {
     let membership = r.membership;
     let pending = r.pending;
     let audio = r.audio_state.boundary;
-    r.membership_handle(Input::ResetSession, &mut p).unwrap();
+    crate::test_support::finish(r.membership_handle_async(Input::ResetSession, &mut p)).unwrap();
     assert_eq!(r.pending, pending);
     assert!(r.status_pending);
     assert_eq!(r.audio_state.boundary, audio);

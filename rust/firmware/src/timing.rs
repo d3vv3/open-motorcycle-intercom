@@ -1769,7 +1769,7 @@ mod tests {
                 generation: 1,
                 talk_channel: 0,
             };
-            runtime.handle(Event::Command(command), &mut io);
+            crate::test_support::finish(runtime.handle_async(Event::Command(command), &mut io));
             // handle only enqueues STOP: the runtime and due TDMA are still live.
             assert_ne!(runtime.snapshot().membership.state, State::Idle);
             assert!(io.engine.snapshot().running);

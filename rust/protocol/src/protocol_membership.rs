@@ -305,37 +305,29 @@ impl Runtime {
         };
         self.protocol.term = s.term;
     }
-    async fn membership_output_impl<const ASYNC_SEND: bool>(
+    async fn membership_output_impl(
         &mut self,
         p: &mut impl MembershipPlatform,
         output: MembershipOutput,
     ) -> bool {
-        if ASYNC_SEND {
-            p.membership_output_async(output).await
-        } else {
-            self.me(p, output.into())
-        }
+        p.membership_output_async(output).await
     }
-    fn me(&mut self, p: &mut impl MembershipPlatform, e: MembershipEffect) -> bool {
+    pub(crate) fn me(&mut self, p: &mut impl MembershipPlatform, e: MembershipEffect) -> bool {
         p.dispatch_membership(e, self)
     }
-    async fn membership_status_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        count: u8,
-        p: &mut impl MembershipPlatform,
-    ) {
+    async fn membership_status_impl(&mut self, count: u8, p: &mut impl MembershipPlatform) {
         let mut m = self.membership;
         m.peer_count = count;
-        self.membership_output_impl::<ASYNC_SEND>(p, MembershipOutput::Status(m))
+        self.membership_output_impl(p, MembershipOutput::Status(m))
             .await;
     }
-    async fn membership_event_impl<const ASYNC_SEND: bool>(
+    async fn membership_event_impl(
         &mut self,
         id: u8,
         node: Option<u8>,
         p: &mut impl MembershipPlatform,
     ) {
-        self.membership_output_impl::<ASYNC_SEND>(p, MembershipOutput::Event { id, node })
+        self.membership_output_impl(p, MembershipOutput::Event { id, node })
             .await;
     }
     fn membership_cancel(&mut self, timer: Timer, p: &mut impl MembershipPlatform) {
@@ -353,7 +345,11 @@ impl Runtime {
             },
         );
     }
-    fn reset_session_data(&mut self, clear_bitmaps: bool, p: &mut impl MembershipPlatform) {
+    pub(crate) fn reset_session_data(
+        &mut self,
+        clear_bitmaps: bool,
+        p: &mut impl MembershipPlatform,
+    ) {
         self.me(p, MembershipEffect::AdaptiveReset);
         self.session.peers.fill(Peer::default());
         mesh_core::dedupe_reset(Some(&mut self.dedupe));
@@ -394,20 +390,6 @@ impl Runtime {
         input: Input<'_>,
         p: &mut impl MembershipPlatform,
     ) -> Result<bool, Error> {
-        self.membership_handle_impl::<true>(input, p).await
-    }
-    pub fn membership_handle(
-        &mut self,
-        input: Input<'_>,
-        p: &mut impl MembershipPlatform,
-    ) -> Result<bool, Error> {
-        crate::corefuture::ready(self.membership_handle_impl::<false>(input, p))
-    }
-    pub(crate) async fn membership_handle_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        input: Input<'_>,
-        p: &mut impl MembershipPlatform,
-    ) -> Result<bool, Error> {
         if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
             return Err(Error::NotIntegrated);
         }
@@ -417,8 +399,7 @@ impl Runtime {
             }
             Input::ResetSession => self.reset_session_data(true, p),
             Input::UpdateLastSeen { node, rssi } => {
-                self.update_peer_last_seen_impl::<ASYNC_SEND>(node, rssi, p)
-                    .await
+                self.update_peer_last_seen_impl(node, rssi, p).await
             }
             Input::NotePresence(node) => self.note_peer_presence(node, p),
             Input::Discover(leader) => self.membership_discover(leader, p),
@@ -427,7 +408,7 @@ impl Runtime {
                 term,
                 identity,
             } => {
-                self.membership_change_leader_impl::<ASYNC_SEND>(false, leader, term, identity, p)
+                self.membership_change_leader_impl(false, leader, term, identity, p)
                     .await
             }
             Input::Rejoin {
@@ -435,30 +416,19 @@ impl Runtime {
                 term,
                 identity,
             } => {
-                self.membership_change_leader_impl::<ASYNC_SEND>(true, leader, term, identity, p)
+                self.membership_change_leader_impl(true, leader, term, identity, p)
                     .await
             }
             Input::Packet { header, payload } => {
                 return self
-                    .membership_process_rx_packet_impl::<ASYNC_SEND>(header, payload, p)
+                    .membership_process_rx_packet_impl(header, payload, p)
                     .await
             }
-            Input::ScanWork => {
-                self.membership_scan_work_handler_impl::<ASYNC_SEND>(p)
-                    .await
-            }
-            Input::JoinWork => {
-                self.membership_join_work_handler_impl::<ASYNC_SEND>(p)
-                    .await
-            }
-            Input::CheckPeerTimeouts => {
-                self.membership_check_peer_timeouts_impl::<ASYNC_SEND>(p)
-                    .await?
-            }
+            Input::ScanWork => self.membership_scan_work_handler_impl(p).await,
+            Input::JoinWork => self.membership_join_work_handler_impl(p).await,
+            Input::CheckPeerTimeouts => self.membership_check_peer_timeouts_impl(p).await?,
             Input::CoordinatorTimeout => {
-                return Ok(self
-                    .membership_handle_coordinator_timeout_impl::<ASYNC_SEND>(p)
-                    .await)
+                return Ok(self.membership_handle_coordinator_timeout_impl(p).await)
             }
             Input::Timer(token) => {
                 let i = token.timer as usize;
@@ -471,21 +441,15 @@ impl Runtime {
                 }
                 self.timers[i] = None;
                 match token.timer {
-                    Timer::Scan => {
-                        self.membership_scan_work_handler_impl::<ASYNC_SEND>(p)
-                            .await
-                    }
-                    Timer::Join => {
-                        self.membership_join_work_handler_impl::<ASYNC_SEND>(p)
-                            .await
-                    }
+                    Timer::Scan => self.membership_scan_work_handler_impl(p).await,
+                    Timer::Join => self.membership_join_work_handler_impl(p).await,
                     Timer::Status => {}
                 }
             }
         }
         Ok(false)
     }
-    pub(crate) async fn update_peer_last_seen_impl<const ASYNC_SEND: bool>(
+    pub(crate) async fn update_peer_last_seen_impl(
         &mut self,
         node: u8,
         rssi: i8,
@@ -503,10 +467,9 @@ impl Runtime {
                 self.me(p, MembershipEffect::ResetTracker(node));
                 self.session.peers[i].announced = true;
                 self.membership.peer_count = self.membership.peer_count.wrapping_add(1);
-                self.membership_status_impl::<ASYNC_SEND>(self.membership_bridge_peer_count(), p)
+                self.membership_status_impl(self.membership_bridge_peer_count(), p)
                     .await;
-                self.membership_event_impl::<ASYNC_SEND>(2, Some(node), p)
-                    .await;
+                self.membership_event_impl(2, Some(node), p).await;
                 self.me(p, MembershipEffect::SlotMap);
             }
         }
@@ -531,7 +494,7 @@ impl Runtime {
         self.membership_cancel(Timer::Scan, p);
         self.schedule(Timer::Join, 0, p);
     }
-    async fn membership_change_leader_impl<const ASYNC_SEND: bool>(
+    async fn membership_change_leader_impl(
         &mut self,
         rejoin: bool,
         leader: u8,
@@ -569,13 +532,13 @@ impl Runtime {
         self.protocol.leader_identity = identity;
         self.protocol.join_attempts = 0;
         if rejoin {
-            self.membership_event_impl::<ASYNC_SEND>(5, None, p).await;
+            self.membership_event_impl(5, None, p).await;
         }
-        self.membership_status_impl::<ASYNC_SEND>(if rejoin { 255 } else { 0 }, p)
+        self.membership_status_impl(if rejoin { 255 } else { 0 }, p)
             .await;
         self.schedule(Timer::Join, 0, p);
     }
-    async fn process_join_impl<const ASYNC_SEND: bool>(
+    async fn process_join_impl(
         &mut self,
         h: Header,
         payload: &[u8],
@@ -694,10 +657,9 @@ impl Runtime {
         }
         self.me(p, MembershipEffect::ResetTracker(id));
         if new_member {
-            self.membership_status_impl::<ASYNC_SEND>(self.membership.peer_count, p)
+            self.membership_status_impl(self.membership.peer_count, p)
                 .await;
-            self.membership_event_impl::<ASYNC_SEND>(2, Some(id), p)
-                .await;
+            self.membership_event_impl(2, Some(id), p).await;
         }
         self.adaptive_members(p);
         self.me(
@@ -711,7 +673,7 @@ impl Runtime {
         self.me(p, MembershipEffect::SlotMap);
         Ok(())
     }
-    async fn process_join_ack_impl<const ASYNC_SEND: bool>(
+    async fn process_join_ack_impl(
         &mut self,
         h: Header,
         payload: &[u8],
@@ -782,11 +744,11 @@ impl Runtime {
         }
         self.protocol.last_sync_time = p.uptime_ms() as u32;
         self.schedule(Timer::Status, 1000, p);
-        self.membership_status_impl::<ASYNC_SEND>(255, p).await;
-        self.membership_event_impl::<ASYNC_SEND>(1, None, p).await;
+        self.membership_status_impl(255, p).await;
+        self.membership_event_impl(1, None, p).await;
         Ok(())
     }
-    async fn process_leave_impl<const ASYNC_SEND: bool>(
+    async fn process_leave_impl(
         &mut self,
         h: Header,
         payload: &[u8],
@@ -835,9 +797,9 @@ impl Runtime {
             mesh_core::dedupe_purge_node(Some(&mut self.dedupe), result.affected_node_id);
             self.me(p, MembershipEffect::ResetTracker(result.affected_node_id));
             if result.effects & pure::EFFECT_REPORT_PEER_LEFT != 0 {
-                self.membership_status_impl::<ASYNC_SEND>(self.membership_bridge_peer_count(), p)
+                self.membership_status_impl(self.membership_bridge_peer_count(), p)
                     .await;
-                self.membership_event_impl::<ASYNC_SEND>(3, Some(result.affected_node_id), p)
+                self.membership_event_impl(3, Some(result.affected_node_id), p)
                     .await;
             }
         }
@@ -846,7 +808,7 @@ impl Runtime {
         }
         Ok(())
     }
-    async fn membership_process_rx_packet_impl<const ASYNC_SEND: bool>(
+    async fn membership_process_rx_packet_impl(
         &mut self,
         h: Header,
         payload: &[u8],
@@ -854,21 +816,15 @@ impl Runtime {
     ) -> Result<bool, Error> {
         // Header version, RSSI and RF timestamp are intentionally not checked in C.
         match h.packet_type {
-            15 => self.process_join_impl::<ASYNC_SEND>(h, payload, p).await?,
-            16 => {
-                self.process_join_ack_impl::<ASYNC_SEND>(h, payload, p)
-                    .await?
-            }
-            4 => self.process_leave_impl::<ASYNC_SEND>(h, payload, p).await?,
+            15 => self.process_join_impl(h, payload, p).await?,
+            16 => self.process_join_ack_impl(h, payload, p).await?,
+            4 => self.process_leave_impl(h, payload, p).await?,
             2 | 3 | 5 | 6 | 7 | 8 | 11 | 12 | 17 => {}
             _ => return Ok(false),
         }
         Ok(true)
     }
-    async fn membership_scan_work_handler_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        p: &mut impl MembershipPlatform,
-    ) {
+    async fn membership_scan_work_handler_impl(&mut self, p: &mut impl MembershipPlatform) {
         if self.membership.state != State::Scanning {
             return;
         }
@@ -910,16 +866,12 @@ impl Runtime {
         );
         self.me(p, MembershipEffect::ClockSource(true));
         self.schedule(Timer::Status, 1000, p);
-        self.membership_status_impl::<ASYNC_SEND>(self.membership_bridge_peer_count(), p)
+        self.membership_status_impl(self.membership_bridge_peer_count(), p)
             .await;
-        self.membership_event_impl::<ASYNC_SEND>(4, None, p).await;
-        self.membership_event_impl::<ASYNC_SEND>(1, None, p).await;
+        self.membership_event_impl(4, None, p).await;
+        self.membership_event_impl(1, None, p).await;
     }
-    #[cfg(test)]
-    pub(crate) fn mesh_log(&mut self, args: fmt::Arguments<'_>, p: &mut impl MembershipPlatform) {
-        crate::corefuture::ready(self.mesh_log_impl::<false>(args, p))
-    }
-    pub(crate) async fn mesh_log_impl<const ASYNC_SEND: bool>(
+    pub(crate) async fn mesh_log_impl(
         &mut self,
         args: fmt::Arguments<'_>,
         p: &mut impl MembershipPlatform,
@@ -942,7 +894,7 @@ impl Runtime {
         };
         let _ = buf.write_fmt(args);
         if buf.len > 0 && self.me(p, MembershipEffect::LogInitialized) {
-            self.membership_output_impl::<ASYNC_SEND>(
+            self.membership_output_impl(
                 p,
                 MembershipOutput::Log {
                     bytes: buf.bytes,
@@ -952,28 +904,21 @@ impl Runtime {
             .await;
         }
     }
-    async fn membership_join_work_handler_impl<const ASYNC_SEND: bool>(
-        &mut self,
-        p: &mut impl MembershipPlatform,
-    ) {
+    async fn membership_join_work_handler_impl(&mut self, p: &mut impl MembershipPlatform) {
         if self.membership.state != State::Joining {
             return;
         }
         if self.protocol.join_attempts < 10 {
-            if ASYNC_SEND {
-                p.dispatch_membership_async(MembershipEffect::JoinRequest, self)
-                    .await;
-            } else {
-                self.me(p, MembershipEffect::JoinRequest);
-            }
+            p.dispatch_membership_async(MembershipEffect::JoinRequest, self)
+                .await;
             self.protocol.join_attempts += 1;
             let attempts = self.protocol.join_attempts;
-            self.mesh_log_impl::<ASYNC_SEND>(format_args!("MESH: JOIN attempt {attempts}/10"), p)
+            self.mesh_log_impl(format_args!("MESH: JOIN attempt {attempts}/10"), p)
                 .await;
             self.schedule(Timer::Join, 500, p);
         } else {
             let delay = self.membership_scan_timeout_ms();
-            self.mesh_log_impl::<ASYNC_SEND>(
+            self.mesh_log_impl(
                 format_args!("MESH: JOIN timeout, rescanning for {delay} ms"),
                 p,
             )
@@ -984,12 +929,12 @@ impl Runtime {
             self.membership.slot_index = -1;
             self.membership.coordinator_id = 0;
             self.me(p, MembershipEffect::ResetTrackers);
-            self.membership_status_impl::<ASYNC_SEND>(self.membership_bridge_peer_count(), p)
+            self.membership_status_impl(self.membership_bridge_peer_count(), p)
                 .await;
             self.schedule(Timer::Scan, delay, p);
         }
     }
-    async fn membership_check_peer_timeouts_impl<const ASYNC_SEND: bool>(
+    async fn membership_check_peer_timeouts_impl(
         &mut self,
         p: &mut impl MembershipPlatform,
     ) -> Result<(), Error> {
@@ -1024,8 +969,7 @@ impl Runtime {
                 }
                 changed = true;
                 if peer.announced {
-                    self.membership_event_impl::<ASYNC_SEND>(3, Some(peer.node_id), p)
-                        .await;
+                    self.membership_event_impl(3, Some(peer.node_id), p).await;
                 }
             }
         }
@@ -1035,7 +979,7 @@ impl Runtime {
         }
         Ok(())
     }
-    async fn membership_handle_coordinator_timeout_impl<const ASYNC_SEND: bool>(
+    async fn membership_handle_coordinator_timeout_impl(
         &mut self,
         p: &mut impl MembershipPlatform,
     ) -> bool {
@@ -1044,10 +988,8 @@ impl Runtime {
         {
             return false;
         }
-        if ASYNC_SEND {
-            p.prepare_ingress_boundary(self.ingress_admission_gate());
-        }
-        self.mesh_log_impl::<ASYNC_SEND>(format_args!("MESH: Coordinator lost, rescanning"), p)
+        p.prepare_ingress_boundary(self.ingress_admission_gate());
+        self.mesh_log_impl(format_args!("MESH: Coordinator lost, rescanning"), p)
             .await;
         self.me(
             p,
@@ -1056,7 +998,7 @@ impl Runtime {
                 purge: false,
             },
         );
-        self.membership_event_impl::<ASYNC_SEND>(5, None, p).await;
+        self.membership_event_impl(5, None, p).await;
         self.me(p, MembershipEffect::TdmaStop);
         self.reset_session_data(true, p);
         self.membership.state = State::Scanning;
@@ -1064,7 +1006,7 @@ impl Runtime {
         self.membership.node_id = 0;
         self.membership.slot_index = -1;
         self.membership.coordinator_id = 0;
-        self.membership_status_impl::<ASYNC_SEND>(self.membership_bridge_peer_count(), p)
+        self.membership_status_impl(self.membership_bridge_peer_count(), p)
             .await;
         self.schedule(Timer::Scan, self.membership_scan_timeout_ms(), p);
         true

@@ -842,33 +842,9 @@ impl Runtime {
     }
     /// Direct audio RX, after outer RX has supplied readable header/backing bytes.
     /// Deliberately does not invent version/channel/outer-length validation here.
-    pub fn audio_process_rx_packet(
-        &mut self,
-        data: &[u8],
-        rssi: i8,
-        received_us: i64,
-        p: &mut impl AdaptivePlatform,
-    ) -> Result<bool, Error> {
-        crate::corefuture::ready(self.audio_process_rx_packet_impl::<false>(
-            data,
-            rssi,
-            received_us,
-            p,
-        ))
-    }
     /// Await presence outputs before actual BridgeDeliver IO. Cancellation keeps
     /// prior RX state; no delivery result, relay enqueue, rollback or replay is synthesized.
     pub async fn audio_process_rx_packet_async(
-        &mut self,
-        data: &[u8],
-        rssi: i8,
-        received_us: i64,
-        p: &mut impl AdaptivePlatform,
-    ) -> Result<bool, Error> {
-        self.audio_process_rx_packet_impl::<true>(data, rssi, received_us, p)
-            .await
-    }
-    pub(crate) async fn audio_process_rx_packet_impl<const ASYNC_DELIVER: bool>(
         &mut self,
         data: &[u8],
         rssi: i8,
@@ -933,8 +909,7 @@ impl Runtime {
         self.audio_state.counters.bundle_max_bytes =
             self.audio_state.counters.bundle_max_bytes.max(len as u32);
         if flags & 2 == 0 {
-            self.update_peer_last_seen_impl::<ASYNC_DELIVER>(id, rssi, p)
-                .await;
+            self.update_peer_last_seen_impl(id, rssi, p).await;
         } else {
             self.note_peer_presence(id, p);
         }
@@ -953,11 +928,7 @@ impl Runtime {
                 source: id,
                 bundle: &delivery[..len],
             };
-            let result = if ASYNC_DELIVER {
-                p.audio_effect_async(effect).await
-            } else {
-                p.audio_effect(effect)
-            };
+            let result = p.audio_effect_async(effect).await;
             if result == 0 {
                 inc(&mut self.audio_state.counters.audio_fwd);
                 inc(&mut self.audio_state.counters.spi_out_frames);
@@ -1037,7 +1008,7 @@ impl Runtime {
             successor_bundle.as_ref(),
         )
     }
-    async fn transmit_relay_audio_v2_impl<const ASYNC_SEND: bool>(
+    async fn transmit_relay_audio_v2_impl(
         &mut self,
         packet: &mut [u8; 209],
         len: &mut usize,
@@ -1083,17 +1054,14 @@ impl Runtime {
             inc(&mut self.audio_state.counters.bundle_late_drop);
             return ETIME;
         }
-        crate::corefuture::radio_send::<ASYNC_SEND>(
-            p,
-            RadioSend {
-                bytes: &packet[..*len],
-                pipe: 0,
-                address: [0xe7; 5],
-            },
-        )
+        p.radio_send_async(RadioSend {
+            bytes: &packet[..*len],
+            pipe: 0,
+            address: [0xe7; 5],
+        })
         .await
     }
-    async fn transmit_relay_entry_impl<const ASYNC_SEND: bool>(
+    async fn transmit_relay_entry_impl(
         &mut self,
         reserve: u32,
         p: &mut impl AdaptivePlatform,
@@ -1105,7 +1073,7 @@ impl Runtime {
         let mut prev2 = false;
         let ret = if (9..=209).contains(&len) && queued.data[1] == 13 {
             packet[..len].copy_from_slice(&queued.data[..len]);
-            self.transmit_relay_audio_v2_impl::<ASYNC_SEND>(
+            self.transmit_relay_audio_v2_impl(
                 &mut packet,
                 &mut len,
                 &mut prev1,
@@ -1134,7 +1102,7 @@ impl Runtime {
         self.session.relay_tail = (self.session.relay_tail + 1) % 16;
         ret == 0
     }
-    async fn transmit_local_entry_impl<const ASYNC_SEND: bool>(
+    async fn transmit_local_entry_impl(
         &mut self,
         entry: &AudioEntry,
         flags: u8,
@@ -1195,7 +1163,7 @@ impl Runtime {
                     let seq = self.protocol.tx_seq;
                     self.protocol.tx_seq = seq.wrapping_add(1);
                     let result = self
-                        .tx_send_packet_ex_classified_impl::<ASYNC_SEND>(
+                        .tx_send_packet_ex_classified_impl(
                             13,
                             &data[..len],
                             2,
@@ -1255,19 +1223,7 @@ impl Runtime {
             });
         }
     }
-    pub fn audio_slot_tx_handler(&mut self, _slot: u8, _frame: u32, p: &mut impl AdaptivePlatform) {
-        crate::corefuture::ready(self.audio_slot_tx_handler_impl::<false>(_slot, _frame, p))
-    }
     pub async fn audio_slot_tx_handler_async(
-        &mut self,
-        slot: u8,
-        frame: u32,
-        p: &mut impl AdaptivePlatform,
-    ) {
-        self.audio_slot_tx_handler_impl::<true>(slot, frame, p)
-            .await
-    }
-    async fn audio_slot_tx_handler_impl<const ASYNC_SEND: bool>(
         &mut self,
         _slot: u8,
         _frame: u32,
@@ -1305,29 +1261,23 @@ impl Runtime {
             let relay_first = self.audio_state.relay_contention_turn;
             self.audio_state.relay_contention_turn = !relay_first;
             if relay_first {
-                self.transmit_relay_entry_impl::<ASYNC_SEND>(CURRENT_ONLY_AIRTIME_US, p)
+                self.transmit_relay_entry_impl(CURRENT_ONLY_AIRTIME_US, p)
                     .await;
                 if p.audio_effect(AudioEffect::SlotRemainingUs) as u32 >= CURRENT_ONLY_AIRTIME_US {
                     let entry = self.audio_state.tx[usize::from(self.audio_state.tx_tail)];
                     let outcome = self
-                        .transmit_local_entry_impl::<ASYNC_SEND>(&entry, flags, false, 0, p)
+                        .transmit_local_entry_impl(&entry, flags, false, 0, p)
                         .await;
                     self.consume_ordinary_local_entry(outcome);
                 }
             } else {
                 let entry = self.audio_state.tx[usize::from(self.audio_state.tx_tail)];
                 let outcome = self
-                    .transmit_local_entry_impl::<ASYNC_SEND>(
-                        &entry,
-                        flags,
-                        false,
-                        CURRENT_ONLY_AIRTIME_US,
-                        p,
-                    )
+                    .transmit_local_entry_impl(&entry, flags, false, CURRENT_ONLY_AIRTIME_US, p)
                     .await;
                 self.consume_ordinary_local_entry(outcome);
                 if p.audio_effect(AudioEffect::SlotRemainingUs) as u32 >= CURRENT_ONLY_AIRTIME_US {
-                    self.transmit_relay_entry_impl::<ASYNC_SEND>(0, p).await;
+                    self.transmit_relay_entry_impl(0, p).await;
                 }
             }
             return;
@@ -1346,7 +1296,7 @@ impl Runtime {
             self.audio_state.deferred_pending = true;
             self.audio_state.deferred_seq = deferred.unwrap_or(0);
             self.audio_state.relay_contention_turn = false;
-            self.transmit_relay_entry_impl::<ASYNC_SEND>(0, p).await;
+            self.transmit_relay_entry_impl(0, p).await;
         } else if local {
             let proven = self.deferred_tail_has_proven_successor();
             self.audio_state.deferred_pending = false;
@@ -1354,7 +1304,7 @@ impl Runtime {
             if proven {
                 let entry = self.audio_state.tx[usize::from((self.audio_state.tx_tail + 1) % 16)];
                 let outcome = self
-                    .transmit_local_entry_impl::<ASYNC_SEND>(&entry, flags, true, 0, p)
+                    .transmit_local_entry_impl(&entry, flags, true, 0, p)
                     .await;
                 if outcome == LocalOutcome::Success {
                     self.consume_local_audio_entries(2, true);
@@ -1371,14 +1321,14 @@ impl Runtime {
             }
             let entry = self.audio_state.tx[usize::from(self.audio_state.tx_tail)];
             let outcome = self
-                .transmit_local_entry_impl::<ASYNC_SEND>(&entry, flags, false, 0, p)
+                .transmit_local_entry_impl(&entry, flags, false, 0, p)
                 .await;
             if relay && !self.audio_state.relay_contention_turn {
                 self.audio_state.relay_contention_turn = true;
             }
             self.consume_ordinary_local_entry(outcome);
         } else if relay {
-            self.transmit_relay_entry_impl::<ASYNC_SEND>(0, p).await;
+            self.transmit_relay_entry_impl(0, p).await;
             self.audio_state.relay_contention_turn = false;
         } else if recent {
             inc(&mut self.audio_state.counters.tx_starvation);
@@ -1599,34 +1549,7 @@ fn fit_candidates(len: usize, prev1: bool, prev2: bool, remaining: u32) -> (Opti
 
 #[cfg(test)]
 impl Runtime {
-    pub(crate) fn audio_test_transmit_probe(
-        &mut self,
-        data: &[u8],
-        packet_type: u8,
-        kind: u8,
-        reserve: u32,
-        p: &mut impl AdaptivePlatform,
-    ) -> i32 {
-        crate::corefuture::ready(self.audio_test_transmit_probe_impl::<false>(
-            data,
-            packet_type,
-            kind,
-            reserve,
-            p,
-        ))
-    }
-    pub(crate) async fn audio_test_transmit_probe_async(
-        &mut self,
-        data: &[u8],
-        packet_type: u8,
-        kind: u8,
-        reserve: u32,
-        p: &mut impl AdaptivePlatform,
-    ) -> i32 {
-        self.audio_test_transmit_probe_impl::<true>(data, packet_type, kind, reserve, p)
-            .await
-    }
-    async fn audio_test_transmit_probe_impl<const ASYNC_SEND: bool>(
+    pub async fn audio_test_transmit_probe_async(
         &mut self,
         data: &[u8],
         packet_type: u8,
@@ -1642,7 +1565,7 @@ impl Runtime {
             };
             entry.data[..data.len()].copy_from_slice(data);
             return match self
-                .transmit_local_entry_impl::<ASYNC_SEND>(&entry, 1, false, reserve, p)
+                .transmit_local_entry_impl(&entry, 1, false, reserve, p)
                 .await
             {
                 LocalOutcome::Success => 0,
@@ -1655,15 +1578,8 @@ impl Runtime {
         let mut packet = [0; 209];
         let mut len = data.len();
         packet[..len].copy_from_slice(data);
-        self.transmit_relay_audio_v2_impl::<ASYNC_SEND>(
-            &mut packet,
-            &mut len,
-            &mut false,
-            &mut false,
-            reserve,
-            p,
-        )
-        .await
+        self.transmit_relay_audio_v2_impl(&mut packet, &mut len, &mut false, &mut false, reserve, p)
+            .await
     }
     pub(crate) fn audio_test_process(
         &mut self,

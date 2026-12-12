@@ -154,7 +154,7 @@ fn run_audio(
             &mut io,
         )),
         68 => {
-            r.audio_slot_tx_handler(x[1], io.0.frame, &mut io);
+            crate::test_support::finish(r.audio_slot_tx_handler_async(x[1], io.0.frame, &mut io));
             None
         }
         69 => {
@@ -165,9 +165,13 @@ fn run_audio(
             // untouched, including legacy/unknown types and declared lengths.
             packet[..9].copy_from_slice(&x[27..36]);
             packet[9..9 + len].copy_from_slice(&x[36..36 + len]);
-            handled = r
-                .audio_process_rx_packet(&packet[..9 + len], x[2] as i8, g64(&x[232..]), &mut io)
-                .unwrap();
+            handled = crate::test_support::finish(r.audio_process_rx_packet_async(
+                &packet[..9 + len],
+                x[2] as i8,
+                g64(&x[232..]),
+                &mut io,
+            ))
+            .unwrap();
             None
         }
         70 => {
@@ -247,7 +251,9 @@ fn run_audio(
             r.audio_state.boundary.epoch = g32(&x[4..]);
             None
         }
-        87 => Some(r.audio_test_transmit_probe(data, x[1], x[2], g32(&x[226..]), &mut io)),
+        87 => Some(crate::test_support::finish(
+            r.audio_test_transmit_probe_async(data, x[1], x[2], g32(&x[226..]), &mut io),
+        )),
         88 => {
             let c = &mut r.audio_state.counters;
             c.bundle_bad = u32::MAX;

@@ -98,11 +98,25 @@ fn run_full(r: &mut Runtime, p: &mut Joint, op: JointOp) -> Option<i32> {
     let payload = &x[36..36 + usize::from(h.payload_len)];
     let mut handled = false;
     let ret = match x[0] {
-        40 => Some(r.tx_send_packet_ex(x[1], payload, x[2], x[3], x[4], x[5], &mut platform)),
-        41 => Some(r.tx_send_packet(x[1], payload, &mut platform)),
+        40 => Some(crate::test_support::finish(r.tx_send_packet_ex_async(
+            x[1],
+            payload,
+            x[2],
+            x[3],
+            x[4],
+            x[5],
+            &mut platform,
+        ))),
+        41 => Some(crate::test_support::finish(r.tx_send_packet_async(
+            x[1],
+            payload,
+            &mut platform,
+        ))),
         42 => Some(r.tx_queue_control(x[1], payload)),
         43 => Some(r.tx_queue_priority(x[1], payload)),
-        44 => Some(r.tx_send_join_request(&mut platform)),
+        44 => Some(crate::test_support::finish(
+            r.tx_send_join_request_async(&mut platform),
+        )),
         45 => Some(r.tx_send_keepalive()),
         46 => {
             let map = r.tx_slot_snapshot();
@@ -123,7 +137,9 @@ fn run_full(r: &mut Runtime, p: &mut Joint, op: JointOp) -> Option<i32> {
             None
         }
         51 => {
-            r.tx_control_handler(platform.0.frame, &mut platform);
+            crate::test_support::finish(
+                r.tx_control_handler_async(platform.0.frame, &mut platform),
+            );
             None
         }
         52 => {

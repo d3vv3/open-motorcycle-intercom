@@ -414,7 +414,7 @@ fn active() -> Runtime {
 
 fn inject_membership(runtime: &mut Runtime, state: State) {
     assert_eq!(
-        runtime.handle(
+        crate::test_support::finish(runtime.handle_async(
             Event::InjectMembership(Membership {
                 state,
                 role: Role::Participant,
@@ -423,7 +423,7 @@ fn inject_membership(runtime: &mut Runtime, state: State) {
                 ..Membership::default()
             }),
             &mut Io,
-        ),
+        )),
         0
     );
 }
@@ -661,9 +661,10 @@ fn strict_participant_loss_closes_real_transport_during_log_and_event_preserving
     assert_eq!(runtime.init(&mut FullProtocolPlatform(&mut io)), 0);
     runtime.use_external_ingress().unwrap();
     assert_eq!(runtime.start(&mut FullProtocolPlatform(&mut io)), 0);
-    runtime
-        .membership_handle(Input::Discover(1), &mut FullProtocolPlatform(&mut io))
-        .unwrap();
+    crate::test_support::finish(
+        runtime.membership_handle_async(Input::Discover(1), &mut FullProtocolPlatform(&mut io)),
+    )
+    .unwrap();
     let ack = w::JoinAckV3 {
         target: w::Identity {
             address_len: 5,
@@ -677,24 +678,23 @@ fn strict_participant_loss_closes_real_transport_during_log_and_event_preserving
     };
     let mut payload = [0; w::JoinAckV3::SIZE];
     ack.encode(&mut payload).unwrap();
-    runtime
-        .membership_handle(
-            Input::Packet {
-                header: w::Header {
-                    version: 5,
-                    packet_type: 16,
-                    src_id: 1,
-                    seq: 1,
-                    ttl: 1,
-                    flags: 0,
-                    talk_channel: 0,
-                    payload_len: payload.len() as u16,
-                },
-                payload: &payload,
+    crate::test_support::finish(runtime.membership_handle_async(
+        Input::Packet {
+            header: w::Header {
+                version: 5,
+                packet_type: 16,
+                src_id: 1,
+                seq: 1,
+                ttl: 1,
+                flags: 0,
+                talk_channel: 0,
+                payload_len: payload.len() as u16,
             },
-            &mut FullProtocolPlatform(&mut io),
-        )
-        .unwrap();
+            payload: &payload,
+        },
+        &mut FullProtocolPlatform(&mut io),
+    ))
+    .unwrap();
     assert_eq!(runtime.snapshot().membership.role, Role::Participant);
     runtime.audio_set_local_enabled(true, &mut FullProtocolPlatform(&mut io));
     let gate = runtime.ingress_admission_gate();

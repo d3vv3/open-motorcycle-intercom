@@ -759,26 +759,28 @@ fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
     let mut result = false;
     match x[0] {
         4 => {
-            r.membership_handle(Input::BindWork, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::BindWork, p)).unwrap();
         }
         5 => {
-            r.membership_handle(Input::ResetSession, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::ResetSession, p)).unwrap();
         }
         6 => {
-            r.membership_handle(
+            crate::test_support::finish(r.membership_handle_async(
                 Input::UpdateLastSeen {
                     node: x[1],
                     rssi: x[2] as i8,
                 },
                 p,
-            )
+            ))
             .unwrap();
         }
         7 => {
-            r.membership_handle(Input::NotePresence(x[1]), p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::NotePresence(x[1]), p))
+                .unwrap();
         }
         8 => {
-            r.membership_handle(Input::Discover(x[1]), p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::Discover(x[1]), p))
+                .unwrap();
         }
         9 | 10 => {
             let id = IdentityValue {
@@ -798,36 +800,43 @@ fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
                     identity: id,
                 }
             };
-            r.membership_handle(input, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(input, p)).unwrap();
         }
         11 => {
             let h = header(&x);
-            result = r
-                .membership_handle(
-                    Input::Packet {
-                        header: h,
-                        payload: &x[36..36 + usize::from(h.payload_len)],
-                    },
-                    p,
-                )
-                .unwrap();
+            result = crate::test_support::finish(r.membership_handle_async(
+                Input::Packet {
+                    header: h,
+                    payload: &x[36..36 + usize::from(h.payload_len)],
+                },
+                p,
+            ))
+            .unwrap();
         }
         12 => {
-            r.membership_handle(Input::ScanWork, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::ScanWork, p)).unwrap();
         }
         13 => {
-            r.membership_handle(Input::JoinWork, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::JoinWork, p)).unwrap();
         }
         14 => {
-            r.membership_handle(Input::CheckPeerTimeouts, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::CheckPeerTimeouts, p))
+                .unwrap();
         }
-        15 => result = r.membership_handle(Input::CoordinatorTimeout, p).unwrap(),
+        15 => {
+            result =
+                crate::test_support::finish(r.membership_handle_async(Input::CoordinatorTimeout, p))
+                    .unwrap()
+        }
         16 => {
             if let Some(token) = r.timers[usize::from(x[1] % 2)] {
-                r.membership_handle(Input::Timer(token), p).unwrap();
+                crate::test_support::finish(r.membership_handle_async(Input::Timer(token), p))
+                    .unwrap();
             }
         }
-        17 => r.mesh_log(format_args!("fixture {}/{}", 255u8, -7i8), p),
+        17 => crate::test_support::finish(
+            r.mesh_log_impl(format_args!("fixture {}/{}", 255u8, -7i8), p),
+        ),
         20 => r.adaptive_reset(),
         21 => r.adaptive_members_owned(p),
         22 => {
@@ -839,13 +848,18 @@ fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
         }
         23 => result = r.adaptive_control_sequence_accept(x[1], x[2], x[3]),
         24 => r.adaptive_local_voice(x[1] != 0, p),
-        25 => r.adaptive_frame_tick(p.0.frame, p),
+        25 => crate::test_support::finish(r.adaptive_frame_tick_async(p.0.frame, p)),
         26 => r.adaptive_report_tick(p),
         27 => {
             let h = header(&x);
-            result = r
-                .adaptive_control_rx(h, &x[36..115], x[2] as i8, g64(&x[232..]), p)
-                .unwrap();
+            result = crate::test_support::finish(r.adaptive_control_rx_async(
+                h,
+                &x[36..115],
+                x[2] as i8,
+                g64(&x[232..]),
+                p,
+            ))
+            .unwrap();
         }
         28 => result = r.adaptive_publish_membership(p) == 0,
         29 => result = r.adaptive_converging(p.0.inner.now as u32),
@@ -896,7 +910,7 @@ fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
         }
         33 => {
             if p.0.full_tx {
-                r.tx_control_handler(p.0.frame, p);
+                crate::test_support::finish(r.tx_control_handler_async(p.0.frame, p));
                 snapshot_joint(r, p.0, false);
                 return false;
             }
@@ -2433,12 +2447,18 @@ fn adaptive_checked_errors_and_owned_wrapper_scope() {
     let op = JointOp::packet(msg, 1, 0, 1);
     let h = header(&op.0);
     assert_eq!(
-        r.adaptive_control_rx(h, &op.0[36..115], -60, 1000, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(
+            h,
+            &op.0[36..115],
+            -60,
+            1000,
+            &mut p
+        )),
         Err(crate::protocol_membership::Error::NotIntegrated)
     );
     let mut p = CombinedMembershipPlatform(&mut p);
     assert_eq!(
-        r.adaptive_control_rx(h, &[], -60, 1000, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(h, &[], -60, 1000, &mut p)),
         Err(crate::protocol_membership::Error::ShortPayload)
     );
     // Header length mismatch precedes backing-storage validation, just like C.
@@ -2447,15 +2467,27 @@ fn adaptive_checked_errors_and_owned_wrapper_scope() {
         ..h
     };
     assert_eq!(
-        r.adaptive_control_rx(bad, &[], -60, 1000, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(bad, &[], -60, 1000, &mut p)),
         Ok(false)
     );
     assert_eq!(
-        r.adaptive_control_rx(Header { flags: 4, ..h }, &[], -60, 1000, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(
+            Header { flags: 4, ..h },
+            &[],
+            -60,
+            1000,
+            &mut p
+        )),
         Ok(true)
     );
     assert_eq!(
-        r.adaptive_control_rx(Header { ttl: 0, ..h }, &[], -60, 1000, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(
+            Header { ttl: 0, ..h },
+            &[],
+            -60,
+            1000,
+            &mut p
+        )),
         Ok(true)
     );
     // Defined signed division of MIN by 1000 remains allowed; subtracting phase
@@ -2477,7 +2509,13 @@ fn adaptive_checked_errors_and_owned_wrapper_scope() {
     p.0.inner.now = i64::from((i64::MIN / 1000) as u32);
     r.adaptive_members_owned(&mut p);
     assert_eq!(
-        r.adaptive_control_rx(h, &op.0[36..115], -60, i64::MIN, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(
+            h,
+            &op.0[36..115],
+            -60,
+            i64::MIN,
+            &mut p
+        )),
         Err(crate::protocol_membership::Error::UndefinedArithmetic)
     );
 }

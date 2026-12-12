@@ -155,7 +155,7 @@ fn kernel_pause_resume_uses_actual_owned_boundary_not_reply_snapshot() {
     };
     let mut io = FullAudioPlatform(&mut backend);
     r.request_audio_pause(255, &mut io);
-    r.command_work_handler(&mut io);
+    crate::test_support::finish(r.command_work_handler_async(&mut io));
     assert_eq!(
         r.snapshot().audio,
         AudioBoundary {
@@ -165,7 +165,7 @@ fn kernel_pause_resume_uses_actual_owned_boundary_not_reply_snapshot() {
         }
     );
     r.request_audio_resume(0, &mut io);
-    r.command_work_handler(&mut io);
+    crate::test_support::finish(r.command_work_handler_async(&mut io));
     assert_eq!(
         r.snapshot().audio,
         AudioBoundary {
@@ -239,7 +239,7 @@ fn ordinary_prefit_boundary_preserves_original_packet_queue_and_counters() {
         let storage = r.audio_state.tx;
         let mut expected = r.audio_state.counters;
         let seq = r.protocol.tx_seq;
-        r.audio_slot_tx_handler(0, 0, &mut io);
+        crate::test_support::finish(r.audio_slot_tx_handler_async(0, 0, &mut io));
         assert_eq!((r.audio_state.tx_tail, r.audio_state.tx_depth()), (1, 0));
         assert_eq!(r.audio_state.tx, storage);
         let mut actual = r.audio_state.counters;
@@ -285,13 +285,13 @@ fn ordinary_prefit_loss_recovery_depends_on_successor_history_and_airtime() {
                     ..Io::default()
                 };
                 queue(&mut r, &mut io, seq, 0);
-                r.audio_slot_tx_handler(0, 0, &mut io);
+                crate::test_support::finish(r.audio_slot_tx_handler_async(0, 0, &mut io));
                 assert!(io.packets.is_empty());
                 assert_eq!(r.audio_state.tx_depth(), 0);
 
                 queue(&mut r, &mut io, seq.wrapping_add(1), history);
                 io.remaining = remaining;
-                r.audio_slot_tx_handler(0, 1, &mut io);
+                crate::test_support::finish(r.audio_slot_tx_handler_async(0, 1, &mut io));
                 assert_eq!(io.packets.len(), 1);
                 let sent = b::audio_bundle_parse(&io.packets[0][9..]).unwrap();
                 assert_eq!(sent.current_seq, seq.wrapping_add(1));
@@ -324,7 +324,7 @@ fn mandatory_prefit_preserves_both_entries_then_uses_existing_next_slot_policy()
     };
     let mut r = mandatory(&mut io);
     let storage = r.audio_state.tx;
-    r.audio_slot_tx_handler(0, 0, &mut io);
+    crate::test_support::finish(r.audio_slot_tx_handler_async(0, 0, &mut io));
     assert!(io.packets.is_empty());
     assert_eq!((r.audio_state.tx_tail, r.audio_state.tx_depth()), (0, 2));
     assert_eq!(r.audio_state.tx, storage);
@@ -332,7 +332,7 @@ fn mandatory_prefit_preserves_both_entries_then_uses_existing_next_slot_policy()
     assert!(!r.audio_state.relay_contention_turn);
     accounting(&r, (1, 0, 0));
     io.remaining = 10000;
-    r.audio_slot_tx_handler(0, 1, &mut io);
+    crate::test_support::finish(r.audio_slot_tx_handler_async(0, 1, &mut io));
     assert_eq!(io.packets.len(), 1);
     assert_eq!(
         b::audio_bundle_parse(&io.packets[0][9..])
@@ -352,7 +352,7 @@ fn successful_proven_successor_accounts_for_two_actual_entries() {
         ..Io::default()
     };
     let mut r = mandatory(&mut io);
-    r.audio_slot_tx_handler(0, 0, &mut io);
+    crate::test_support::finish(r.audio_slot_tx_handler_async(0, 0, &mut io));
     assert_eq!((r.audio_state.tx_tail, r.audio_state.tx_depth()), (2, 0));
     assert_eq!(r.audio_state.counters.local_deferred_recovery, 1);
     assert_eq!(io.packets.len(), 1);
@@ -389,7 +389,7 @@ fn dual_send_prefit_reason_keeps_relay_opportunity_in_both_orders() {
         } else {
             std::vec![1066, 1065, 533, 533]
         };
-        r.audio_slot_tx_handler(0, 0, &mut io);
+        crate::test_support::finish(r.audio_slot_tx_handler_async(0, 0, &mut io));
         assert_eq!(io.packets.len(), 1);
         assert_eq!(&io.packets[0][9..], payload);
         assert_eq!(r.audio_state.tx_depth(), 0);
@@ -462,7 +462,7 @@ fn accounting_counters_wrap_without_changing_the_prefit_result() {
     r.audio_state.counters.local_prefit_no_time = u32::MAX;
     r.audio_state.counters.local_prefit_consumed = u32::MAX;
     r.audio_state.counters.local_entries_consumed = u32::MAX;
-    r.audio_slot_tx_handler(0, 0, &mut io);
+    crate::test_support::finish(r.audio_slot_tx_handler_async(0, 0, &mut io));
     assert!(io.packets.is_empty());
     assert_eq!(r.audio_state.tx_depth(), 0);
     accounting(&r, (0, 0, 0));
