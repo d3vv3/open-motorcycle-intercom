@@ -19,9 +19,6 @@ from benchtool.parsers import (
     ESP_AUDIO_ENCODED_RE,
     ESP_AUDIO_VOX_RE,
     ESP_CRC_WARN_RE,
-    NRF_ATUNE_RE,
-    NRF_AUDIO_RX_RE,
-    NRF_UFLOW_RE,
     parse_pipeline_logfmt,
 )
 from benchtool.stats import PortStats, _pipe_key
@@ -214,35 +211,6 @@ class PortReader(threading.Thread):
             s.latency_max_peak_ms = max(
                 s.latency_max_peak_ms, s.last_latency.get("lat_max_ms", 0)
             )
-
-        # nRF underflow events
-        m = NRF_UFLOW_RE.search(line)
-        if m:
-            under = int(m.group("under"))
-            if s.first_uflow_under is None:
-                s.first_uflow_under = under
-            s.last_uflow_under = under
-            s.uflow_under_history.append(under)
-            s.uflow_events += 1
-
-        # nRF audio RX packet count
-        m = NRF_AUDIO_RX_RE.search(line)
-        if m:
-            rx_pkts = int(m.group("rx_pkts"))
-            if s.first_nrf_audio_rx_pkts is None:
-                s.first_nrf_audio_rx_pkts = rx_pkts
-            s.last_nrf_audio_rx_pkts = rx_pkts
-            s.nrf_audio_rx_history.append(rx_pkts)
-            s.nrf_audio_samples += 1
-
-        # nRF auto-tune (adds computed skip_pct)
-        m = NRF_ATUNE_RE.search(line)
-        if m:
-            vals = {k: int(v) for k, v in m.groupdict().items() if v is not None}
-            ticks = vals.get("ticks", 0)
-            if ticks > 0:
-                vals["skip_pct"] = round(vals.get("skip", 0) * 100.0 / ticks, 2)
-            s._record("atune", vals)
 
         # ESP bridge CRC warning
         if "Bridge RX CRC mismatch" in line:

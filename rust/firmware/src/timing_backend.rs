@@ -17,21 +17,21 @@ use embassy_nrf::timer::Timer;
 use embassy_nrf::{Peri, pac, peripherals};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_sync::signal::Signal;
-use nrf_embassy::tdma::{
+pub(crate) use openhelmet_firmware::actor_policy::ActorCallback;
+use openhelmet_firmware::actor_policy::CallbackBuffer;
+use openhelmet_firmware::clock::ClockFault;
+use openhelmet_firmware::diagnostics::TimingSnapshot;
+use openhelmet_protocol::tdma::{
     Callbacks, Clock, Tdma, TimerKind, Timers, WorkKind, WorkQueue, WsCapture,
 };
-use nrf_embassy::ws::WsSampler;
-pub(crate) use nrf_embassy_firmware::actor_policy::ActorCallback;
-use nrf_embassy_firmware::actor_policy::CallbackBuffer;
-use nrf_embassy_firmware::clock::ClockFault;
-use nrf_embassy_firmware::diagnostics::TimingSnapshot;
+use openhelmet_protocol::ws::WsSampler;
 
-use nrf_embassy_firmware::timing::{
+use openhelmet_firmware::timing::{
     AbsoluteArmRegisters, AlarmRecord, ArmResult, CompareRegisters, Expiry, Programmed,
     TIMER_KINDS, WorkFifo, arm_absolute_with, classify_expiry, deadline, drain_pending_alarms,
     mapped_absolute_deadline, next_epoch, program_compare, timer_index,
 };
-use nrf_embassy_firmware::timing_clock::{
+use openhelmet_firmware::timing_clock::{
     ClockMapping, PhysicalTime, TdmaClock, TimingTime, boot_mapping,
 };
 
@@ -291,7 +291,7 @@ impl TimingPlatform {
             _not_sync: PhantomData,
         };
         critical_section::with(|_| {
-            TIMER0::set_priority(Priority::P3); // Below RADIO/TIMER2/TIMER4 P2.
+            TIMER0::set_priority(Priority::P3); // Below RADIO/TIMER4 P2.
             TIMER0::unpend();
             ALIVE.store(true, Ordering::Relaxed);
             // Safety: unique TIMER0 token consumed, handler binding checked,

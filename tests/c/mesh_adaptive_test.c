@@ -1,4 +1,4 @@
-#include "shared/mesh_adaptive.h"
+#include "components/mesh/mesh_adaptive.h"
 
 #include <assert.h>
 #include <stdio.h>

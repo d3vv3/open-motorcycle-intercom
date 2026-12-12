@@ -92,8 +92,8 @@ jobs:
       - name: Compile shared wire headers
         run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. -fsyntax-only tests/c/wire_headers_compile.c
 
-      - name: Run shared mesh core tests
-        run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. shared/mesh_core.c tests/c/mesh_core_test.c -o /tmp/mesh_core_test && /tmp/mesh_core_test
+      - name: Run ESP mesh core tests
+        run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. -Ishared components/mesh/mesh_core.c tests/c/mesh_core_test.c -o /tmp/mesh_core_test && /tmp/mesh_core_test
 
       - name: Run CPU profile metrics tests
         run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. tests/c/cpu_profile_metrics_test.c -o /tmp/cpu_profile_metrics_test && /tmp/cpu_profile_metrics_test
@@ -212,20 +212,20 @@ jobs:
         run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. shared/audio_rx_tracker.c tests/c/audio_rx_tracker_test.c -o /tmp/audio_rx_tracker_test && /tmp/audio_rx_tracker_test
 
       - name: Run adaptive mesh shared tests
-        run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. -Ishared shared/mesh_adaptive.c tests/c/mesh_adaptive_test.c -o /tmp/mesh_adaptive_test && /tmp/mesh_adaptive_test
+        run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. -Ishared components/mesh/mesh_adaptive.c tests/c/mesh_adaptive_test.c -o /tmp/mesh_adaptive_test && /tmp/mesh_adaptive_test
 
       - name: Run C suites under ASan and UBSan
         run: |
           set -e
           SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -g -O1"
           FLAGS="-std=c11 -Wall -Wextra -Werror -pedantic"
-          cc $FLAGS $SAN -I. shared/mesh_core.c tests/c/mesh_core_test.c -o /tmp/san_mesh_core && /tmp/san_mesh_core
+          cc $FLAGS $SAN -I. -Ishared components/mesh/mesh_core.c tests/c/mesh_core_test.c -o /tmp/san_mesh_core && /tmp/san_mesh_core
           cc $FLAGS $SAN -I. tests/c/mesh_tx_slot_test.c -o /tmp/san_mesh_tx_slot && /tmp/san_mesh_tx_slot
           cc $FLAGS $SAN -I. shared/audio_bundle.c tests/c/audio_bundle_test.c -o /tmp/san_audio_bundle && /tmp/san_audio_bundle
           cc $FLAGS $SAN -I. shared/audio_tx_cache.c tests/c/audio_tx_cache_test.c -o /tmp/san_audio_tx_cache && /tmp/san_audio_tx_cache
           cc $FLAGS $SAN -I. shared/bridge_frame.c tests/c/bridge_frame_test.c -o /tmp/san_bridge_frame && /tmp/san_bridge_frame
           cc $FLAGS $SAN -I. shared/audio_rx_tracker.c tests/c/audio_rx_tracker_test.c -o /tmp/san_audio_rx_tracker && /tmp/san_audio_rx_tracker
-          cc $FLAGS $SAN -I. -Ishared shared/mesh_adaptive.c tests/c/mesh_adaptive_test.c -o /tmp/san_mesh_adaptive && /tmp/san_mesh_adaptive
+          cc $FLAGS $SAN -I. -Ishared components/mesh/mesh_adaptive.c tests/c/mesh_adaptive_test.c -o /tmp/san_mesh_adaptive && /tmp/san_mesh_adaptive
           cc $FLAGS $SAN -pthread -D_GNU_SOURCE -Itests/c/host_sdk -Icomponents/uart_bridge -Icomponents/uart_bridge/include -Icomponents/board/include -Ishared -I. tests/c/bridge_status_fresh_test.c components/uart_bridge/bridge_status.c -o /tmp/san_bridge_status_fresh && /tmp/san_bridge_status_fresh
           cc $FLAGS $SAN -I/tmp/bridge_tx_enqueue tests/c/bridge_tx_enqueue_test.c -o /tmp/san_bridge_tx_enqueue && /tmp/san_bridge_tx_enqueue
           cc $FLAGS $SAN -pthread -D_GNU_SOURCE -Itests/c/power_sdk -Itests/c/host_sdk -Icomponents/power/include components/power/power.c tests/c/power_state_test.c -o /tmp/san_power_state && /tmp/san_power_state
@@ -248,7 +248,7 @@ jobs:
            cc $FLAGS $SAN -I. -Icomponents/audio/include shared/audio_bundle.c shared/audio_tx_cache.c components/audio/audio_packet_store.c components/audio/audio_pcm_resampler.c tests/c/audio_playout_recovery_test.c -o /tmp/san_playout && /tmp/san_playout
 
       - name: Run mesh jitter buffer tests
-        run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. tests/c/mesh_jitter_buffer_test.c -o /tmp/mesh_jitter_buffer_test && /tmp/mesh_jitter_buffer_test
+        run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. -Ishared tests/c/mesh_jitter_buffer_test.c -o /tmp/mesh_jitter_buffer_test && /tmp/mesh_jitter_buffer_test
 
       - name: Run mesh wire tests
         run: cc -std=c11 -Wall -Wextra -Werror -pedantic -I. tests/c/mesh_wire_test.c -o /tmp/mesh_wire_test && /tmp/mesh_wire_test

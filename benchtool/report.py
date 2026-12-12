@@ -11,13 +11,9 @@ from benchtool.parsers import _IDENTITY_KEYS, _PIPE_GAUGE_KEYS, _SNAPSHOT_GAUGE_
 from benchtool.series import (
     _rate_per_min,
     _reset_aware_delta,
-    _scalar_series_delta,
 )
 from benchtool.stats import (
     PortStats,
-    _mesh_starvation_series,
-    _nrf_starvation_delta,
-    _nrf_starvation_total,
     compute_correlated_delivery,
     compute_esp_discard_health,
     compute_esp_stage_rows,
@@ -26,8 +22,6 @@ from benchtool.stats import (
 
 # Names of all first/last/delta snapshot groups (order matters for JSON output).
 _SNAPSHOT_NAMES = [
-    "mesh",
-    "spi",
     "audio_pipe",
     "glitch",
     "conceal",
@@ -40,10 +34,7 @@ _SNAPSHOT_NAMES = [
     "vox",
     "rx_depth",
     "frame_counts",
-    "txstarve",
     "e2e_esp",
-    "e2e_nrf",
-    "atune",
 ]
 
 
@@ -54,17 +45,6 @@ def _snapshot_json(s: PortStats, name: str) -> dict[str, Any]:
     history = s.sample_history.get(name, [first, last] if first and last else [])
     excluded = _IDENTITY_KEYS | _SNAPSHOT_GAUGE_KEYS.get(name, set())
     delta, resets = _reset_aware_delta(history, excluded)
-    if name == "mesh":
-        starve_delta, starve_resets = _mesh_starvation_series(s)
-        if starve_delta is None:
-            delta.pop("starve", None)
-            resets.pop("starve", None)
-        else:
-            delta["starve"] = starve_delta
-            if starve_resets:
-                resets["starve"] = starve_resets
-            else:
-                resets.pop("starve", None)
     if name == "e2e_esp" and delta:
         delta["effective_gap"] = max(
             delta.get("gap_fr", 0) - delta.get("recovered", 0), 0
@@ -93,8 +73,6 @@ def _build_port_json(s: PortStats) -> dict[str, Any]:
         "reconnects": s.reconnects,
         "lines": s.lines,
         "bytes": s.bytes_rx,
-        "mesh_samples": s.mesh_samples,
-        "spi_samples": s.spi_samples,
         "audio_pipe_samples": s.audio_pipe_samples,
         "glitch_samples": s.glitch_samples,
         "conceal_samples": s.conceal_samples,
@@ -107,12 +85,7 @@ def _build_port_json(s: PortStats) -> dict[str, Any]:
         "vox_samples": s.vox_samples,
         "rx_depth_samples": s.rx_depth_samples,
         "frame_counts_samples": s.frame_counts_samples,
-        "txstarve_samples": s.txstarve_samples,
-        "uflow_events": s.uflow_events,
-        "nrf_audio_samples": s.nrf_audio_samples,
-        "atune_samples": s.atune_samples,
         "e2e_esp_samples": s.e2e_esp_samples,
-        "e2e_nrf_samples": s.e2e_nrf_samples,
         "pipeline_samples": s.pipe_samples,
         "pipeline": {
             name: {
@@ -132,26 +105,6 @@ def _build_port_json(s: PortStats) -> dict[str, Any]:
     d.update(
         {
             "latency_max_peak_ms": s.latency_max_peak_ms,
-            "first_uflow_under": s.first_uflow_under,
-            "last_uflow_under": s.last_uflow_under,
-            "uflow_under_delta": _scalar_series_delta(
-                s.uflow_under_history
-                or [
-                    value
-                    for value in (s.first_uflow_under, s.last_uflow_under)
-                    if value is not None
-                ]
-            ),
-            "first_nrf_audio_rx_pkts": s.first_nrf_audio_rx_pkts,
-            "last_nrf_audio_rx_pkts": s.last_nrf_audio_rx_pkts,
-            "nrf_audio_rx_delta": _scalar_series_delta(
-                s.nrf_audio_rx_history
-                or [
-                    value
-                    for value in (s.first_nrf_audio_rx_pkts, s.last_nrf_audio_rx_pkts)
-                    if value is not None
-                ]
-            ),
             "hop_pct": compute_hop_pct(s),
             "last_crc_warn": s.last_crc_warn,
         }
@@ -216,15 +169,12 @@ def _header_lines(s: PortStats) -> list[str]:
     out.append(f"  Lines: {s.lines}")
     out.append(f"  Bytes: {s.bytes_rx}")
     out.append(
-        f"  Samples: mesh={s.mesh_samples} spi={s.spi_samples} "
+        f"  Samples: "
         f"audio_pipe={s.audio_pipe_samples} glitch={s.glitch_samples} "
         f"latency={s.latency_samples} enc={s.encode_samples} "
         f"dec={s.decode_samples} txp={s.tx_pipeline_samples} rxp={s.rx_pipeline_samples} "
         f"vox={s.vox_samples} depth={s.rx_depth_samples} "
-        f"txstarve={s.txstarve_samples} legacy_uflow={s.uflow_events} "
-        f"nrf_audio={s.nrf_audio_samples} "
-        f"atune={s.atune_samples} e2e_esp={s.e2e_esp_samples} "
-        f"e2e_nrf={s.e2e_nrf_samples}"
+        f"e2e_esp={s.e2e_esp_samples} "
     )
     for name in sorted(s.first_pipe):
         delta, resets = _pipe_delta_and_resets(s, name)
@@ -241,57 +191,8 @@ def _header_lines(s: PortStats) -> list[str]:
     return out
 
 
-def _mesh_lines(s: PortStats) -> list[str]:
-    if not s.last_mesh:
-        return []
-    out = []
-    m, d = s.last_mesh, s.delta("mesh")
-    if "starve" in m:
-        mesh_starve_delta, _ = _mesh_starvation_series(s)
-        if mesh_starve_delta is not None:
-            d = dict(d)
-            d["starve"] = mesh_starve_delta
-    starvation_field = (
-        f"starve={m['starve']}"
-        if "starve" in m
-        else f"legacy_under={m.get('under', 0)}"
-    )
-    starvation_delta_field = (
-        f"starve={d.get('starve', 0)}"
-        if "starve" in m
-        else f"legacy_under={d.get('under', 0)}"
-    )
-    drain = m.get("drain")
-    out.append(
-        f"  Last MESH: tx={m['tx']} err={m['tx_err']} rx={m['rx']} "
-        f"drop={m['drop']} fwd={m['fwd']} spi_in={m['spi_in']} "
-        f"overwr={m['overwr']} {starvation_field}"
-        f"{' drain=' + str(drain) if drain is not None else ''} q={m['q']}"
-    )
-    if d:
-        out.append(
-            f"  Delta MESH: tx={d.get('tx', 0)} err={d.get('tx_err', 0)} "
-            f"rx={d.get('rx', 0)} drop={d.get('drop', 0)} fwd={d.get('fwd', 0)} "
-            f"spi_in={d.get('spi_in', 0)} overwr={d.get('overwr', 0)} "
-            f"{starvation_delta_field} drain={d.get('drain', 0)}"
-        )
-    return out
-
-
 def _bridge_lines(s: PortStats) -> list[str]:
     out = []
-    if s.last_spi:
-        m, d = s.last_spi, s.delta("spi")
-        out.append(
-            f"  Last SPI: poll_us(min/avg/max)={m['poll_min']}/{m['poll_avg']}"
-            f"/{m['poll_max']} q_over={m['q_over']} seq_gap={m['seq_gap']} "
-            f"crc_fail={m['crc_fail']}"
-        )
-        if d:
-            out.append(
-                f"  Delta SPI: q_over={d.get('q_over', 0)} "
-                f"seq_gap={d.get('seq_gap', 0)} crc_fail={d.get('crc_fail', 0)}"
-            )
     if s.last_audio_pipe:
         m, d = s.last_audio_pipe, s.delta("audio_pipe")
         out.append(
@@ -433,42 +334,6 @@ def _capture_lines(s: PortStats) -> list[str]:
     return out
 
 
-def _nrf_lines(s: PortStats, duration: int) -> list[str]:
-    out = []
-    starve_delta = _nrf_starvation_delta(s)
-    starve_total = _nrf_starvation_total(s)
-    if starve_total is not None:
-        out.append(
-            f"  nRF TX starvation: total={starve_total} "
-            f"delta={starve_delta if starve_delta is not None else 'n/a'} "
-            f"(events/min={_rate_per_min(starve_delta, duration)})"
-        )
-    if s.last_uflow_under is not None:
-        legacy_delta = _scalar_series_delta(s.uflow_under_history)
-        out.append(
-            f"  nRF legacy UFLOW: total={s.last_uflow_under} "
-            f"delta={legacy_delta if legacy_delta is not None else 'n/a'} (not health)"
-        )
-    if s.last_nrf_audio_rx_pkts is not None:
-        rx_d = _scalar_series_delta(s.nrf_audio_rx_history)
-        out.append(
-            f"  nRF Bridge Audio RX: last_pkts={s.last_nrf_audio_rx_pkts} "
-            f"delta={rx_d if rx_d is not None else 'n/a'} "
-            f"(pkts/min={_rate_per_min(rx_d, duration)})"
-        )
-    if s.last_atune:
-        m, d = s.last_atune, s.delta("atune")
-        out.append(
-            f"  nRF AutoTune: last_q={m.get('q')} "
-            f"skip={m.get('skip', 0)}/{m.get('ticks', 0)} "
-            f"skip_pct={m.get('skip_pct', 'n/a')}% "
-            f"ws_edges={m.get('ws_edges', 'n/a')} "
-            f"ws_corr={m.get('ws_corr', 'n/a')} ws_drift={m.get('ws_drift', 'n/a')}"
-        )
-        if d:
-            out.append(f"  Delta AutoTune: q={d.get('q', 0)} skip={d.get('skip', 0)}")
-    return out
-
 
 def _e2e_lines(s: PortStats) -> list[str]:
     out = []
@@ -497,31 +362,6 @@ def _e2e_lines(s: PortStats) -> list[str]:
                 out.append(
                     f"  Stage-local ESP RX gap: raw={raw_pct}% effective={effective_pct}%"
                 )
-    if s.last_e2e_nrf:
-        m, d = s.last_e2e_nrf, s.delta("e2e_nrf")
-        out.append(
-            f"  E2E nRF: id={m['id']} spi_in={m['spi_in']} "
-            f"spi_gap={m['spi_gap_evt']}/{m['spi_gap_fr']} "
-            f"rf_tx={m['rf_tx']} rf_rx={m['rf_rx']} "
-            f"rf_gap={m['rf_gap_evt']}/{m['rf_gap_fr']} spi_out={m['spi_out']}"
-        )
-        if d:
-            out.append(
-                f"  Delta E2E nRF: spi_in={d.get('spi_in', 0)} "
-                f"spi_gap_evt={d.get('spi_gap_evt', 0)} "
-                f"spi_gap_fr={d.get('spi_gap_fr', 0)} "
-                f"rf_tx={d.get('rf_tx', 0)} rf_rx={d.get('rf_rx', 0)} "
-                f"rf_gap_evt={d.get('rf_gap_evt', 0)} "
-                f"rf_gap_fr={d.get('rf_gap_fr', 0)} spi_out={d.get('spi_out', 0)}"
-            )
-            hop = compute_hop_pct(s)
-            gap_parts = []
-            if hop.get("nrf_spi_gap_pct") is not None:
-                gap_parts.append(f"spi_rx_gap={hop['nrf_spi_gap_pct']}%")
-            if hop.get("nrf_rf_gap_pct") is not None:
-                gap_parts.append(f"rf_rx_gap={hop['nrf_rf_gap_pct']}%")
-            if gap_parts:
-                out.append(f"  Stage-local nRF: {' '.join(gap_parts)}")
     return out
 
 
@@ -529,12 +369,10 @@ def _report_lines_for_port(s: PortStats, duration: int) -> list[str]:
     """Generate human-readable report lines for one port."""
     out = _header_lines(s)
     out.extend(_esp_stage_lines(s))
-    out.extend(_mesh_lines(s))
     out.extend(_bridge_lines(s))
     out.extend(_playback_lines(s, duration))
     out.extend(_latency_lines(s))
     out.extend(_capture_lines(s))
-    out.extend(_nrf_lines(s, duration))
     out.extend(_e2e_lines(s))
     if s.last_crc_warn is not None:
         out.append(f"  Last ESP bridge CRC warn counter: {s.last_crc_warn}")
@@ -658,19 +496,6 @@ def print_quick_summary(all_stats: list[PortStats], duration: int) -> None:
                 )
             if lat_parts:
                 print(f"    Latency: {' | '.join(lat_parts)}")
-                printed = True
-
-        # nRF port: stage-local receive gap ratios
-        if hop and ("nrf_spi_gap_pct" in hop or "nrf_rf_gap_pct" in hop):
-            parts = []
-            for label, key in [
-                ("spi_gap", "nrf_spi_gap_pct"),
-                ("rf_gap", "nrf_rf_gap_pct"),
-            ]:
-                if hop.get(key) is not None:
-                    parts.append(f"{label}={hop[key]}%")
-            if parts:
-                print(f"  {s.port} (nRF): {' | '.join(parts)}")
                 printed = True
 
         for row in compute_esp_stage_rows(s):

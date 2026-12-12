@@ -330,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn disarm_preserves_capture_value_and_latched_expiry_for_later_diagnostics() {
+    fn disarm_leaves_cc2_untouched_and_preserves_latched_expiry() {
         let mut io = Fake::new();
         let mut state = State::new();
         state.arm(&mut io, 1, 1100).unwrap();
