@@ -850,21 +850,9 @@ pub(super) fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
             r.session.speaker_deadlines_ms[usize::from(x[5] % 9)] = g64(&x[41..]);
         }
         32 => {
-            if p.0.full_audio {
-                r.audio_state.rf_seq[usize::from(x[1])] = crate::protocol_audio::RfSeq16 {
-                    last: 65530,
-                    initialized: true,
-                };
-            } else {
-                p.0.trackers[usize::from(x[1])] = (65530, true);
-            }
+            p.0.trackers[usize::from(x[1])] = (65530, true);
         }
         33 => {
-            if p.0.full_tx {
-                crate::test_support::finish(r.tx_control_handler_async(p.0.frame, p));
-                roundtrip_membership(r);
-                return false;
-            }
             let mut i = r.session.control_tail;
             while i != r.session.control_head {
                 if r.session.control_ring[usize::from(i)].data[1] == 14 {

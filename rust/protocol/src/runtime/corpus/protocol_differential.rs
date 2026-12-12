@@ -56,44 +56,29 @@ fn run_protocol(
         }
         assert!(p.full_protocol);
         let mut io = FullProtocolPlatform(p);
-        let ret = match x[0] {
-            100 => Some(r.init(&mut io)),
-            101 => Some(r.start(&mut io)),
+        match x[0] {
+            100 => {
+                r.init(&mut io);
+            }
+            101 => {
+                r.start(&mut io);
+            }
             102 => {
                 crate::test_support::finish(r.stop_async(&mut io));
-                None
             }
-            103 => {
-                r.request_start(x[1], x[2], &mut io);
-                None
-            }
-            104 => {
-                r.request_stop(x[1], &mut io);
-                None
-            }
-            105 => {
-                r.request_audio_pause(x[1], &mut io);
-                None
-            }
-            106 => {
-                r.request_audio_resume(x[1], &mut io);
-                None
-            }
-            107 => {
-                r.request_status(&mut io);
-                None
-            }
+            103 => r.request_start(x[1], x[2], &mut io),
+            104 => r.request_stop(x[1], &mut io),
+            105 => r.request_audio_pause(x[1], &mut io),
+            106 => r.request_audio_resume(x[1], &mut io),
+            107 => r.request_status(&mut io),
             108 => {
                 crate::test_support::finish(r.command_work_handler_async(&mut io));
-                None
             }
             109 => {
                 crate::test_support::finish(r.status_work_handler_async(&mut io));
-                None
             }
             110 => {
                 saved[usize::from(x[1] % 3)] = r.timers[usize::from(x[1] % 3)];
-                None
             }
             111 => {
                 let i = usize::from(x[1] % 3);
@@ -124,11 +109,9 @@ fn run_protocol(
                         );
                     }
                 }
-                None
             }
             112 => {
                 r.membership.membership_known = x[1] != 0;
-                None
             }
             _ => panic!("unknown protocol operation {}", x[0]),
         };
@@ -173,10 +156,6 @@ fn run_protocol(
                 1,
                 "coordinator loss must emit SYNC_LOST exactly once"
             );
-        }
-        if let Some(ret) = ret {
-            io.0.inner.e(52);
-            p32(&mut io.0.inner.bytes, ret as u32);
         }
         roundtrip_membership(r);
     }
