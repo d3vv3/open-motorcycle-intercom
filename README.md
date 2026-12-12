@@ -98,6 +98,7 @@ See the [wiring guide](docs/wiring.md) for the current assembled prototype.
 - [x] Hold prompts: holding a button announces what releasing it will do (mesh on/off, phone pairing, next channel)
 - [x] Phone connect and disconnect beeps, and a "Phone paired" prompt after a new pairing
 - [x] ESP-NOW mesh and Bluetooth take turns on the shared radio: mesh on turns Bluetooth off, mesh off turns it back on and reconnects the phone
+- [ ] Noise cancelling engine for the microphone
 - [ ] Power budgeting and optimization for 8-16 hours of active riding per charge
 - [ ] Testing on real motorcycle rides
 - [ ] E2EE
