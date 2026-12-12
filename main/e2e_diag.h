@@ -3,7 +3,7 @@
  * @brief End-to-end audio pipeline diagnostics for the nRF transport path.
  *
  * Tracks per-source RX sequence continuity and the stage counters reported
- * in the periodic [E2E_ESP], PIPE, and Redundancy log lines.
+ * in the periodic e2e and transport PIPE records.
  */
 
 #pragma once
@@ -66,5 +66,5 @@ void e2e_diag_reset_source(uint8_t source_id);
 /** @brief Forget continuity state for all sources (mesh stop/sync loss). */
 void e2e_diag_reset_all_sources(void);
 
-/** @brief Emit the [E2E_ESP], PIPE, and Redundancy diagnostic log lines. */
+/** @brief Emit sequence and transport counters. */
 void e2e_diag_log(uint8_t node_id);
