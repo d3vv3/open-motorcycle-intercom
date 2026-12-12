@@ -86,7 +86,9 @@ An nRF21540 is needed for additional range, efficiency and antenna radio distrib
 - [ ] PCB layout
 - [x] Include [nRF21540 RF FEM](https://www.nordicsemi.com/Products/nRF21540) in the schematics and PCB design
 
-See the [wiring guide](docs/wiring.md) for the current assembled prototype.
+The [v1 PCB and manufacturing files](schematics/omi) use an ESP32-S3-WROOM-1.
+The current firmware targets the ESP32-S31 Function CoreBoard-1; see the
+[wiring guide](docs/wiring.md) for the assembled prototype.
 
 ### Ongoing
 
