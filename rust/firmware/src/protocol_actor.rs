@@ -181,10 +181,7 @@ pub(crate) async fn task(mut backend: Backend, mut inbox: transport_mailbox::Act
         backend.healthy(); // Also runs stopped, far more often than once/second.
         let requests = inbox.take_requests().expect("actor requests");
         if let Some(command) = requests.command {
-            runtime.handle(
-                Event::Command(command),
-                &mut FullProtocolPlatform(&mut backend),
-            );
+            runtime.request(command, &mut FullProtocolPlatform(&mut backend));
         }
         if requests.status {
             runtime.request_status(&mut FullProtocolPlatform(&mut backend));

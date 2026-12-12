@@ -1,5 +1,5 @@
 # Main application
-# Both mesh (ESP-NOW) and uart_bridge (nRF52840) are included
+# Both mesh (ESP-NOW) and spi_bridge (nRF52840) are included
 # Runtime detection determines which transport to use
 
 idf_component_register(
@@ -12,7 +12,7 @@ idf_component_register(
         cpu_profile
         phone_audio
         mesh
-        uart_bridge
+        spi_bridge
         power
         button
         esp_timer

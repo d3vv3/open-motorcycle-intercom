@@ -1,10 +1,7 @@
 //! Separate 98-function replay; retains the complete 93-function audio corpus.
 use super::*;
-use crate::protocol_audio::{AudioEffect, AudioPlatform};
-use crate::protocol_rx::{FullRxPlatform, RxEffect, RxPlatform};
-
-#[path = "protocol_differential.rs"]
-mod protocol_differential;
+pub(super) use crate::protocol_audio::{AudioEffect, AudioPlatform};
+pub(super) use crate::protocol_rx::{FullRxPlatform, RxEffect, RxPlatform};
 
 impl AudioPlatform for Joint {
     fn audio_io(&mut self, effect: AudioEffect<'_>) -> i64 {
@@ -41,7 +38,7 @@ impl RxPlatform for Joint {
         0
     }
 }
-fn rx_snapshot(v: &mut Vec<u8>, r: &Runtime) {
+pub(super) fn rx_snapshot(v: &mut Vec<u8>, r: &Runtime) {
     let s = &r.rx_state;
     v.extend([s.head, s.tail, s.work_pending as u8]);
     p32(v, s.count);
@@ -52,7 +49,12 @@ fn rx_snapshot(v: &mut Vec<u8>, r: &Runtime) {
         p64(v, entry.received_us as u64);
     }
 }
-fn run_rx(r: &mut Runtime, p: &mut Joint, token: &mut Option<IngressToken>, op: JointOp) {
+pub(super) fn run_rx(
+    r: &mut Runtime,
+    p: &mut Joint,
+    token: &mut Option<IngressToken>,
+    op: JointOp,
+) {
     let x = op.0;
     if x[0] < 90 {
         run_audio(r, p, token, op);
@@ -139,8 +141,10 @@ fn run_rx(r: &mut Runtime, p: &mut Joint, token: &mut Option<IngressToken>, op: 
                 let wrong_channel_or_version = !malformed
                     && (data[0] != 5 || !(1..=3).contains(&data[6]) || data[6] != r.talk_channel);
                 let effect_bytes = io.0.inner.bytes.len();
-                r.rx_process_packet(data, x[2] as i8, receipt, &mut io)
-                    .unwrap();
+                crate::test_support::finish(
+                    r.rx_process_packet_async(data, x[2] as i8, receipt, &mut io),
+                )
+                .unwrap();
                 // Valid envelopes can still fail downstream audio payload validation.
                 if malformed || wrong_channel_or_version {
                     assert_eq!(
@@ -168,7 +172,7 @@ fn run_rx(r: &mut Runtime, p: &mut Joint, token: &mut Option<IngressToken>, op: 
             }
             94 => {
                 io.0.rx_pending = false;
-                r.rx_work_handler(&mut io).unwrap();
+                crate::test_support::finish(r.rx_work_handler_async(&mut io)).unwrap();
                 assert_eq!(
                     r.rx_state.head, r.rx_state.tail,
                     "worker drains the pending ring"
@@ -183,7 +187,7 @@ fn run_rx(r: &mut Runtime, p: &mut Joint, token: &mut Option<IngressToken>, op: 
     assert_eq!(r.rx_state.work_pending, p.rx_pending);
     rx_snapshot(&mut p.inner.bytes, r);
 }
-fn rf_op(code: u8, data: &[u8], receipt: i64, now: i64) -> JointOp {
+pub(super) fn rf_op(code: u8, data: &[u8], receipt: i64, now: i64) -> JointOp {
     assert!(data.len() <= 229);
     let mut op = JointOp::new(code, now)
         .arg(1, data.len() as u8)
@@ -193,7 +197,7 @@ fn rf_op(code: u8, data: &[u8], receipt: i64, now: i64) -> JointOp {
     op.0[27..27 + data.len()].copy_from_slice(data);
     op
 }
-fn outer(t: u8, src: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
+pub(super) fn outer(t: u8, src: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
     let h = Header {
         version: 5,
         packet_type: t,
@@ -208,7 +212,7 @@ fn outer(t: u8, src: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
     let len = wire::encode(&h, payload, &mut data, 200).unwrap();
     data[..len].to_vec()
 }
-fn rx_fixtures() -> Vec<JointOp> {
+pub(super) fn rx_fixtures() -> Vec<JointOp> {
     let mut ops = audio_fixtures();
     // Independent new RX fixtures after the unchanged 2,428-operation baseline.
     audio_setup(&mut ops, 2, 6000);
@@ -377,7 +381,7 @@ fn runtime_lifecycle_dispatches_owned_rx_through_full_rx_platform() {
     assert!(!io.0.rx_pending);
 
     // Make room through lifecycle STOP, then queue pending work for another STOP.
-    r.stop(&mut io);
+    crate::test_support::finish(r.stop_async(&mut io));
     assert_eq!(r.rx_state().cursors(), (0, 0));
     assert_eq!(*r.rx_state().storage(), storage);
     assert_eq!(r.rx_publish(&packet, -59, captured_us, &mut io), Ok(true));
@@ -385,7 +389,7 @@ fn runtime_lifecycle_dispatches_owned_rx_through_full_rx_platform() {
     assert!(io.0.rx_pending);
     let storage = *r.rx_state().storage();
     io.0.inner.bytes.clear();
-    r.stop(&mut io);
+    crate::test_support::finish(r.stop_async(&mut io));
     assert_eq!(
         io.0.inner.bytes,
         [b'E', 31, 0, b'E', 31, 1, b'E', 31, 2, b'E', 64, b'E', 56]
@@ -439,13 +443,23 @@ fn outer_rx_rejects_foreign_grants_and_stale_audio_receipts() {
     packet[5] = 1;
     p.inner.now = 6011;
     p.bridge_result = 0;
-    r.rx_process_packet(&packet, -60, 6_010_999, &mut FullRxPlatform(&mut p))
-        .unwrap();
+    crate::test_support::finish(r.rx_process_packet_async(
+        &packet,
+        -60,
+        6_010_999,
+        &mut FullRxPlatform(&mut p),
+    ))
+    .unwrap();
     assert_eq!(r.audio_state.counters.spi_out_ok, delivered);
     let mut packet = outer(13, 3, 51, &bundle(51, 2, true));
     packet[5] = 1;
-    r.rx_process_packet(&packet, -60, 6_011_000, &mut FullRxPlatform(&mut p))
-        .unwrap();
+    crate::test_support::finish(r.rx_process_packet_async(
+        &packet,
+        -60,
+        6_011_000,
+        &mut FullRxPlatform(&mut p),
+    ))
+    .unwrap();
     assert_eq!(r.audio_state.counters.spi_out_ok, delivered + 1);
 }
 

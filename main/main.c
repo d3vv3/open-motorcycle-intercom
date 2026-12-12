@@ -2,7 +2,7 @@
  * @file main.c
  * @brief OMI - Open Motorcycle Intercom
  *
- * Boot orchestration for the ESP32-S3 firmware: transport detection,
+ * Boot orchestration for the ESP32-S31 firmware: transport detection,
  * subsystem wiring, the mesh toggle button, and the periodic health loop.
  */
 
@@ -45,16 +45,13 @@
 #include "radio_policy.h"
 #include "transport_espnow.h"
 #include "transport_nrf.h"
-#include "uart_bridge.h"
+#include "spi_bridge.h"
 
 static const char *TAG = "omi";
 
 /* Debug instrumentation knobs */
 #define REDUCED_LOGGING_MODE 1
 
-/* Test knob: bypass VOX gating and always transmit microphone frames.
- * 0 = normal VOX behavior (DTX silence suppression active), 1 = force continuous TX. */
-#define FORCE_TX_ALWAYS_FOR_TEST 0
 
 /* Pipe diagnostics log cadence while using nRF transport */
 #define PIPE_LOG_INTERVAL_MS 10000
@@ -159,7 +156,6 @@ static void disable_esp_wifi_for_nrf_transport(void)
 static esp_err_t init_audio_with_test_flags(void)
 {
     audio_config_t audio_cfg = AUDIO_CONFIG_DEFAULT();
-    audio_cfg.force_tx_always = (FORCE_TX_ALWAYS_FOR_TEST != 0);
     return audio_init_with_config(&audio_cfg);
 }
 
@@ -258,8 +254,8 @@ static void reconcile_call_privacy(int64_t now_ms)
         s_privacy_transition_ms = now_ms;
     }
     if (s_active_transport == TRANSPORT_NRF52840) {
-        uart_bridge_status_t status;
-        bool ready = uart_bridge_get_status(&status) == ESP_OK &&
+        spi_bridge_status_t status;
+        bool ready = spi_bridge_get_status(&status) == ESP_OK &&
                      status.protocol_version == BRIDGE_PROTOCOL_VERSION;
         if (!ready) {
             if (s_bridge_was_ready) {
@@ -284,7 +280,7 @@ static void reconcile_call_privacy(int64_t now_ms)
          * A successful restore is latched until the next bridge session. */
         if (omi_privacy_restore_resume_due(&s_privacy, s_active_transport == TRANSPORT_NRF52840,
                                            blocked, now_ms, s_privacy_retry_ms)) {
-            esp_err_t ret = uart_bridge_mesh_audio_resume();
+            esp_err_t ret = spi_bridge_mesh_audio_resume();
             if (ret == ESP_OK) { s_privacy.resumed = true; s_privacy_failures = 0; }
             else privacy_failed("restore resume", ret, now_ms);
         }
@@ -296,10 +292,10 @@ static void reconcile_call_privacy(int64_t now_ms)
     esp_err_t ret = ESP_OK;
     if (action == OMI_PRIVACY_PAUSE) {
         if (s_active_transport == TRANSPORT_NRF52840) {
-            uart_bridge_discard_pending_audio();
+            spi_bridge_discard_pending_audio();
             transport_nrf_reset_tx_cache();
             e2e_diag_reset_all_sources();
-            ret = uart_bridge_mesh_audio_pause();
+            ret = spi_bridge_mesh_audio_pause();
         } else if (s_active_transport == TRANSPORT_ESP_NOW) {
             ret = mesh_set_local_audio_enabled(false);
         }
@@ -307,7 +303,7 @@ static void reconcile_call_privacy(int64_t now_ms)
         if (ret == ESP_OK && epoch == audio_mesh_call_epoch()) s_privacy.pause_acked = true;
     } else {
         if (s_active_transport == TRANSPORT_NRF52840) {
-            uart_bridge_discard_pending_audio();
+            spi_bridge_discard_pending_audio();
             transport_nrf_reset_tx_cache();
             e2e_diag_reset_all_sources();
         } else if (s_active_transport == TRANSPORT_ESP_NOW) {
@@ -316,7 +312,7 @@ static void reconcile_call_privacy(int64_t now_ms)
         }
         if (ret == ESP_OK) ret = audio_reset_mesh_rx();
         if (ret == ESP_OK && s_active_transport == TRANSPORT_NRF52840)
-            ret = uart_bridge_mesh_audio_resume();
+            ret = spi_bridge_mesh_audio_resume();
         if (ret == ESP_OK && epoch == audio_mesh_call_epoch() && !audio_mesh_call_active()) {
             if (s_active_transport == TRANSPORT_ESP_NOW)
                 ret = mesh_set_local_audio_enabled(true);
@@ -755,7 +751,7 @@ static void process_channel_selection(int direction, omi_preview_t previewed)
     s_role_announced = false;
     if (s_active_transport == TRANSPORT_NRF52840) {
         ret = transport_nrf_set_channel(target);
-        uart_bridge_discard_pending_audio();
+        spi_bridge_discard_pending_audio();
         transport_nrf_reset_tx_cache();
     } else if (s_active_transport == TRANSPORT_ESP_NOW) {
         s_esp_channel_pending = true;
@@ -980,7 +976,7 @@ static void log_system_health(int64_t now_ms, int64_t boot_time)
     }
     if (s_active_transport == TRANSPORT_NRF52840) {
         ESP_LOGI(TAG, "  Transport: ESB via nRF52840");
-        ESP_LOGI(TAG, "    Connected: %s", uart_bridge_is_connected() ? "yes" : "no");
+        ESP_LOGI(TAG, "    Connected: %s", spi_bridge_is_connected() ? "yes" : "no");
     }
 
     ESP_LOGI(TAG, "");
@@ -995,10 +991,10 @@ static void select_transport(void)
     ESP_LOGI(TAG, "Detecting mesh transport...");
 
     /* Try the nRF SPI bridge first. */
-    esp_err_t ret = uart_bridge_init();
-    bool probed = ret == ESP_OK && uart_bridge_probe(2000);
-    uart_bridge_status_t status = {0};
-    bool fresh_status = probed && uart_bridge_get_status(&status) == ESP_OK;
+    esp_err_t ret = spi_bridge_init();
+    bool probed = ret == ESP_OK && spi_bridge_probe(2000);
+    spi_bridge_status_t status = {0};
+    bool fresh_status = probed && spi_bridge_get_status(&status) == ESP_OK;
     if (fresh_status && bridge_audio_supports_lc3(status.protocol_version, status.audio_codec,
                                                    status.audio_frame_ms)) {
         s_active_transport = TRANSPORT_NRF52840;
@@ -1017,7 +1013,7 @@ static void select_transport(void)
                      status.protocol_version, status.audio_codec, status.audio_frame_ms,
                      BRIDGE_PROTOCOL_VERSION);
         }
-        uart_bridge_deinit();
+        spi_bridge_deinit();
         transport_nrf_reset_tx_cache();
         s_active_transport = TRANSPORT_ESP_NOW;
     }
@@ -1080,7 +1076,6 @@ static esp_err_t initialize_application(int64_t boot_time)
         ESP_LOGE(TAG, "Failed to initialize audio: %s", esp_err_to_name(ret));
         return ret;
     }
-    ESP_LOGI(TAG, "Audio test flags: force_tx_always=%s", FORCE_TX_ALWAYS_FOR_TEST ? "YES" : "no");
 
     /* Configure audio for mesh mode */
     ret = audio_set_mode(AUDIO_MODE_MESH);
@@ -1252,7 +1247,7 @@ static void run_runtime_health_loop(int64_t boot_time)
 
             if ((now_ms - last_pipe_log_ms) >= PIPE_LOG_INTERVAL_MS) {
                 e2e_diag_log(transport_nrf_node_id());
-                uart_bridge_log_audio_pipe_stats();
+                spi_bridge_log_audio_pipe_stats();
                 last_pipe_log_ms = now_ms;
             }
         }

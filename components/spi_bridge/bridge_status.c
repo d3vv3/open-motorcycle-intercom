@@ -89,7 +89,7 @@ void bridge_status_log_telemetry(int64_t now_us)
  *
  * @return true when a change-relevant field differs from the previous status.
  */
-static bool commit_status(const uart_bridge_status_t *incoming, bool detect_change)
+static bool commit_status(const spi_bridge_status_t *incoming, bool detect_change)
 {
     int64_t received_at_us = esp_timer_get_time();
 
@@ -119,7 +119,7 @@ static bool commit_status(const uart_bridge_status_t *incoming, bool detect_chan
     g_bridge.status_expired = false;
     g_bridge.status_rx_valid++;
     g_bridge.status_age_current_ms = 0;
-    uart_bridge_status_t published_status = g_bridge.status;
+    spi_bridge_status_t published_status = g_bridge.status;
     portEXIT_CRITICAL(&g_bridge_status_lock);
 
     if (g_bridge.status_cb) {
@@ -140,7 +140,7 @@ void bridge_status_apply_v2(const bridge_status_payload_t *payload)
         return;
     }
 
-    uart_bridge_status_t incoming = {
+    spi_bridge_status_t incoming = {
         .mesh_state = payload->mesh_state,
         .role = payload->role,
         .node_id = payload->node_id,
@@ -171,7 +171,7 @@ void bridge_status_apply_v2(const bridge_status_payload_t *payload)
 /* Legacy 3-byte status: [role] [peer_count] [node_id], no mesh state field. */
 void bridge_status_apply_legacy(const uint8_t payload[3])
 {
-    uart_bridge_status_t incoming = {
+    spi_bridge_status_t incoming = {
         .mesh_state =
             payload[0] != 0 && payload[2] != 0 ? BRIDGE_MESH_STATE_ACTIVE : BRIDGE_MESH_STATE_IDLE,
         .role = payload[0],
@@ -190,14 +190,14 @@ void bridge_status_apply_legacy(const uint8_t payload[3])
     }
 }
 
-esp_err_t uart_bridge_get_status(uart_bridge_status_t *status)
+esp_err_t spi_bridge_get_status(spi_bridge_status_t *status)
 {
     if (status == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    /* Called from the audio TX path (uart_bridge_is_mesh_ready): no logging
-     * here. Telemetry is printed by uart_bridge_log_audio_pipe_stats. */
+    /* Called from the audio TX path (spi_bridge_is_mesh_ready): no logging
+     * here. Telemetry is printed by spi_bridge_log_audio_pipe_stats. */
     bool expired = false;
     uint32_t expired_generation = 0;
     int64_t now_us = esp_timer_get_time();
@@ -220,21 +220,21 @@ esp_err_t uart_bridge_get_status(uart_bridge_status_t *status)
         return ESP_ERR_NOT_FOUND;
     }
 
-    memcpy(status, &g_bridge.status, sizeof(uart_bridge_status_t));
+    memcpy(status, &g_bridge.status, sizeof(spi_bridge_status_t));
     portEXIT_CRITICAL(&g_bridge_status_lock);
     return ESP_OK;
 }
 
-bool uart_bridge_is_connected(void)
+bool spi_bridge_is_connected(void)
 {
-    uart_bridge_status_t status;
-    return uart_bridge_get_status(&status) == ESP_OK;
+    spi_bridge_status_t status;
+    return spi_bridge_get_status(&status) == ESP_OK;
 }
 
-bool uart_bridge_is_mesh_ready(void)
+bool spi_bridge_is_mesh_ready(void)
 {
-    uart_bridge_status_t status;
-    esp_err_t err = uart_bridge_get_status(&status);
+    spi_bridge_status_t status;
+    esp_err_t err = spi_bridge_get_status(&status);
 
     portENTER_CRITICAL(&g_bridge_status_lock);
     if (err != ESP_OK) {

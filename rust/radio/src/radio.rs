@@ -286,21 +286,18 @@ impl EsbRadio {
         r.events_bcmatch().write_value(0);
         r.events_crcok().write_value(0);
         r.events_crcerror().write_value(0);
-        #[cfg(feature = "nrf52840")]
-        {
-            r.events_framestart().write_value(0);
-            r.events_edend().write_value(0);
-            r.events_edstopped().write_value(0);
-            r.events_ccaidle().write_value(0);
-            r.events_ccabusy().write_value(0);
-            r.events_ccastopped().write_value(0);
-            r.events_rateboost().write_value(0);
-            r.events_txready().write_value(0);
-            r.events_rxready().write_value(0);
-            r.events_mhrmatch().write_value(0);
-            r.events_sync().write_value(0);
-            r.events_phyend().write_value(0);
-        }
+        r.events_framestart().write_value(0);
+        r.events_edend().write_value(0);
+        r.events_edstopped().write_value(0);
+        r.events_ccaidle().write_value(0);
+        r.events_ccabusy().write_value(0);
+        r.events_ccastopped().write_value(0);
+        r.events_rateboost().write_value(0);
+        r.events_txready().write_value(0);
+        r.events_rxready().write_value(0);
+        r.events_mhrmatch().write_value(0);
+        r.events_sync().write_value(0);
+        r.events_phyend().write_value(0);
     }
 
     // ---- PTX methods ----

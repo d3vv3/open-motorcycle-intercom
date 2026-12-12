@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build paired firmware from a git archive; never flash, tag, or publish.
 
-The ESP32-S31 image is a pure C ESP-IDF build with the LC3 wire options on and the
+The ESP32-S31 image is a pure C ESP-IDF build with LC3 and the
 release sdkconfig overlay; the nRF52840 image is the Rust Embassy firmware built with
 cargo. Both embed the release version and full source SHA."""
 
@@ -37,7 +37,6 @@ RELEASE_DEFAULTS = "sdkconfig.release.esp32s31.defaults"
 # The pure-C S31 build: LC3 is unconditional; serialized single-owner codec
 # with internal buffers. These are also the root CMakeLists.txt defaults, so a
 # plain build is the release build; passing them keeps the release explicit.
-ON_OPTIONS = ("S31_LC3_SERIALIZE", "S31_LC3_INTERNAL_BUFFERS", "S31_LC3_SINGLE_OWNER")
 OFF_OPTIONS = ("S31_TASK_CPU_PROFILE",)
 
 
@@ -401,7 +400,7 @@ def build(scratch: Path, version: str, sha: str, esp_image: str) -> None:
     definitions = [f"-DPROJECT_VER={version}", f"-DOMI_FIRMWARE_VERSION={version}", f"-DOMI_GIT_SHA={sha}",
                    f"-DIDF_TARGET={PROFILE}", "-DSDKCONFIG=/work/esp-sdkconfig",
                    f"-DSDKCONFIG_DEFAULTS=/work/source/sdkconfig.defaults;/work/source/{RELEASE_DEFAULTS}"]
-    definitions += [f"-D{key}=ON" for key in ON_OPTIONS] + [f"-D{key}=OFF" for key in OFF_OPTIONS]
+    definitions += [f"-D{key}=OFF" for key in OFF_OPTIONS]
     command = " ".join(q(arg) for arg in definitions)
     # Explicitly initialize IDF because docker() bypasses the image's entrypoint.
     script = '. "${IDF_PATH:-/opt/esp/idf}/export.sh"\n'
