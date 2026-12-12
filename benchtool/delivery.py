@@ -4,6 +4,10 @@ from dataclasses import dataclass, field
 from itertools import groupby, permutations
 import re
 
+_TX_DETAILS = ("local_prefit_no_time", "local_prefit_consumed", "local_deferred_recovery",
+               "rf_audio_fail", "tx_ring_drop", "tx_purge_drop", "relay_ring_drop",
+               "bundle_late_drop")
+
 
 @dataclass
 class Trace:
@@ -38,12 +42,12 @@ class Trace:
                     "spi_audio_in", "rf_audio_ok", "rf_rx_audio_ok", "spi_out_ok",
                     "tx_audio", "spi_rx", "play_q_ok", "play_q_drop", "prev1_accept",
                     "rx_store_pop", "decode_ok", "i2s_err", "starved", "queue_rejects",
-                    "bad_crc", "boots", "spi_clock_us"):
+                     "bad_crc", "boots", "spi_clock_us", "local_tx_depth", *_TX_DETAILS):
             value = values.get(key)
             if not isinstance(value, int):
                 continue
             history = self.samples.setdefault(key, [])
-            if history and (value < history[-1][1] or at < history[-1][0]
+            if history and ((key != "local_tx_depth" and value < history[-1][1]) or at < history[-1][0]
                             or (key == "boots" and value != history[-1][1])):
                 self.invalid = True
             history.append((at, value))
@@ -58,6 +62,7 @@ def _quiet(samples):
 
 
 def _boundaries(source, tx, rx, sink):
+    tx_keys = ["spi_audio_in", "rf_audio_ok", *(key for key in _TX_DETAILS if key in tx)]
     for a, b in _quiet(tx["rf_audio_ok"]):
         for c, d in _quiet(rx["rf_rx_audio_ok"]):
             start, end = max(a, c), min(b, d)
@@ -66,7 +71,7 @@ def _boundaries(source, tx, rx, sink):
             boundary = {}
             for samples, keys in (
                 (source, "capture_ok vox_skip encode_ok tx_handoff spi_ok"),
-                (tx, "spi_audio_in rf_audio_ok"),
+                (tx, " ".join(tx_keys)),
                 (rx, "rf_rx_audio_ok spi_out_ok tx_audio bad_crc starved queue_rejects"),
                 (sink, "spi_rx play_q_ok play_q_drop prev1_accept rx_store_pop decode_ok i2s_err"),
             ):
@@ -92,7 +97,7 @@ def compute_correlated_delivery(all_stats):
         trace = port.trace
         if not trace.nodes:
             continue
-        if trace.invalid or port.reconnects or len(trace.nodes) != 1:
+        if trace.invalid or len(trace.nodes) != 1:
             return unknown
         node = next(iter(trace.nodes))
         target = radio if {"rf_audio_ok", "rf_rx_audio_ok"} & trace.samples.keys() else esp
@@ -112,6 +117,13 @@ def compute_correlated_delivery(all_stats):
             sent, decoded = counts["encode_ok"], counts["decode_ok"]
             if not sent:
                 continue
+            # A proven predecessor delivers two local entries in one RF packet.
+            if "local_deferred_recovery" in counts:
+                counts["tx_frame_shortfall"] = (counts["spi_audio_in"] - counts["rf_audio_ok"]
+                                                - counts["local_deferred_recovery"])
+            depths = [v for t, v in radio[a].get("local_tx_depth", []) if start <= t <= end]
+            if depths:
+                counts["sampled_tx_depth_max"] = max(depths)
             ordered = [counts[k] for k in (
                 "encode_ok", "tx_handoff", "spi_ok", "spi_audio_in", "rf_audio_ok",
                 "rf_rx_audio_ok", "spi_out_ok", "tx_audio", "spi_rx", "play_q_ok")]
@@ -119,6 +131,7 @@ def compute_correlated_delivery(all_stats):
                     or decoded > counts["rx_store_pop"]
                     or counts["rx_store_pop"] > counts["play_q_ok"] + counts["prev1_accept"]):
                 continue
+            counts["spi_rx_shortfall"] = counts["tx_audio"] - counts["spi_rx"]
             links.append(dict(sender_node=a, receiver_node=b, start=start, end=end,
                               counters=counts, delivery_pct=round(100 * decoded / sent, 2)))
     return {"status": "estimated", "links": links} if links else unknown
