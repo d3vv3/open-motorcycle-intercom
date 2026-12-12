@@ -7,12 +7,12 @@ use core::task::Poll;
 use cortex_m::peripheral::scb::VectActive;
 use critical_section::Mutex;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
-use nrf_embassy::protocol_audio::{IngressAdmissionGate, IngressToken, PreparedIngress};
-use nrf_embassy::runtime::Command;
-use nrf_embassy_firmware::transport::{
+use openhelmet_firmware::transport::{
     PendingAccounting, PendingRequests, SharedInboxSnapshot, TransportError, TransportState,
     thread_access, thread_mode,
 };
+use openhelmet_protocol::protocol_audio::{IngressAdmissionGate, IngressToken, PreparedIngress};
+use openhelmet_protocol::runtime::Command;
 
 static INBOX: Mutex<RefCell<TransportState>> = Mutex::new(RefCell::new(TransportState::inactive()));
 static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -65,7 +65,7 @@ impl Producer {
                 return (Err(TransportError::NotInitialized), false);
             }
             let rc = state.publish(prepared);
-            (Ok(rc), rc != nrf_embassy::protocol_tx::EAGAIN)
+            (Ok(rc), rc != openhelmet_protocol::protocol_tx::EAGAIN)
         })?
     }
     pub(crate) fn command(self, command: Command) -> Result<i32, TransportError> {

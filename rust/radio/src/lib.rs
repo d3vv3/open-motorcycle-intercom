@@ -16,9 +16,8 @@ pub mod config;
 pub mod error;
 pub mod esb;
 pub use esb::{
-    CompletionPolicy, DeadlineGuardError, Esb, OperationEpoch, SendTicket, TxCompletionOrigin,
-    TxDeadlineGuard, TxEndCapture, TxEndCaptureReason, TxFault, TxLaunch, TxObservations,
-    TxOutcome, TxReport,
+    DeadlineGuardError, Esb, OperationEpoch, SendTicket, TxCompletionOrigin, TxDeadlineGuard,
+    TxFault, TxLaunch, TxOutcome, TxReport,
 };
 pub mod header;
 pub mod payload;
@@ -26,8 +25,6 @@ mod rx_metadata;
 pub use rx_metadata::{RxEpoch, RxMetadata};
 pub(crate) mod radio;
 pub mod state_machine;
-pub mod timer;
-pub mod transport;
 
 // Re-export driver types from isr module
 pub mod isr;

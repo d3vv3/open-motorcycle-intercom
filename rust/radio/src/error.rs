@@ -9,8 +9,6 @@ pub enum Error {
     RxEmpty,
     /// Invalid parameter (e.g. payload length > 252).
     InvalidParam,
-    /// Maximum retransmits reached (PTX).
-    MaxRetransmit,
     /// Radio not initialized or in wrong state.
     NotReady,
     /// Address configuration error.
@@ -21,8 +19,6 @@ pub enum Error {
     Busy,
     /// RADIO stop needed a power-cycle; no physical success may be inferred.
     RadioFault,
-    /// MPSL raw API returned an error.
-    Mpsl,
 }
 
 const _: () = {

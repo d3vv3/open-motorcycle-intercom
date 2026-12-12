@@ -1,20 +1,24 @@
 //! IO only. All protocol state and algorithms remain in strict FullProtocolPlatform.
 
-use nrf_embassy::platform::{Effect, Integration, Platform, Reply};
-use nrf_embassy::protocol_adaptive::{AdaptiveEffect, AdaptiveIo, AdaptivePlatform, AdaptiveReply};
-use nrf_embassy::protocol_audio::{AudioEffect, AudioPlatform, IngressAdmissionGate};
-use nrf_embassy::protocol_membership::{
-    MembershipEffect, MembershipOutput, MembershipPlatform, ProtocolState,
-};
-use nrf_embassy::protocol_rx::{RxEffect, RxPlatform};
-use nrf_embassy::protocol_tx::{ClockSnapshot, RadioSend, RadioSendResult, SubmissionDisposition};
-use nrf_embassy::runtime::{ENOTSUP, Membership};
-use nrf_embassy::tdma::Tdma;
-use nrf_embassy_firmware::actor_policy::{
+use openhelmet_firmware::actor_policy::{
     TxWindow, audio_fit_remaining_us, ingress_boundary_gate, runtime_output,
     slot_remaining_physical_us,
 };
-use nrf_embassy_firmware::bridge_rpc::{Error, Request};
+use openhelmet_firmware::bridge_rpc::{Error, Request};
+use openhelmet_protocol::platform::{Effect, Integration, Platform, Reply};
+use openhelmet_protocol::protocol_adaptive::{
+    AdaptiveEffect, AdaptiveIo, AdaptivePlatform, AdaptiveReply,
+};
+use openhelmet_protocol::protocol_audio::{AudioEffect, AudioPlatform, IngressAdmissionGate};
+use openhelmet_protocol::protocol_membership::{
+    MembershipEffect, MembershipOutput, MembershipPlatform, ProtocolState,
+};
+use openhelmet_protocol::protocol_rx::{RxEffect, RxPlatform};
+use openhelmet_protocol::protocol_tx::{
+    ClockSnapshot, RadioSend, RadioSendResult, SubmissionDisposition,
+};
+use openhelmet_protocol::runtime::{ENOTSUP, Membership};
+use openhelmet_protocol::tdma::Tdma;
 
 use crate::{
     bridge_rpc_mailbox, radio_receiver::RadioOwner, shared_clock::SharedClock,
@@ -46,7 +50,7 @@ fn rpc_errno(error: Error) -> i32 {
 
 impl Backend {
     async fn call(&mut self, request: Result<Request, i32>) -> i32 {
-        if nrf_embassy_firmware::bridge_delivery::direct_rx(self.rx_outputs, &request) {
+        if openhelmet_firmware::bridge_delivery::direct_rx(self.rx_outputs, &request) {
             return self.rpc.apply_rx(request);
         }
         match request {

@@ -4,26 +4,26 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU32, Ordering};
 use critical_section::Mutex;
 use embassy_nrf::interrupt::Priority;
-use embassy_nrf::interrupt::typelevel::{Binding, Handler, Interrupt, RADIO, TIMER2, TIMER4};
+use embassy_nrf::interrupt::typelevel::{Binding, Handler, Interrupt, RADIO, TIMER4};
 use embassy_nrf::{Peri, peripherals};
-use embassy_nrf_esb::addresses::EsbAddresses;
-use embassy_nrf_esb::config::{Bitrate, Channel, CrcConfig, EsbConfig, TxPower};
-use embassy_nrf_esb::error::Error;
-use embassy_nrf_esb::payload::PacketPool;
-use embassy_nrf_esb::{Esb, TxFault, TxOutcome};
-use nrf_embassy::protocol_tx::{RadioSend, RadioSendResult, SubmissionDisposition};
-use nrf_embassy::runtime::{EBUSY, EINVAL, ENOTSUP};
-use nrf_embassy_firmware::actor_policy::{RfLifecycle, TxCounters, TxTerminal};
-use nrf_embassy_firmware::diagnostics::RadioSnapshot;
-use nrf_embassy_firmware::receiver::{
+use openhelmet_firmware::actor_policy::{RfLifecycle, TxCounters};
+use openhelmet_firmware::diagnostics::RadioSnapshot;
+use openhelmet_firmware::radio_result::{error_errno, fault_errno, launch_error, record_outcome};
+use openhelmet_firmware::receiver::{
     ReceiverMetadata, ReceiverRecord, ReceiverSnapshot, device_identity,
 };
+use openhelmet_protocol::protocol_tx::{RadioSend, RadioSendResult, SubmissionDisposition};
+use openhelmet_protocol::runtime::EINVAL;
+use openhelmet_radio::Esb;
+use openhelmet_radio::addresses::EsbAddresses;
+use openhelmet_radio::config::{Bitrate, Channel, CrcConfig, EsbConfig, TxPower};
+use openhelmet_radio::payload::PacketPool;
 
 use static_cell::StaticCell;
 
 use crate::shared_clock::SharedClock;
 
-type Facade = Esb<peripherals::TIMER2, 8, 256>;
+type Facade = Esb<8, 256>;
 static POOL: PacketPool<8, 256> = PacketPool::new();
 static FACADE: StaticCell<Facade> = StaticCell::new();
 static DRIVER: Mutex<RefCell<Option<&'static Facade>>> = Mutex::new(RefCell::new(None));
@@ -49,18 +49,8 @@ impl Handler<RADIO> for RadioHandler {
     unsafe fn on_interrupt() {
         IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
         if let Some(driver) = driver() {
-            // SAFETY: installed static facade; equal P2 RADIO/TIMER2 never nest.
+            // SAFETY: installed static facade; equal P2 RADIO/TIMER4 never nest.
             unsafe { driver.on_radio_interrupt() };
-        }
-    }
-}
-
-pub struct TimerHandler;
-impl Handler<TIMER2> for TimerHandler {
-    unsafe fn on_interrupt() {
-        if let Some(driver) = driver() {
-            // SAFETY: only the bound TIMER2 vector, same activation contract.
-            unsafe { driver.on_timer_interrupt() };
         }
     }
 }
@@ -97,14 +87,10 @@ pub(crate) struct RadioOwner {
 
 pub(crate) fn initialize(
     radio: Peri<'static, peripherals::RADIO>,
-    timer: Peri<'static, peripherals::TIMER2>,
     deadline_resources: crate::deadline_guard::Resources,
-    _binding: impl Binding<RADIO, RadioHandler>
-    + Binding<TIMER2, TimerHandler>
-    + Binding<TIMER4, DeadlineHandler>,
+    _binding: impl Binding<RADIO, RadioHandler> + Binding<TIMER4, DeadlineHandler>,
 ) -> RadioOwner {
     RADIO::disable();
-    TIMER2::disable();
     let deadline = crate::deadline_guard::initialize(&radio, deadline_resources);
     crate::clock_or_halt(SharedClock::read_static());
     let ficr = embassy_nrf::pac::FICR;
@@ -118,7 +104,6 @@ pub(crate) fn initialize(
     .expect("two passive RX pipes");
     let config = EsbConfig {
         bitrate: Bitrate::Mbps2,
-        receive_auto_ack: false,
         channel: Channel(40),
         crc: CrcConfig {
             length: 2,
@@ -127,20 +112,16 @@ pub(crate) fn initialize(
         },
         payload_length: 252,
         tx_power: TxPower::Pos8dBm,
-        ..EsbConfig::default()
     };
     let driver: &'static Facade = FACADE.init(
-        Esb::new_with_rx_clock_and_deadline(
-            timer, radio, &POOL, &config, &addresses, rx_clock, deadline,
-        )
-        .expect("passive RX constructor"),
+        Esb::new_with_rx_clock_and_deadline(radio, &POOL, &config, &addresses, rx_clock, deadline)
+            .expect("passive RX constructor"),
     );
     critical_section::with(|cs| *DRIVER.borrow(cs).borrow_mut() = Some(driver));
     RADIO::set_priority(Priority::P2);
-    TIMER2::set_priority(Priority::P2);
     crate::deadline_guard::enable_irq();
     // SAFETY: unique real tokens consumed once, immutable facade/pool static,
-    // all three vectors bound to this facade at nonnesting P2, TIMER0 at P3.
+    // both vectors bound to this facade at nonnesting P2, TIMER0 at P3.
     // Shared clock initialized; hook accesses only independent CS clock state.
     // Embassy thread executor wakers defer polling. No NMI/fault facade access,
     // competing raw RADIO owner or FEM/MPSL exists here. Only the actor can send;
@@ -180,31 +161,6 @@ fn now() -> u64 {
     crate::clock_or_halt(SharedClock::read_static()) as u64
 }
 
-pub(crate) fn error_errno(error: Error) -> i32 {
-    match error {
-        Error::TxFull | Error::RxEmpty | Error::OutOfMemory => -11,
-        Error::InvalidParam | Error::InvalidAddress => EINVAL,
-        Error::MaxRetransmit => -110,
-        Error::NotReady => ENOTSUP,
-        Error::Busy => EBUSY,
-        Error::RadioFault | Error::Mpsl => -5,
-    }
-}
-
-fn fault_errno(fault: TxFault) -> i32 {
-    match fault {
-        TxFault::WrongContext => -1,
-        TxFault::Busy => EBUSY,
-        TxFault::NotReady => ENOTSUP,
-        TxFault::TimedOut | TxFault::Deadline => -110,
-        TxFault::Cancelled => -125,
-        TxFault::StaleEpoch => -116,
-        TxFault::RxEpochOverflow => -75,
-        TxFault::ReceiverUnavailable => -11,
-        TxFault::DeadlineGuardFault | TxFault::PowerCycled | TxFault::ClockRegressed => -5,
-    }
-}
-
 impl RadioOwner {
     pub(crate) fn snapshot(&self) -> RadioSnapshot {
         let (wanted, min_epoch, _) = self.lifecycle.snapshot();
@@ -218,6 +174,7 @@ impl RadioOwner {
                 .map(|epoch| epoch.value()),
             channel: self.channel,
             tx: self.tx,
+            rx: POOL.rx_counters(),
         }
     }
     pub(crate) fn identity(&self) -> [u8; 5] {
@@ -292,7 +249,7 @@ impl RadioOwner {
         let result = match deadline {
             Some(until) => {
                 if let Err(result) =
-                    nrf_embassy_firmware::actor_policy::bounded_air_deadline_classified(
+                    openhelmet_firmware::actor_policy::bounded_air_deadline_classified(
                         now_us as i64,
                         until as i64,
                         packet.bytes.len(),
@@ -307,31 +264,12 @@ impl RadioOwner {
         };
         let ticket = match result {
             Ok(ticket) => ticket,
-            Err(error) => {
-                // A failed launch may already have touched hardware, even
-                // though the driver did not return a ticket.
-                return RadioSendResult {
-                    code: error_errno(error),
-                    disposition: SubmissionDisposition::Unknown,
-                };
-            }
+            Err(error) => return launch_error(error),
         };
 
         let report = ticket.wait(now).await;
 
-        let (terminal, rc) = match report.outcome {
-            TxOutcome::PhysicalComplete => (TxTerminal::PhysicalComplete, 0),
-            TxOutcome::Pending => (TxTerminal::Pending, -5),
-            TxOutcome::Fault(fault) => (
-                if matches!(fault, TxFault::Deadline | TxFault::TimedOut) {
-                    TxTerminal::Deadline
-                } else {
-                    TxTerminal::Fault
-                },
-                fault_errno(fault),
-            ),
-        };
-        self.tx.record_send_result(terminal, rc)
+        record_outcome(&mut self.tx, report.outcome)
     }
 
     pub(crate) fn service(&mut self) {
