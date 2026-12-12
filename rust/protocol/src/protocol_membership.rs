@@ -390,7 +390,7 @@ impl Runtime {
         input: Input<'_>,
         p: &mut impl MembershipPlatform,
     ) -> Result<bool, Error> {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
+        if !accepts_protocol_algorithms(p) {
             return Err(Error::NotIntegrated);
         }
         match input {

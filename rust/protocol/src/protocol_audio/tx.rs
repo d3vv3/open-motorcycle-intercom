@@ -314,7 +314,7 @@ impl Runtime {
         _frame: u32,
         p: &mut impl AdaptivePlatform,
     ) {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms()) {
+        if !accepts_protocol_algorithms(p) {
             return;
         }
         self.audio_drain_ingress(p);

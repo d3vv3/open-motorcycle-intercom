@@ -1,11 +1,11 @@
-//! Default-off composition of the ten lifecycle functions with the 98 adapters.
+//! Protocol dispatch for a single runtime owner.
 //! ActorOracle is serial simulation only. Physical radio/clock/TDMA/bridge IO
 //! remains external, and callbacks may not publish reentrant commands.
 use crate::platform::{accepts_protocol_algorithms, Effect, Integration, Platform, Reply};
 use crate::protocol_adaptive::{AdaptiveEffect, AdaptiveIo, AdaptivePlatform, AdaptiveReply};
-use crate::protocol_audio::{AudioEffect, AudioPlatform};
+use crate::protocol_audio::{AudioEffect, AudioPlatform, FullAudioPlatform};
 use crate::protocol_membership::{Input, MembershipEffect, MembershipPlatform, ProtocolState};
-use crate::protocol_rx::{FullRxPlatform, RxEffect, RxPlatform};
+use crate::protocol_rx::{RxEffect, RxPlatform};
 use crate::protocol_tx::{ClockSnapshot, RadioSend};
 use crate::runtime::{Runtime, ENOTSUP};
 
@@ -53,9 +53,7 @@ impl<P: RxPlatform> Platform for FullProtocolPlatform<'_, P> {
         self.0.tx_window_valid()
     }
     async fn dispatch_protocol_async(&mut self, r: &mut Runtime, e: Effect) -> Option<Reply> {
-        if owned_effect(e)
-            && !accepts_protocol_algorithms(self.integration(), self.owned_protocol_algorithms())
-        {
+        if owned_effect(e) && !accepts_protocol_algorithms(self) {
             return Some(Reply::Value(ENOTSUP));
         }
         match e {
@@ -103,9 +101,7 @@ impl<P: RxPlatform> Platform for FullProtocolPlatform<'_, P> {
         true
     }
     fn dispatch_protocol(&mut self, r: &mut Runtime, e: Effect) -> Option<Reply> {
-        if owned_effect(e)
-            && !accepts_protocol_algorithms(self.integration(), self.owned_protocol_algorithms())
-        {
+        if owned_effect(e) && !accepts_protocol_algorithms(self) {
             return Some(Reply::Value(ENOTSUP));
         }
         match e {
@@ -132,10 +128,9 @@ impl<P: RxPlatform> Platform for FullProtocolPlatform<'_, P> {
             | Effect::CoordinatorTimeout
             | Effect::OwnedMembershipTimer(_) => Some(Reply::Value(ENOTSUP)),
             Effect::MembershipTimer(_) => Some(Reply::Value(ENOTSUP)),
-            _ => {
-                let mut rx = FullRxPlatform(self);
-                rx.dispatch_rx(e, r).or_else(|| rx.dispatch_audio(e, r))
-            }
+            _ => r
+                .dispatch_rx_lifecycle(self, e)
+                .or_else(|| FullAudioPlatform(self).dispatch_audio(e, r)),
         }
     }
 }
@@ -147,7 +142,9 @@ impl<P: RxPlatform> MembershipPlatform for FullProtocolPlatform<'_, P> {
         self.0.membership_output_async(output).await
     }
     async fn dispatch_membership_async(&mut self, e: MembershipEffect, r: &mut Runtime) -> bool {
-        FullRxPlatform(self).dispatch_membership_async(e, r).await
+        FullAudioPlatform(self)
+            .dispatch_membership_async(e, r)
+            .await
     }
     fn uptime_ms(&mut self) -> i64 {
         self.0.uptime_ms()
@@ -156,7 +153,7 @@ impl<P: RxPlatform> MembershipPlatform for FullProtocolPlatform<'_, P> {
         self.0.membership_effect(e, s)
     }
     fn dispatch_membership(&mut self, e: MembershipEffect, r: &mut Runtime) -> bool {
-        FullRxPlatform(self).dispatch_membership(e, r)
+        FullAudioPlatform(self).dispatch_membership(e, r)
     }
 }
 impl<P: RxPlatform> AdaptivePlatform for FullProtocolPlatform<'_, P> {

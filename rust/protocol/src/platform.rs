@@ -12,7 +12,11 @@ pub enum Integration {
     HardwareUnqualified,
 }
 
-pub const fn accepts_protocol_algorithms(integration: Integration, owned_protocol: bool) -> bool {
+pub fn accepts_protocol_algorithms(p: &impl Platform) -> bool {
+    protocol_eligible(p.integration(), p.owned_protocol_algorithms())
+}
+
+pub(crate) const fn protocol_eligible(integration: Integration, owned_protocol: bool) -> bool {
     match integration {
         Integration::ActorOracle => true,
         Integration::HardwareUnqualified => owned_protocol,

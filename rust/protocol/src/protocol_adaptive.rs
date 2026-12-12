@@ -1137,9 +1137,7 @@ impl Runtime {
         timestamp_us: i64,
         p: &mut impl AdaptivePlatform,
     ) -> Result<bool, Error> {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms())
-            || !p.owned_adaptive_wrappers()
-        {
+        if !accepts_protocol_algorithms(p) || !p.owned_adaptive_wrappers() {
             return Err(Error::NotIntegrated);
         }
         if !control_size(h.packet_type, h.payload_len) {

@@ -675,7 +675,7 @@ fn successful_strict_init_and_start_preserve_lifecycle_effect_order() {
 
 #[test]
 fn integration_permissions_separate_algorithms_from_fixtures() {
-    use crate::platform::{accepts_protocol_algorithms, allows_fixture_injection};
+    use crate::platform::{allows_fixture_injection, protocol_eligible};
     for (integration, owned, expected) in [
         (Integration::ActorOracle, false, true),
         (Integration::ActorOracle, true, true),
@@ -684,7 +684,7 @@ fn integration_permissions_separate_algorithms_from_fixtures() {
         (Integration::NotIntegrated, false, false),
         (Integration::NotIntegrated, true, false),
     ] {
-        assert_eq!(accepts_protocol_algorithms(integration, owned), expected);
+        assert_eq!(protocol_eligible(integration, owned), expected);
         assert_eq!(
             allows_fixture_injection(integration),
             integration == Integration::ActorOracle

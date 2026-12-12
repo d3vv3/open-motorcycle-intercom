@@ -12,9 +12,7 @@ impl Runtime {
         received_us: i64,
         p: &mut impl AdaptivePlatform,
     ) -> Result<bool, Error> {
-        if !accepts_protocol_algorithms(p.integration(), p.owned_protocol_algorithms())
-            || !p.owned_audio_wrappers()
-        {
+        if !accepts_protocol_algorithms(p) || !p.owned_audio_wrappers() {
             return Err(Error::NotIntegrated);
         }
         let raw = data.get(..9).ok_or(Error::ShortPayload)?;
