@@ -702,11 +702,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Inner<T, N, SIZE> {
         };
         let mut parts = self.take_parts();
         parts.prepare(&self.config, &self.addresses, reset_duplicates);
-        self.role = Some(Role::Prx(EsbPrx::from_parts(
-            parts,
-            &self.config,
-            &self.addresses,
-        )));
+        self.role = Some(Role::Prx(EsbPrx::from_parts(parts, &self.addresses)));
         let Role::Prx(driver) = self.role.as_mut().expect("PRX was published") else {
             unreachable!()
         };
@@ -1038,11 +1034,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
             }
             let mut parts = inner.take_parts();
             parts.prepare(&inner.config, &inner.addresses, false);
-            inner.role = Some(Role::Ptx(EsbPtx::from_parts(
-                parts,
-                &inner.config,
-                inner.next_pid,
-            )));
+            inner.role = Some(Role::Ptx(EsbPtx::from_parts(parts, inner.next_pid)));
             let epoch = inner.control.begin_until(now_us, until_us);
             let deadline_us = inner
                 .control
@@ -2170,13 +2162,6 @@ mod tests {
         }
         let provider: &dyn TxDeadlineGuard = &LegacyGuard;
         assert_eq!(provider.launch(OperationEpoch(1)), Ok(TxLaunch::Cpu));
-        let driver = include_str!("isr.rs");
-        assert!(driver.contains(
-            "fn begin_exclusive_no_ack(&mut self, pipe: u8, payload: &[u8]) -> Result<(), Error>"
-        ));
-        assert!(driver.contains(
-            "self.begin_exclusive_no_ack_with_launch(pipe, payload, || Ok(TxLaunch::Cpu))"
-        ));
     }
 
     #[test]

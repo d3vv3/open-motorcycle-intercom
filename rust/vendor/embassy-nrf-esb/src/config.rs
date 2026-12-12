@@ -59,7 +59,7 @@ mod tests {
     }
 
     #[test]
-    fn receive_auto_ack_policy_obeys_local_and_wire_flags() {
+    fn auto_ack_is_rejected() {
         for receive_auto_ack in [false, true] {
             let config = EsbConfig {
                 receive_auto_ack,
@@ -73,9 +73,6 @@ mod tests {
                     Ok(())
                 }
             );
-            for no_ack in [false, true] {
-                assert_eq!(config.should_ack(no_ack), receive_auto_ack && !no_ack);
-            }
         }
     }
 
@@ -143,37 +140,6 @@ mod tests {
 
         config.retransmit.delay_us = minimum_delay + 1;
         assert_eq!(config.validate(), Ok(()));
-    }
-
-    #[test]
-    fn ramp_mode_selects_ptx_timer_values() {
-        let config = EsbConfig::default();
-        #[cfg(feature = "fast-ru")]
-        {
-            assert_eq!(EFFECTIVE_RAMP_UP_US, 40);
-            assert_eq!(config.retransmit_timer_delay_us(), 460);
-            assert_eq!(config.ack_timer_timeout_us(), 160);
-        }
-        #[cfg(not(feature = "fast-ru"))]
-        {
-            assert_eq!(EFFECTIVE_RAMP_UP_US, 140);
-            assert_eq!(config.retransmit_timer_delay_us(), 360);
-            assert_eq!(config.ack_timer_timeout_us(), 260);
-        }
-    }
-
-    #[test]
-    fn ptx_timer_values_saturate_at_u16_bounds() {
-        let config = EsbConfig {
-            retransmit: RetransmitConfig {
-                delay_us: 0,
-                ..Default::default()
-            },
-            ack_timeout_us: u16::MAX,
-            ..Default::default()
-        };
-        assert_eq!(config.retransmit_timer_delay_us(), 0);
-        assert_eq!(config.ack_timer_timeout_us(), u16::MAX);
     }
 
     #[test]
@@ -335,20 +301,6 @@ impl Default for EsbConfig {
 }
 
 impl EsbConfig {
-    pub(crate) fn retransmit_timer_delay_us(&self) -> u16 {
-        self.retransmit
-            .delay_us
-            .saturating_sub(EFFECTIVE_RAMP_UP_US)
-    }
-
-    pub(crate) fn ack_timer_timeout_us(&self) -> u16 {
-        self.ack_timeout_us.saturating_add(EFFECTIVE_RAMP_UP_US)
-    }
-
-    pub(crate) fn should_ack(&self, no_ack: bool) -> bool {
-        self.receive_auto_ack && !no_ack
-    }
-
     /// Return a copy of this config with a different maximum payload length.
     ///
     /// This is a convenience for higher-level protocols that need payloads

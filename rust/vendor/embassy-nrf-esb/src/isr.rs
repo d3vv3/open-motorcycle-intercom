@@ -1,41 +1,4 @@
-//! ESB ISR glue and async driver API.
-//!
-//! Provides the user-facing API for ESB PTX and PRX modes:
-//! - `EsbPtx`: async PTX driver with `send().await`
-//! - `EsbPrx`: async PRX driver with `receive().await`
-//! - ISR handler methods called from `#[interrupt]` handlers
-//!
-//! The RADIO ISR re-entry guard and TIMER → RADIO pending pattern are adapted
-//! from [esb-ng](https://github.com/jamesmunns/esb) (MIT OR Apache-2.0).
-//! See `NOTICE.md` for attribution.
-//!
-//! # Single-ISR-context architecture (R9)
-//!
-//! All ESB state machine logic runs in the RADIO ISR. The TIMER ISR is
-//! minimal: clear events, set flag, pend RADIO ISR.
-//!
-//! # Usage
-//!
-//! ```ignore
-//! static ESB: StaticCell<EsbPtx<TIMER1>> = StaticCell::new();
-//! let ptx = ESB.init(EsbPtx::new(timer, radio, &pool, &config, &addresses, 0)?);
-//! // Bind vectors and set non-nesting IRQ priorities before activation.
-//! unsafe { ptx.activate(); }
-//!
-//! #[embassy_nrf::pac::interrupt]
-//! fn RADIO() { unsafe { ptx.on_radio_interrupt(); } }
-//!
-//! #[embassy_nrf::pac::interrupt]
-//! fn TIMER1() { unsafe { ptx.on_timer_interrupt(); } }
-//! ```
-
-use core::cell::UnsafeCell;
-#[allow(unused_imports)]
-use core::future::poll_fn;
 use core::sync::atomic::{AtomicBool, Ordering};
-use core::task::Poll;
-
-use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::addresses::EsbAddresses;
 use crate::config::EsbConfig;
@@ -45,7 +8,6 @@ use crate::header::EsbHeader;
 use crate::payload::PacketPool;
 use crate::radio::{EsbRadio, StopOutcome};
 use crate::state_machine::{ExclusiveSendError, PrxStateMachine, PtxStateMachine};
-use crate::suspend::EsbSavedState;
 use crate::timer::{EsbTimer, TimerInstance};
 
 /// Default pool size (number of packet buffers).
@@ -140,11 +102,6 @@ impl<T: TimerInstance> Drop for IrqMask<T> {
     }
 }
 
-fn with_irqs_masked<T: TimerInstance, R>(f: impl FnOnce() -> R) -> R {
-    let _guard = IrqMask::<T>::new();
-    f()
-}
-
 pub(crate) fn unpend_irqs<T: TimerInstance>() {
     unpend_radio_irq();
     cortex_m::peripheral::NVIC::unpend(crate::timer::timer_interrupt::<T>());
@@ -155,27 +112,6 @@ fn validate_pool<const N: usize, const SIZE: usize>(payload_length: u8) -> Resul
         return Err(Error::InvalidParam);
     }
     Ok(())
-}
-
-fn update_default_pipe(default_pipe: &mut u8, pipe: u8) {
-    *default_pipe = pipe;
-}
-
-struct SuspendRequestGuard<'a> {
-    requested: &'a AtomicBool,
-}
-
-impl<'a> SuspendRequestGuard<'a> {
-    fn new(requested: &'a AtomicBool) -> Self {
-        requested.store(true, Ordering::Release);
-        Self { requested }
-    }
-}
-
-impl Drop for SuspendRequestGuard<'_> {
-    fn drop(&mut self) {
-        self.requested.store(false, Ordering::Release);
-    }
 }
 
 // ---- PTX Driver ----
@@ -189,55 +125,25 @@ pub struct EsbPtx<
     const N: usize = DEFAULT_POOL_N,
     const SIZE: usize = DEFAULT_POOL_SIZE,
 > {
-    sm: UnsafeCell<PtxStateMachine<T>>,
+    sm: PtxStateMachine<T>,
     _radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
     pool: &'static PacketPool<N, SIZE>,
     /// Shared flag set by TIMER ISR, read/cleared by RADIO ISR.
     timer_flag: AtomicBool,
-    /// Set by RADIO ISR when max retransmit attempts reached, cleared by app.
-    max_attempts_flag: AtomicBool,
-    /// Set by app to request ISR to stop after current transaction.
-    suspend_requested: AtomicBool,
-    /// Woken by ISR when it goes idle with suspend_requested set.
-    suspend_signal: AtomicWaker,
-    max_payload_len: usize,
 }
 
-// SAFETY: `EsbPtx` is intended to live in a `static`. The inner state machine
-// is mutated from RADIO ISR context and from a small set of task-context
-// methods. Task-context direct state access masks RADIO/TIMER and PRIMASK before touching
-// `sm`; ISR entrypoints are documented as ISR-only and are not re-entrant on
-// Cortex-M. The packet pool is `'static` and enforces buffer ownership with
-// atomic state transitions.
-unsafe impl<T: TimerInstance, const N: usize, const SIZE: usize> Send for EsbPtx<T, N, SIZE> {}
-unsafe impl<T: TimerInstance, const N: usize, const SIZE: usize> Sync for EsbPtx<T, N, SIZE> {}
-
-#[allow(dead_code)]
 impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
-    pub(crate) fn from_parts(
-        parts: DriverParts<T, N, SIZE>,
-        config: &EsbConfig,
-        next_pid: u8,
-    ) -> Self {
+    pub(crate) fn from_parts(parts: DriverParts<T, N, SIZE>, next_pid: u8) -> Self {
         Self {
-            sm: UnsafeCell::new(PtxStateMachine::from_parts(
-                parts.radio,
-                parts.timer,
-                config,
-                next_pid,
-            )),
+            sm: PtxStateMachine::from_parts(parts.radio, parts.timer, next_pid),
             _radio: parts.radio_token,
             pool: parts.pool,
             timer_flag: AtomicBool::new(false),
-            max_attempts_flag: AtomicBool::new(false),
-            suspend_requested: AtomicBool::new(false),
-            suspend_signal: AtomicWaker::new(),
-            max_payload_len: usize::from(config.payload_length),
         }
     }
 
     pub(crate) fn into_parts(self) -> (DriverParts<T, N, SIZE>, u8) {
-        let (radio, timer, next_pid) = self.sm.into_inner().into_parts();
+        let (radio, timer, next_pid) = self.sm.into_parts();
         (
             DriverParts {
                 radio,
@@ -250,7 +156,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
     }
 
     pub(crate) fn quiesce(&mut self) -> StopOutcome {
-        let sm = self.sm.get_mut();
+        let sm = &mut self.sm;
         let stop = sm.quiesce(self.pool);
         self.timer_flag.store(false, Ordering::Release);
         unpend_irqs::<T>();
@@ -261,14 +167,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
         }
     }
 
-    pub(crate) fn begin_exclusive_no_ack(&mut self, pipe: u8, payload: &[u8]) -> Result<(), Error> {
-        self.begin_exclusive_no_ack_with_launch(pipe, payload, || Ok(TxLaunch::Cpu))
-            .map_err(|error| match error {
-                ExclusiveSendError::Driver(error) => error,
-                ExclusiveSendError::Guard(_) => unreachable!("CPU launch cannot fail"),
-            })
-    }
-
     pub(crate) fn begin_exclusive_no_ack_with_launch(
         &mut self,
         pipe: u8,
@@ -276,7 +174,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
         launch: impl FnOnce() -> Result<TxLaunch, DeadlineGuardError>,
     ) -> Result<(), ExclusiveSendError> {
         self.sm
-            .get_mut()
             .start_exclusive_no_ack_with_launch(self.pool, pipe, payload, launch)
     }
 
@@ -285,8 +182,8 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
         before_completion: impl FnOnce(),
     ) -> Option<StopOutcome> {
         let timer = self.timer_flag.swap(false, Ordering::AcqRel);
-        let sm = self.sm.get_mut();
-        sm.handle_radio_event_with_completion(self.pool, timer, true, before_completion);
+        let sm = &mut self.sm;
+        sm.handle_radio_event_with_completion(self.pool, timer, before_completion);
         let completion = sm.take_no_ack_completion();
         if sm.radio.take_stop_fault() {
             Some(StopOutcome::PowerCycled)
@@ -297,325 +194,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPtx<T, N, SIZE> {
 
     pub(crate) fn exclusive_timer_event(&mut self) {
         self.timer_flag.store(true, Ordering::Release);
-        self.sm.get_mut().handle_timer_event();
-    }
-
-    /// Create a new PTX driver.
-    ///
-    /// - `timer`: Embassy TIMER peripheral (consumed, prevents other access)
-    /// - `_radio`: Embassy RADIO peripheral (consumed for ownership proof)
-    /// - `pool`: Static packet pool
-    /// - `config`: ESB configuration
-    /// - `addresses`: ESB address configuration
-    /// - `tx_pipe`: Pipe number for TX (typically 0)
-    ///
-    /// Validates configuration/pool before MMIO and returns with both IRQs
-    /// masked and unpended. Place statically, bind IRQs, then activate.
-    pub fn new(
-        timer: embassy_nrf::Peri<'static, T>,
-        _radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
-        pool: &'static PacketPool<N, SIZE>,
-        config: &EsbConfig,
-        addresses: &EsbAddresses,
-        tx_pipe: u8,
-    ) -> Result<Self, Error> {
-        config.validate()?;
-        validate_pool::<N, SIZE>(config.payload_length)?;
-        if tx_pipe >= 8 {
-            return Err(Error::InvalidParam);
-        }
-        let guard = IrqMask::<T>::new();
-        unpend_irqs::<T>();
-        let mut radio = EsbRadio::new(crate::pac::RADIO);
-        radio.stop();
-        radio.init(config, addresses);
-
-        let esb_timer = EsbTimer::new(timer);
-        let sm = PtxStateMachine::new(radio, esb_timer, config, tx_pipe);
-
-        unpend_irqs::<T>();
-        guard.keep_masked();
-
-        Ok(Self {
-            sm: UnsafeCell::new(sm),
-            _radio,
-            pool,
-            timer_flag: AtomicBool::new(false),
-            max_attempts_flag: AtomicBool::new(false),
-            suspend_requested: AtomicBool::new(false),
-            suspend_signal: AtomicWaker::new(),
-            max_payload_len: config.payload_length as usize,
-        })
-    }
-
-    /// Called from the RADIO interrupt handler.
-    ///
-    /// Processes radio events and advances the PTX state machine.
-    /// Unpends RADIO ISR to prevent spurious re-entry (esb-ng line 149).
-    ///
-    /// # Safety
-    /// Call only from this driver's bound RADIO IRQ after activation. RADIO and
-    /// TIMER handlers must not nest or run concurrently, and no task or handler
-    /// may hold a state-machine, RADIO, or TIMER borrow across this call.
-    pub unsafe fn on_radio_interrupt(&self) {
-        let timer_flag = self.timer_flag.load(Ordering::Acquire);
-        if timer_flag {
-            self.timer_flag.store(false, Ordering::Release);
-        }
-        let suppress = self.suspend_requested.load(Ordering::Acquire);
-        // SAFETY: ISR-only access — no concurrent ISR or app mutation of sm.
-        let sm = unsafe { &mut *self.sm.get() };
-        let event = sm.handle_radio_event(self.pool, timer_flag, suppress);
-        if event == crate::state_machine::PtxEvent::MaxAttempts {
-            self.max_attempts_flag.store(true, Ordering::Release);
-        }
-
-        if suppress && sm.state() == crate::state_machine::StatePtx::Idle {
-            self.suspend_signal.wake();
-        }
-
-        // Clear any latched RADIO pending bit to prevent spurious re-entry
-        // (esb-ng irq.rs line 149).
-        #[cfg(feature = "nrf52840")]
-        cortex_m::peripheral::NVIC::unpend(crate::pac::Interrupt::RADIO);
-    }
-
-    /// Called from the TIMER interrupt handler.
-    ///
-    /// Minimal: sets flag, then clears timer events and pends RADIO ISR (R9).
-    /// Flag must be set BEFORE pending RADIO ISR to prevent race (esb-ng line 63).
-    /// # Safety
-    /// Call only from this driver's bound TIMER IRQ after activation. It must
-    /// not nest with RADIO, reenter, or overlap any RADIO/TIMER/state borrow.
-    pub unsafe fn on_timer_interrupt(&self) {
-        self.timer_flag.store(true, Ordering::Release);
-        // SAFETY: ISR-only access.
-        let sm = unsafe { &*self.sm.get() };
-        sm.handle_timer_event();
-    }
-
-    /// Unsupported ACK-requesting TX API; always returns InvalidParam.
-    ///
-    /// Use [`send_no_ack`](Self::send_no_ack) for the supported profile.
-    pub async fn send(&self, payload: &[u8]) -> Result<(), Error> {
-        self.send_to(0, payload).await
-    }
-
-    /// Unsupported ACK-requesting TX API; always returns InvalidParam.
-    ///
-    /// Use [`send_no_ack_to`](Self::send_no_ack_to); nothing is allocated/queued.
-    pub async fn send_to(&self, pipe: u8, payload: &[u8]) -> Result<(), Error> {
-        let _ = (pipe, payload);
-        Err(Error::InvalidParam)
-    }
-
-    /// Queue a NoAck packet for transmission on the current default pipe.
-    ///
-    /// NoAck packets do not wait for acknowledgment. Use
-    /// [`send_no_ack_to`](Self::send_no_ack_to) for multi-pipe firmware or
-    /// when multiple tasks can enqueue packets.
-    pub async fn send_no_ack(&self, payload: &[u8]) -> Result<(), Error> {
-        let pipe = self.default_pipe();
-        self.send_no_ack_to(pipe, payload).await
-    }
-
-    /// Queue a NoAck packet for transmission on a specific pipe.
-    ///
-    /// The pipe is stored in the packet metadata. Returns [`Error::TxFull`]
-    /// when the packet pool is full and [`Error::InvalidParam`] for an invalid
-    /// pipe, empty payload, or oversized payload.
-    pub async fn send_no_ack_to(&self, pipe: u8, payload: &[u8]) -> Result<(), Error> {
-        if pipe >= 8 {
-            return Err(Error::InvalidParam);
-        }
-        if payload.is_empty() || payload.len() > self.max_payload_len {
-            return Err(Error::InvalidParam);
-        }
-        let payload_offset = EsbHeader::PAYLOAD_OFFSET;
-        if payload_offset + payload.len() > SIZE {
-            return Err(Error::InvalidParam);
-        }
-        let idx = self.pool.alloc_tx().ok_or(Error::TxFull)?;
-
-        let header = unsafe { self.pool.header_mut(idx) };
-        header.pipe = pipe;
-        header.length = payload.len() as u8;
-        header.set_no_ack(true);
-
-        let buf = unsafe { self.pool.buf_mut(idx) };
-        buf[payload_offset..payload_offset + payload.len()].copy_from_slice(payload);
-
-        self.pool.enqueue_tx(idx).await;
-        // SAFETY: trigger_send only writes NVIC, no data race with ISR.
-        with_irqs_masked::<T, _>(|| unsafe { &*self.sm.get() }.trigger_send());
-        Ok(())
-    }
-
-    /// Try to receive an ACK payload (non-blocking).
-    pub fn try_receive(&self) -> Option<ReceivedPacket<'_, N, SIZE>> {
-        let idx = self.pool.try_receive_rx()?;
-        Some(ReceivedPacket {
-            pool: self.pool,
-            idx,
-        })
-    }
-
-    /// Receive an ACK payload (async).
-    pub async fn receive(&self) -> ReceivedPacket<'_, N, SIZE> {
-        let idx = self.pool.receive_rx().await;
-        ReceivedPacket {
-            pool: self.pool,
-            idx,
-        }
-    }
-
-    /// Set the default TX pipe for subsequent [`send_no_ack`](Self::send_no_ack) calls.
-    ///
-    /// This is only a convenience default for simple single-task firmware.
-    /// Already queued packets keep their own pipe metadata. Prefer
-    /// [`send_no_ack_to`](Self::send_no_ack_to)
-    /// when multiple tasks or queued multi-pipe traffic are used.
-    pub fn set_pipe(&self, pipe: u8) {
-        debug_assert!(pipe < 8);
-        if pipe >= 8 {
-            return;
-        }
-        with_irqs_masked::<T, _>(|| {
-            let sm = unsafe { &mut *self.sm.get() };
-            // A queued send may already have pended RADIO. Preserve that work.
-            update_default_pipe(&mut sm.tx_pipe, pipe);
-        });
-    }
-
-    /// Get current PTX state.
-    pub fn state(&self) -> crate::state_machine::StatePtx {
-        with_irqs_masked::<T, _>(|| unsafe { &*self.sm.get() }.state())
-    }
-
-    /// Check if max retransmit attempts was reached since last check.
-    ///
-    /// Returns `true` if a packet was dropped due to max retransmit.
-    /// Clears the flag on read.
-    pub fn max_attempts_reached(&self) -> bool {
-        self.max_attempts_flag.swap(false, Ordering::AcqRel)
-    }
-
-    /// Check if the PTX transmitter is idle (no packet in flight).
-    pub fn is_tx_idle(&self) -> bool {
-        self.state() == crate::state_machine::StatePtx::Idle
-    }
-
-    fn default_pipe(&self) -> u8 {
-        with_irqs_masked::<T, _>(|| unsafe { &*self.sm.get() }.tx_pipe)
-    }
-
-    // ---- Suspend / Resume ----
-
-    /// Non-blocking suspend. Returns `Err(Busy)` if mid-transaction.
-    ///
-    /// After success, RADIO IRQ is disabled and the radio is stopped.
-    /// Call `restore()` to re-initialize and resume operation.
-    pub fn try_suspend(&self) -> Result<EsbSavedState, Error> {
-        let guard = IrqMask::<T>::new();
-
-        let sm = unsafe { &mut *self.sm.get() };
-        if sm.state() != crate::state_machine::StatePtx::Idle {
-            return Err(Error::Busy);
-        }
-
-        let saved = sm.do_suspend(self.pool);
-        unpend_irqs::<T>();
-        guard.keep_masked();
-        Ok(saved)
-    }
-
-    /// Async suspend. Waits for current transaction to complete, then suspends.
-    ///
-    /// If already idle, returns immediately. Otherwise, signals the ISR to
-    /// stop after the current transaction and waits for it to go idle.
-    ///
-    /// After return, RADIO IRQ is disabled and the radio is stopped.
-    /// Call `restore()` to re-initialize and resume operation.
-    pub async fn suspend(&self) -> EsbSavedState {
-        // Fast path: already idle
-        if let Ok(saved) = self.try_suspend() {
-            return saved;
-        }
-
-        // Set the flag so ISR will suppress new TX after current transaction.
-        // If this future is cancelled, the guard clears the request.
-        let _request_guard = SuspendRequestGuard::new(&self.suspend_requested);
-
-        // Re-check under IRQ-disabled to close the race window where
-        // the ISR completed between try_suspend() fail and the store above.
-        {
-            let guard = IrqMask::<T>::new();
-            let sm = unsafe { &mut *self.sm.get() };
-            if sm.state() == crate::state_machine::StatePtx::Idle {
-                let saved = sm.do_suspend(self.pool);
-                unpend_irqs::<T>();
-                guard.keep_masked();
-                return saved;
-            }
-        }
-
-        // ISR is running and will see suspend_requested — wait for wake.
-        core::future::poll_fn(|cx| {
-            self.suspend_signal.register(cx.waker());
-            let state = with_irqs_masked::<T, _>(|| unsafe { &*self.sm.get() }.state());
-            if state == crate::state_machine::StatePtx::Idle {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
-
-        // ISR is done and state is idle — finalize
-        let guard = IrqMask::<T>::new();
-        let sm = unsafe { &mut *self.sm.get() };
-        let saved = sm.do_suspend(self.pool);
-        unpend_irqs::<T>();
-        guard.keep_masked();
-        saved
-    }
-
-    /// Restore ESB from saved state. Full RADIO re-init + PID/CRC restore.
-    ///
-    /// Reinitializes under both IRQ masks. Call unsafe `activate()` to resume.
-    /// Does NOT automatically start sending — queued packets will be sent on
-    /// the next NoAck send after activation.
-    pub fn restore(&self, state: &EsbSavedState, addresses: &EsbAddresses) {
-        let guard = IrqMask::<T>::new();
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.do_suspend(self.pool);
-        sm.do_restore(state, addresses);
-        self.suspend_requested.store(false, Ordering::Release);
-        unpend_irqs::<T>();
-        guard.keep_masked();
-    }
-
-    /// Enable the bound RADIO and TIMER interrupts after static placement/setup.
-    ///
-    /// # Safety
-    /// Both IRQ vectors must dispatch exclusively to this exact static driver.
-    /// Set identical preemption priorities so RADIO and TIMER cannot nest;
-    /// neither handler may reenter or retain borrows. Complete clocks, addresses,
-    /// vector dispatch, and priority setup before calling. No outstanding raw
-    /// RADIO/TIMER or state-machine borrow is allowed, and no other owner may
-    /// access either peripheral. Do not use this from a handler or during an
-    /// in-flight transaction. The driver must remain live for every IRQ call.
-    /// Waker callbacks must defer task polling and never synchronously reenter
-    /// driver state methods from an ISR. NMI/fault handlers must not access it.
-    /// Activate before sending (activation clears pending IRQs).
-    pub unsafe fn activate(&'static self) {
-        cortex_m::interrupt::free(|_| {
-            unpend_irqs::<T>();
-            unsafe {
-                cortex_m::peripheral::NVIC::unmask(crate::pac::Interrupt::RADIO);
-                cortex_m::peripheral::NVIC::unmask(crate::timer::timer_interrupt::<T>());
-            }
-        });
+        self.sm.handle_timer_event();
     }
 }
 
@@ -625,50 +204,24 @@ pub struct EsbPrx<
     const N: usize = DEFAULT_POOL_N,
     const SIZE: usize = DEFAULT_POOL_SIZE,
 > {
-    sm: UnsafeCell<PrxStateMachine<T>>,
+    sm: PrxStateMachine<T>,
     _radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
-    receive_auto_ack: bool,
     pool: &'static PacketPool<N, SIZE>,
     timer_flag: AtomicBool,
-    /// Set by app to request ISR to stop after current ACK TX.
-    suspend_requested: AtomicBool,
-    /// Woken by ISR when it returns to Receiver/Idle with suspend_requested set.
-    suspend_signal: AtomicWaker,
-    max_payload_len: usize,
 }
 
-// SAFETY: Same ownership model as `EsbPtx`: the driver is static, RADIO ISR
-// owns normal state-machine progress, and task-context state access masks
-// RADIO/TIMER and PRIMASK. RX/TX buffers follow the pool ownership state machine.
-unsafe impl<T: TimerInstance, const N: usize, const SIZE: usize> Send for EsbPrx<T, N, SIZE> {}
-unsafe impl<T: TimerInstance, const N: usize, const SIZE: usize> Sync for EsbPrx<T, N, SIZE> {}
-
-#[allow(dead_code)]
 impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
-    pub(crate) fn from_parts(
-        parts: DriverParts<T, N, SIZE>,
-        config: &EsbConfig,
-        addresses: &EsbAddresses,
-    ) -> Self {
+    pub(crate) fn from_parts(parts: DriverParts<T, N, SIZE>, addresses: &EsbAddresses) -> Self {
         Self {
-            sm: UnsafeCell::new(PrxStateMachine::from_parts(
-                parts.radio,
-                parts.timer,
-                config,
-                addresses.enabled_mask(),
-            )),
+            sm: PrxStateMachine::from_parts(parts.radio, parts.timer, addresses.enabled_mask()),
             _radio: parts.radio_token,
-            receive_auto_ack: false,
             pool: parts.pool,
             timer_flag: AtomicBool::new(false),
-            suspend_requested: AtomicBool::new(false),
-            suspend_signal: AtomicWaker::new(),
-            max_payload_len: usize::from(config.payload_length),
         }
     }
 
     pub(crate) fn into_parts(self) -> DriverParts<T, N, SIZE> {
-        let (radio, timer) = self.sm.into_inner().into_parts();
+        let (radio, timer) = self.sm.into_parts();
         DriverParts {
             radio,
             timer,
@@ -678,7 +231,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
     }
 
     pub(crate) fn quiesce(&mut self) -> StopOutcome {
-        let sm = self.sm.get_mut();
+        let sm = &mut self.sm;
         let stop = sm.quiesce(self.pool);
         self.timer_flag.store(false, Ordering::Release);
         unpend_irqs::<T>();
@@ -690,32 +243,32 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
     }
 
     pub(crate) fn start_exclusive_rx(&mut self) -> Result<(), Error> {
-        self.sm.get_mut().start_receiving(self.pool)
+        self.sm.start_receiving(self.pool)
     }
 
     pub(crate) fn set_rx_metadata_context(
         &mut self,
         context: Option<crate::rx_metadata::RxMetadataContext>,
     ) {
-        self.sm.get_mut().set_rx_metadata_context(context);
+        self.sm.set_rx_metadata_context(context);
     }
 
     pub(crate) fn exclusive_radio_event(&mut self) {
         let timer = self.timer_flag.swap(false, Ordering::AcqRel);
-        self.sm.get_mut().handle_radio_event(self.pool, timer);
+        self.sm.handle_radio_event(self.pool, timer);
     }
 
     pub(crate) fn exclusive_timer_event(&mut self) {
         self.timer_flag.store(true, Ordering::Release);
-        self.sm.get_mut().handle_timer_event();
+        self.sm.handle_timer_event();
     }
 
     pub(crate) fn take_stop_fault(&mut self) -> bool {
-        self.sm.get_mut().radio.take_stop_fault()
+        self.sm.radio.take_stop_fault()
     }
 
     pub(crate) fn receiver_idle(&mut self) -> bool {
-        self.sm.get_mut().state() == crate::state_machine::StatePrx::Idle
+        self.sm.state() == crate::state_machine::StatePrx::Idle
     }
 
     /// Create a new PRX driver.
@@ -738,240 +291,17 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> EsbPrx<T, N, SIZE> {
 
         let esb_timer = EsbTimer::new(timer);
         let enabled_pipes = addresses.enabled_mask();
-        let sm = PrxStateMachine::new(radio, esb_timer, config, enabled_pipes);
+        let sm = PrxStateMachine::new(radio, esb_timer, enabled_pipes);
 
         unpend_irqs::<T>();
         guard.keep_masked();
 
         Ok(Self {
-            sm: UnsafeCell::new(sm),
+            sm,
             _radio,
-            receive_auto_ack: config.receive_auto_ack,
             pool,
             timer_flag: AtomicBool::new(false),
-            suspend_requested: AtomicBool::new(false),
-            suspend_signal: AtomicWaker::new(),
-            max_payload_len: config.payload_length as usize,
         })
-    }
-
-    /// Called from the RADIO interrupt handler.
-    ///
-    /// # Safety
-    /// Call only from this driver's bound RADIO IRQ after activation. RADIO and
-    /// TIMER handlers must not nest or run concurrently, and no task or handler
-    /// may hold a state-machine, RADIO, or TIMER borrow across this call.
-    pub unsafe fn on_radio_interrupt(&self) {
-        let timer_flag = self.timer_flag.load(Ordering::Acquire);
-        if timer_flag {
-            self.timer_flag.store(false, Ordering::Release);
-        }
-        // SAFETY: ISR-only access.
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.handle_radio_event(self.pool, timer_flag);
-
-        // If suspend was requested and we're in a suspendable state
-        // (Idle or Receiver), wake the waiting async task.
-        if self.suspend_requested.load(Ordering::Acquire) {
-            let state = sm.state();
-            if state == crate::state_machine::StatePrx::Idle
-                || state == crate::state_machine::StatePrx::Receiver
-            {
-                self.suspend_signal.wake();
-            }
-        }
-
-        #[cfg(feature = "nrf52840")]
-        cortex_m::peripheral::NVIC::unpend(crate::pac::Interrupt::RADIO);
-    }
-
-    /// Called from the TIMER interrupt handler.
-    /// # Safety
-    /// Call only from this driver's bound TIMER IRQ after activation. It must
-    /// not nest with RADIO, reenter, or overlap any RADIO/TIMER/state borrow.
-    pub unsafe fn on_timer_interrupt(&self) {
-        self.timer_flag.store(true, Ordering::Release);
-        // SAFETY: ISR-only access.
-        let sm = unsafe { &*self.sm.get() };
-        sm.handle_timer_event();
-    }
-
-    /// Start listening for incoming packets.
-    pub fn start_listening(&self) -> Result<(), Error> {
-        with_irqs_masked::<T, _>(|| {
-            let sm = unsafe { &mut *self.sm.get() };
-            let result = sm.start_receiving(self.pool);
-            unpend_irqs::<T>();
-            result
-        })
-    }
-
-    /// Receive the next packet (async).
-    pub async fn receive(&self) -> ReceivedPacket<'_, N, SIZE> {
-        let idx = self.pool.receive_rx().await;
-        ReceivedPacket {
-            pool: self.pool,
-            idx,
-        }
-    }
-
-    /// Queue an ACK payload for a specific RX pipe.
-    ///
-    /// ACK payloads are pipe-filtered by the PRX state machine, so a payload
-    /// queued for pipe 1 cannot be consumed by a packet received on pipe 0.
-    /// Returns [`Error::TxFull`] when the packet pool is full and
-    /// [`Error::InvalidParam`] for an invalid pipe, empty payload, or oversized
-    /// payload, or when `receive_auto_ack` is false.
-    pub async fn send_ack_payload(&self, pipe: u8, payload: &[u8]) -> Result<(), Error> {
-        if !self.receive_auto_ack {
-            return Err(Error::InvalidParam);
-        }
-        if payload.is_empty() || payload.len() > self.max_payload_len {
-            return Err(Error::InvalidParam);
-        }
-        if pipe >= 8 {
-            return Err(Error::InvalidParam);
-        }
-        let payload_offset = EsbHeader::PAYLOAD_OFFSET;
-        if payload_offset + payload.len() > SIZE {
-            return Err(Error::InvalidParam);
-        }
-        let idx = self.pool.alloc_tx().ok_or(Error::TxFull)?;
-
-        let header = unsafe { self.pool.header_mut(idx) };
-        header.length = payload.len() as u8;
-        header.pipe = pipe;
-        header.set_no_ack(false);
-
-        let buf = unsafe { self.pool.buf_mut(idx) };
-        buf[payload_offset..payload_offset + payload.len()].copy_from_slice(payload);
-
-        self.pool.enqueue_tx(idx).await;
-        Ok(())
-    }
-
-    /// Stop listening and go idle.
-    pub fn stop(&self) {
-        with_irqs_masked::<T, _>(|| {
-            let sm = unsafe { &mut *self.sm.get() };
-            sm.stop_receiving(self.pool);
-            unpend_irqs::<T>();
-        });
-    }
-
-    /// Get current PRX state.
-    pub fn state(&self) -> crate::state_machine::StatePrx {
-        with_irqs_masked::<T, _>(|| unsafe { &*self.sm.get() }.state())
-    }
-
-    // ---- Suspend / Resume ----
-
-    /// Non-blocking suspend. Returns `Err(Busy)` if mid-ACK-TX.
-    ///
-    /// PRX in `Idle` or `Receiver` state can be suspended immediately.
-    /// `TxAck`/`TxRepeatedAck` states return `Err(Busy)`.
-    pub fn try_suspend(&self) -> Result<EsbSavedState, Error> {
-        let guard = IrqMask::<T>::new();
-
-        let sm = unsafe { &mut *self.sm.get() };
-        let state = sm.state();
-        if state != crate::state_machine::StatePrx::Idle
-            && state != crate::state_machine::StatePrx::Receiver
-        {
-            return Err(Error::Busy);
-        }
-
-        let saved = sm.do_suspend(self.pool);
-        unpend_irqs::<T>();
-        guard.keep_masked();
-        Ok(saved)
-    }
-
-    /// Async suspend. Waits for any in-progress ACK TX to complete.
-    ///
-    /// If in `Idle` or `Receiver` state, returns immediately.
-    /// Otherwise waits for the ISR to finish the ACK TX.
-    pub async fn suspend(&self) -> EsbSavedState {
-        if let Ok(saved) = self.try_suspend() {
-            return saved;
-        }
-
-        // If this future is cancelled before suspension completes, clear the
-        // request so the ISR does not keep suppressing progress.
-        let _request_guard = SuspendRequestGuard::new(&self.suspend_requested);
-
-        // Re-check under IRQ-disabled to close the race window where
-        // the ISR completed between try_suspend() fail and the store above.
-        {
-            let guard = IrqMask::<T>::new();
-            let sm = unsafe { &mut *self.sm.get() };
-            let state = sm.state();
-            if state == crate::state_machine::StatePrx::Idle
-                || state == crate::state_machine::StatePrx::Receiver
-            {
-                let saved = sm.do_suspend(self.pool);
-                unpend_irqs::<T>();
-                guard.keep_masked();
-                return saved;
-            }
-        }
-
-        core::future::poll_fn(|cx| {
-            self.suspend_signal.register(cx.waker());
-            let state = with_irqs_masked::<T, _>(|| unsafe { &*self.sm.get() }.state());
-            if state == crate::state_machine::StatePrx::Idle
-                || state == crate::state_machine::StatePrx::Receiver
-            {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
-
-        let guard = IrqMask::<T>::new();
-        let sm = unsafe { &mut *self.sm.get() };
-        let saved = sm.do_suspend(self.pool);
-        unpend_irqs::<T>();
-        guard.keep_masked();
-        saved
-    }
-
-    /// Restore ESB from saved state. Full RADIO re-init + PID/CRC restore.
-    ///
-    /// Reinitializes under both IRQ masks. Call unsafe `activate()` to resume.
-    /// Does NOT automatically start listening — call `start_listening()` after.
-    pub fn restore(&self, state: &EsbSavedState, addresses: &EsbAddresses) {
-        let guard = IrqMask::<T>::new();
-        let sm = unsafe { &mut *self.sm.get() };
-        sm.do_suspend(self.pool);
-        sm.do_restore(state, addresses);
-        self.suspend_requested.store(false, Ordering::Release);
-        unpend_irqs::<T>();
-        guard.keep_masked();
-    }
-
-    /// Enable the bound RADIO and TIMER interrupts after static placement/setup.
-    ///
-    /// # Safety
-    /// Both IRQ vectors must dispatch exclusively to this exact static driver.
-    /// Set identical preemption priorities so RADIO and TIMER cannot nest;
-    /// neither handler may reenter or retain borrows. Complete clocks, addresses,
-    /// vector dispatch, and priority setup before calling. No outstanding raw
-    /// RADIO/TIMER or state-machine borrow is allowed, and no other owner may
-    /// access either peripheral. Do not use this from a handler or during an
-    /// in-flight transaction. The driver must remain live for every IRQ call.
-    /// Waker callbacks must defer task polling and never synchronously reenter
-    /// driver state methods from an ISR. NMI/fault handlers must not access it.
-    /// Activate before starting RX (activation clears pending IRQs).
-    pub unsafe fn activate(&'static self) {
-        cortex_m::interrupt::free(|_| {
-            unpend_irqs::<T>();
-            unsafe {
-                cortex_m::peripheral::NVIC::unmask(crate::pac::Interrupt::RADIO);
-                cortex_m::peripheral::NVIC::unmask(crate::timer::timer_interrupt::<T>());
-            }
-        });
     }
 }
 
@@ -1044,38 +374,8 @@ impl<const N: usize, const SIZE: usize> Drop for ReceivedPacket<'_, N, SIZE> {
 
 #[cfg(test)]
 mod tests {
-    use super::{update_default_pipe, validate_pool};
+    use super::validate_pool;
     use crate::error::Error;
-    use crate::payload::PacketPool;
-
-    #[test]
-    fn changing_default_pipe_preserves_queued_no_ack_packet() {
-        let pool = PacketPool::<2, 16>::new();
-        let mut default_pipe = 1;
-        let idx = pool.alloc_tx().expect("free packet");
-        unsafe {
-            let header = pool.header_mut(idx);
-            header.pipe = default_pipe;
-            header.length = 1;
-            header.set_no_ack(true);
-        }
-        let mut enqueue = core::pin::pin!(pool.enqueue_tx(idx));
-        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
-        assert_eq!(
-            core::future::Future::poll(enqueue.as_mut(), &mut cx),
-            core::task::Poll::Ready(())
-        );
-
-        update_default_pipe(&mut default_pipe, 3);
-        assert_eq!(default_pipe, 3);
-        // Models consuming previously queued software work; no NVIC execution.
-        assert_eq!(pool.try_dequeue_tx(), Some(idx));
-        let header = unsafe { pool.header(idx) };
-        assert_eq!(header.pipe, 1);
-        assert!(header.no_ack());
-        pool.release_tx(idx);
-    }
-
     #[test]
     fn pool_validation_checks_count_and_complete_dma_capacity() {
         assert_eq!(validate_pool::<2, 256>(252), Ok(()));

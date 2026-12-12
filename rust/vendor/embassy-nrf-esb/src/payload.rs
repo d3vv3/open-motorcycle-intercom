@@ -4,7 +4,7 @@
 //! The layout is `[rssi, pipe, length, pid_no_ack, payload...]` where bytes 2+ are the DMA region.
 //!
 //! Buffer states are tracked with atomic state machines:
-//! `free → tx_allocated → tx_queued → in_dma → free` (TX path)
+//! `free → tx_allocated → in_dma → free` (TX path)
 //! `free → in_dma → rx_queued → free` (RX path)
 //!
 //! # Safety
@@ -29,7 +29,6 @@ pub const MAX_PAYLOAD: usize = 252;
 mod state {
     pub const FREE: u8 = 0;
     pub const TX_ALLOCATED: u8 = 1;
-    pub const TX_QUEUED: u8 = 2;
     pub const IN_DMA: u8 = 3;
     pub const RX_QUEUED: u8 = 4;
 }
@@ -154,7 +153,7 @@ impl<const N: usize, const SIZE: usize> PacketPool<N, SIZE> {
     /// Allocate a packet for TX: transitions `free → tx_allocated`.
     ///
     /// Returns an index into the pool. Caller should fill the buffer then call
-    /// `enqueue_tx()` or `release_tx()`.
+    /// `claim_allocated_tx()`.
     #[allow(clippy::manual_find)]
     pub(crate) fn alloc_tx(&self) -> Option<usize> {
         for i in 0..N {
@@ -173,25 +172,6 @@ impl<const N: usize, const SIZE: usize> PacketPool<N, SIZE> {
         None
     }
 
-    /// Enqueue a TX packet for the ISR to send.
-    pub(crate) async fn enqueue_tx(&self, index: usize) {
-        self.enqueue_tx_now(index);
-    }
-
-    pub(crate) fn enqueue_tx_now(&self, index: usize) {
-        debug_assert!(index < N);
-        let queued = self.state[index]
-            .compare_exchange(
-                state::TX_ALLOCATED,
-                state::TX_QUEUED,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            )
-            .is_ok();
-        debug_assert!(queued, "enqueue_tx called for a non-allocated packet");
-        compiler_fence(Ordering::Release);
-    }
-
     pub(crate) fn claim_allocated_tx(&self, index: usize) {
         assert!(
             self.state[index]
@@ -206,80 +186,11 @@ impl<const N: usize, const SIZE: usize> PacketPool<N, SIZE> {
         compiler_fence(Ordering::Release);
     }
 
-    /// Dequeue the next TX packet (called from ISR).
-    pub(crate) fn try_dequeue_tx(&self) -> Option<usize> {
-        (0..N).find(|&index| self.try_claim_queued_tx(index))
-    }
-
-    /// Dequeue a queued TX packet for a specific pipe (called from ISR).
-    ///
-    /// This is used by PRX ACK payload handling so payloads queued for one
-    /// pipe cannot be consumed by packets received on another pipe. Stale
-    /// queue entries are skipped later by `try_dequeue_tx()`.
-    pub(crate) fn try_dequeue_tx_for_pipe(&self, pipe: u8) -> Option<usize> {
-        for index in 0..N {
-            if self.state[index].load(Ordering::Acquire) != state::TX_QUEUED {
-                continue;
-            }
-
-            let header = unsafe { self.header(index) };
-            if header.pipe == pipe && self.try_claim_queued_tx(index) {
-                return Some(index);
-            }
-        }
-        None
-    }
-
-    /// Transition a TX packet to DMA ownership: `tx_queued → in_dma`.
-    ///
-    /// Called by the ISR before setting PACKETPTR.
-    #[cfg(test)]
-    pub(crate) fn tx_to_dma(&self, index: usize) {
-        debug_assert!(index < N);
-        compiler_fence(Ordering::Release);
-        if self.state[index]
-            .compare_exchange(
-                state::TX_QUEUED,
-                state::IN_DMA,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            )
-            .is_err()
-        {
-            debug_assert_eq!(self.state[index].load(Ordering::Acquire), state::IN_DMA);
-        }
-    }
-
     /// Release a TX packet after DMA completes: `in_dma → free`.
     pub(crate) fn release_tx(&self, index: usize) {
         debug_assert!(index < N);
         compiler_fence(Ordering::Acquire);
         self.state[index].store(state::FREE, Ordering::Release);
-    }
-
-    /// Cancel a TX allocation: `tx_allocated/tx_queued → free`.
-    ///
-    /// Use when a packet was allocated but will not be sent.
-    #[cfg(test)]
-    pub(crate) fn cancel_tx(&self, index: usize) {
-        debug_assert!(index < N);
-        self.state[index].store(state::FREE, Ordering::Release);
-    }
-
-    fn try_claim_queued_tx(&self, index: usize) -> bool {
-        debug_assert!(index < N);
-        let ok = self.state[index]
-            .compare_exchange(
-                state::TX_QUEUED,
-                state::IN_DMA,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            )
-            .is_ok();
-        if ok {
-            compiler_fence(Ordering::Acquire);
-        }
-        ok
     }
 
     /// Transition an RX packet to DMA ownership: `free → in_dma`.
@@ -334,16 +245,6 @@ impl<const N: usize, const SIZE: usize> PacketPool<N, SIZE> {
         debug_assert!(index < N);
         compiler_fence(Ordering::Acquire);
         self.state[index].store(state::FREE, Ordering::Release);
-    }
-
-    /// Discard all queued RX packets and return their buffers to the free pool.
-    pub(crate) fn discard_received(&self) -> usize {
-        let mut count = 0;
-        while let Some(index) = self.try_receive_rx() {
-            self.release_rx(index);
-            count += 1;
-        }
-        count
     }
 }
 
@@ -402,151 +303,19 @@ mod tests {
     extern crate std;
 
     use super::{PacketPool, state};
-    use core::future::Future;
-    use core::task::{Context, Poll};
-    use std::sync::Arc;
-    use std::task::{Wake, Waker};
-
-    struct NoopWaker;
-
-    impl Wake for NoopWaker {
-        fn wake(self: Arc<Self>) {}
-    }
-
-    fn assert_ready<F: Future<Output = ()>>(future: F) {
-        let waker = Waker::from(Arc::new(NoopWaker));
-        let mut cx = Context::from_waker(&waker);
-        let mut future = core::pin::pin!(future);
-
-        assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(())));
-    }
 
     #[test]
-    fn tx_allocation_is_not_visible_until_enqueued() {
-        let pool = PacketPool::<2, 16>::new();
-
-        let idx = pool.alloc_tx().expect("free tx slot");
-        assert_eq!(
-            pool.state[idx].load(core::sync::atomic::Ordering::Acquire),
-            state::TX_ALLOCATED
-        );
-        assert_eq!(pool.try_dequeue_tx(), None);
-
-        unsafe {
-            let header = pool.header_mut(idx);
-            header.pipe = 3;
-            header.length = 4;
-        }
-
-        assert_ready(pool.enqueue_tx(idx));
-
-        let claimed = pool.try_dequeue_tx().expect("queued tx slot");
-        assert_eq!(claimed, idx);
-        pool.tx_to_dma(claimed);
-        assert_eq!(
-            pool.state[idx].load(core::sync::atomic::Ordering::Acquire),
-            state::IN_DMA
-        );
-
-        pool.release_tx(idx);
-        assert_eq!(
-            pool.state[idx].load(core::sync::atomic::Ordering::Acquire),
-            state::FREE
-        );
-    }
-
-    #[test]
-    fn pipe_filtered_dequeue_claims_only_matching_pipe() {
-        let pool = PacketPool::<3, 16>::new();
-
-        let pipe0 = pool.alloc_tx().expect("pipe0 slot");
-        let pipe1 = pool.alloc_tx().expect("pipe1 slot");
-
-        unsafe {
-            pool.header_mut(pipe0).pipe = 0;
-            pool.header_mut(pipe1).pipe = 1;
-        }
-
-        assert_ready(pool.enqueue_tx(pipe0));
-        assert_ready(pool.enqueue_tx(pipe1));
-
-        assert_eq!(pool.try_dequeue_tx_for_pipe(2), None);
-
-        let claimed_pipe1 = pool.try_dequeue_tx_for_pipe(1).expect("pipe1 queued slot");
-        assert_eq!(claimed_pipe1, pipe1);
-        assert_eq!(
-            pool.state[pipe1].load(core::sync::atomic::Ordering::Acquire),
-            state::IN_DMA
-        );
-        assert_eq!(
-            pool.state[pipe0].load(core::sync::atomic::Ordering::Acquire),
-            state::TX_QUEUED
-        );
-
-        let claimed_any = pool.try_dequeue_tx().expect("remaining queued slot");
-        assert_eq!(claimed_any, pipe0);
-
-        pool.release_tx(pipe0);
-        pool.release_tx(pipe1);
-    }
-
-    #[test]
-    fn pipe_filtered_dequeue_skips_allocated_or_wrong_pipe_slots() {
-        let pool = PacketPool::<3, 16>::new();
-
-        let allocated = pool.alloc_tx().expect("allocated slot");
-        let wrong_pipe = pool.alloc_tx().expect("wrong pipe slot");
-        let target_pipe = pool.alloc_tx().expect("target pipe slot");
-
-        unsafe {
-            pool.header_mut(allocated).pipe = 1;
-            pool.header_mut(wrong_pipe).pipe = 2;
-            pool.header_mut(target_pipe).pipe = 1;
-        }
-
-        assert_ready(pool.enqueue_tx(wrong_pipe));
-        assert_ready(pool.enqueue_tx(target_pipe));
-
-        let claimed = pool
-            .try_dequeue_tx_for_pipe(1)
-            .expect("target pipe queued slot");
-        assert_eq!(claimed, target_pipe);
-        assert_eq!(
-            pool.state[allocated].load(core::sync::atomic::Ordering::Acquire),
-            state::TX_ALLOCATED
-        );
-        assert_eq!(
-            pool.state[wrong_pipe].load(core::sync::atomic::Ordering::Acquire),
-            state::TX_QUEUED
-        );
-
-        pool.cancel_tx(allocated);
-        pool.release_tx(target_pipe);
-        let claimed_wrong_pipe = pool
-            .try_dequeue_tx_for_pipe(2)
-            .expect("wrong pipe slot remains queued");
-        assert_eq!(claimed_wrong_pipe, wrong_pipe);
-        pool.release_tx(wrong_pipe);
-    }
-
-    #[test]
-    fn cancel_tx_releases_allocated_or_queued_slots() {
+    fn tx_claim_blocks_rx_until_dma_release() {
         let pool = PacketPool::<1, 16>::new();
-
-        let idx = pool.alloc_tx().expect("free tx slot");
-        pool.cancel_tx(idx);
-        assert_eq!(
-            pool.state[idx].load(core::sync::atomic::Ordering::Acquire),
-            state::FREE
-        );
-
-        let idx = pool.alloc_tx().expect("reused tx slot");
-        assert_ready(pool.enqueue_tx(idx));
-        pool.cancel_tx(idx);
-        assert_eq!(
-            pool.state[idx].load(core::sync::atomic::Ordering::Acquire),
-            state::FREE
-        );
+        let idx = pool.alloc_tx().unwrap();
+        assert!(!pool.rx_to_dma(idx));
+        pool.claim_allocated_tx(idx);
+        assert!(!pool.rx_to_dma(idx));
+        assert_eq!(pool.alloc_tx(), None);
+        pool.release_tx(idx);
+        assert!(pool.rx_to_dma(idx));
+        pool.release_tx(idx);
+        assert_eq!(pool.alloc_tx(), Some(idx));
     }
 
     #[test]
@@ -606,21 +375,6 @@ mod tests {
             state::FREE
         );
         assert!(pool.rx_to_dma(0));
-    }
-
-    #[test]
-    fn discard_received_drains_rx_queue_and_releases_buffers() {
-        let pool = PacketPool::<3, 16>::new();
-
-        assert!(pool.rx_to_dma(0));
-        assert!(pool.rx_to_dma(1));
-        pool.rx_complete(0, None);
-        pool.rx_complete(1, None);
-
-        assert_eq!(pool.discard_received(), 2);
-        assert_eq!(pool.discard_received(), 0);
-        assert!(pool.rx_to_dma(0));
-        assert!(pool.rx_to_dma(1));
     }
 
     #[test]
