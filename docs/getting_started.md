@@ -130,5 +130,7 @@ Disconnect the shared supply before adding nRF USB power. The nRF firmware expos
 
 Each run produces `raw/`, `report.txt`, and `summary.json`.
 See [pipeline telemetry](pipeline_telemetry.md) for counter interpretation. Task CPU profiling is an optional `-D S31_TASK_CPU_PROFILE=ON` build.
-Standalone C checks and the S31 build are listed in [the CI workflow](../.github/workflows/build.yml);
+Run `make -C tests/c test` for the C host suites and `make -C tests/c sanitize`
+for the same suites with ASan and UBSan. Both use `CC` and a temporary build directory.
+The S31 build is listed in [the CI workflow](../.github/workflows/build.yml);
 the Rust nRF jobs are in [the nRF workflow](../.github/workflows/rust-nrf.yml).

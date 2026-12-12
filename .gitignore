@@ -89,7 +89,8 @@ gdb.txt
 # ============================================================================
 # Hardware Development
 # ============================================================================
-# KiCad backup files (if hardware design is added)
+# KiCad local preferences and backup files
+*.kicad_prl
 *.bak
 *.bck
 *-bak
