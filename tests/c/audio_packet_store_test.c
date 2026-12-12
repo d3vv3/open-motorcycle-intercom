@@ -549,8 +549,22 @@ static void test_direct_prefill_timeout_and_late_recovery(void)
     assert(out.sequence == 31u);
     assert(audio_packet_store_pop(&store, 99u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_NOT_DUE);
     assert(audio_packet_store_pop(&store, 100u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
+    assert(audio_packet_store_pop(&store, 120u, &out, AUDIO_GAP_STARTUP) == AUDIO_PACKET_STORE_POP_MISSING);
+    value.sequence = 29u;
+    assert(audio_packet_store_push(&store, &value, 121u) == AUDIO_PACKET_STORE_PUSH_LATE);
+    value.sequence = 31u;
+    assert(audio_packet_store_push(&store, &value, 121u) == AUDIO_PACKET_STORE_PUSH_DUPLICATE);
     value.sequence = 32u;
-    assert(audio_packet_store_push(&store, &value, 100u) == AUDIO_PACKET_STORE_PUSH_LATE);
+    assert(audio_packet_store_push(&store, &value, 121u) == AUDIO_PACKET_STORE_PUSH_OK);
+    assert(audio_packet_store_pop(&store, 122u, &out, AUDIO_GAP_CAN_WAIT) == AUDIO_PACKET_STORE_POP_PACKET);
+    assert(out.sequence == 32u);
+    value.sequence = 31u;
+    assert(audio_packet_store_push(&store, &value, 123u) == AUDIO_PACKET_STORE_PUSH_DUPLICATE);
+    for (unsigned i = 0; i < AUDIO_PACKET_STORE_EMPTY_MISSING_LIMIT; ++i) {
+        assert(audio_packet_store_pop(&store, 140u + i * 20u, &out, AUDIO_GAP_NEED_PCM) ==
+               AUDIO_PACKET_STORE_POP_MISSING);
+    }
+    assert(audio_packet_store_pop(&store, 240u, &out, AUDIO_GAP_CAN_WAIT) == AUDIO_PACKET_STORE_POP_DTX_IDLE);
 }
 
 int main(void)

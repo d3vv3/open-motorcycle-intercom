@@ -5,7 +5,8 @@ from itertools import groupby, permutations
 import re
 
 _TX_DETAILS = ("local_prefit_no_time", "local_prefit_consumed", "local_deferred_recovery",
-               "rf_audio_fail", "tx_ring_drop", "tx_purge_drop")
+               "rf_audio_fail", "tx_ring_drop", "tx_purge_drop", "relay_ring_drop",
+               "bundle_late_drop")
 
 
 @dataclass
@@ -41,12 +42,12 @@ class Trace:
                     "spi_audio_in", "rf_audio_ok", "rf_rx_audio_ok", "spi_out_ok",
                     "tx_audio", "spi_rx", "play_q_ok", "play_q_drop", "prev1_accept",
                     "rx_store_pop", "decode_ok", "i2s_err", "starved", "queue_rejects",
-                     "bad_crc", "boots", "spi_clock_us", *_TX_DETAILS):
+                     "bad_crc", "boots", "spi_clock_us", "local_tx_depth", *_TX_DETAILS):
             value = values.get(key)
             if not isinstance(value, int):
                 continue
             history = self.samples.setdefault(key, [])
-            if history and (value < history[-1][1] or at < history[-1][0]
+            if history and ((key != "local_tx_depth" and value < history[-1][1]) or at < history[-1][0]
                             or (key == "boots" and value != history[-1][1])):
                 self.invalid = True
             history.append((at, value))
@@ -118,10 +119,11 @@ def compute_correlated_delivery(all_stats):
                 continue
             # A proven predecessor delivers two local entries in one RF packet.
             if "local_deferred_recovery" in counts:
-                counts["tx_unaccounted"] = (counts["spi_audio_in"] - counts["rf_audio_ok"]
-                                            - counts["local_deferred_recovery"])
-                if counts["tx_unaccounted"] < 0:
-                    continue
+                counts["tx_frame_shortfall"] = (counts["spi_audio_in"] - counts["rf_audio_ok"]
+                                                - counts["local_deferred_recovery"])
+            depths = [v for t, v in radio[a].get("local_tx_depth", []) if start <= t <= end]
+            if depths:
+                counts["sampled_tx_depth_max"] = max(depths)
             ordered = [counts[k] for k in (
                 "encode_ok", "tx_handoff", "spi_ok", "spi_audio_in", "rf_audio_ok",
                 "rf_rx_audio_ok", "spi_out_ok", "tx_audio", "spi_rx", "play_q_ok")]
