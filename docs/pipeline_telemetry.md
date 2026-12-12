@@ -42,7 +42,7 @@ PIPE_BRIDGE v=1 spi_poll_id=5000 spi_clock_us=10000000 ingress_ok=98 tx_audio=96
 | `PIPE_AUDIO_RX` | ESB audio receive, drops, and SPI egress |
 | `PIPE_BRIDGE` | Bridge queues, sequence and CRC checks, and ACK pulses |
 
-Default builds also emit `PIPE_RESET`, `PIPE_RADIO_RX`, `PIPE_BRIDGE_OP`, `PIPE_SLOT_ENTRY`, and `PIPE_FRAME_ENTRY` diagnostics.
+`PIPE_RESET` reports reset and fault information on the same USB console.
 
 ## Useful Counters
 

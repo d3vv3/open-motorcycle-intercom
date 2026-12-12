@@ -12,21 +12,10 @@ pub mod deadline;
 pub mod diagnostics;
 pub mod receiver;
 pub mod reset_diagnostics;
-#[cfg(feature = "rx-blocking-trace")]
-pub mod rx_blocking_trace;
-#[cfg(feature = "slot-entry-trace")]
-pub mod slot_entry_trace;
-#[cfg(feature = "sync-trace")]
-pub mod sync_trace;
+
 pub mod timing;
 pub mod timing_clock;
 pub mod transport;
-#[cfg(feature = "sync-trace")]
-pub mod tx_diagnostics;
-#[cfg(feature = "sync-trace")]
-pub mod tx_end_capture;
-#[cfg(feature = "sync-trace")]
-pub mod tx_failure_trace;
 
 use nrf_embassy::bridge::{MAX_PAYLOAD, TRANSFER_SIZE};
 use openhelmet_wire::bridge as frame;

@@ -878,8 +878,6 @@ impl<T: TimerInstance> PrxStateMachine<T> {
         }
 
         let Some(idx) = alloc_dma_buffer(pool) else {
-            #[cfg(feature = "rx-blocking-trace")]
-            pool.record_rx(|c| c.start_alloc_failed = c.start_alloc_failed.wrapping_add(1));
             return Err(Error::OutOfMemory);
         };
         self.rx_idx = idx;
@@ -1014,8 +1012,6 @@ impl<T: TimerInstance> PrxStateMachine<T> {
                 match self.radio.check_packet() {
                     RxResult::RadioFault => (PrxEvent::None, None),
                     RxResult::BadCrc => {
-                        #[cfg(feature = "rx-blocking-trace")]
-                        pool.record_rx(|c| c.bad_crc = c.bad_crc.wrapping_add(1));
                         // Bad CRC — radio already restarted with same PACKETPTR.
                         // Keep using the same DMA buffer. Record pipe for
                         // timeslot-mode per-pipe diagnostics.
@@ -1046,8 +1042,6 @@ impl<T: TimerInstance> PrxStateMachine<T> {
                         let is_dup = self.radio.check_duplicate(pipe, pid, crc);
 
                         if is_dup {
-                            #[cfg(feature = "rx-blocking-trace")]
-                            pool.record_rx(|c| c.duplicate = c.duplicate.wrapping_add(1));
                             if no_ack {
                                 // Duplicate NoAck — restart RX with new buffer
                                 match alloc_dma_buffer(pool) {
@@ -1101,11 +1095,7 @@ impl<T: TimerInstance> PrxStateMachine<T> {
                                 }
                                 None => {
                                     // No buffer available - stop radio and go idle
-                                    #[cfg(feature = "rx-blocking-trace")]
-                                    pool.record_rx(|c| {
-                                        c.post_delivery_starved =
-                                            c.post_delivery_starved.wrapping_add(1)
-                                    });
+
                                     self.radio.stop();
                                     self.state = StatePrx::Idle;
                                 }

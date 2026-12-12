@@ -19,7 +19,6 @@ cortex-m = { version = "0.7", default-features = false }
 default = ["nrf52840"]
 nrf52840 = ["embassy-nrf/nrf52840"]
 fast-ru = []
-rx-blocking-trace = []
 _cs-cortex = ["cortex-m/critical-section-single-core"]
 
 [target.'cfg(not(target_arch = "arm"))'.dev-dependencies]

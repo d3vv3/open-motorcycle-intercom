@@ -6,13 +6,6 @@ rust-version = "1.95.0"
 publish = false
 build = "build.rs"
 
-[features]
-default = ["pipeline-trace", "rx-blocking-trace"]
-sync-trace = []
-pipeline-trace = ["sync-trace", "slot-entry-trace", "nrf-embassy/audio-accounting-trace"]
-slot-entry-trace = []
-rx-blocking-trace = ["embassy-nrf-esb/rx-blocking-trace"]
-
 [workspace]
 resolver = "3"
 

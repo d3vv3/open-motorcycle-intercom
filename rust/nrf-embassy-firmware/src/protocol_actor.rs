@@ -13,8 +13,6 @@ use nrf_embassy::protocol_runtime::FullProtocolPlatform;
 use nrf_embassy::runtime::{Event, Runtime, Timer};
 use nrf_embassy_firmware::actor_policy::{Capability, TxWindow, due_timing_allowed};
 use nrf_embassy_firmware::diagnostics::{ACTOR_PERIOD_US, ActorSnapshot};
-#[cfg(feature = "slot-entry-trace")]
-use nrf_embassy_firmware::slot_entry_trace::{Phase, phase};
 
 use crate::{
     protocol_backend::Backend,
@@ -44,12 +42,8 @@ fn publish(
         capability: capability.snapshot(),
         admission: runtime.ingress_admission_gate(),
         radio: backend.radio.snapshot(),
-        #[cfg(feature = "slot-entry-trace")]
-        slot_entry: timing_backend::slot_entry_snapshot(),
-        #[cfg(feature = "pipeline-trace")]
+
         audio_diagnostic: nrf_embassy_firmware::diagnostics::AudioDiagnostic::capture(runtime),
-        #[cfg(feature = "sync-trace")]
-        tx_diagnostics: backend.tx_diagnostics,
     };
     critical_section::with(|cs| *LATEST.borrow(cs).borrow_mut() = Some(snapshot));
     // No notification is needed: the independent SPI publisher samples at 1 Hz.
@@ -87,8 +81,6 @@ async fn service_timing(
     backend: &mut Backend,
     inbox: &mut transport_mailbox::Actor,
 ) {
-    #[cfg(feature = "slot-entry-trace")]
-    phase(Phase::ServiceTiming);
     let callbacks = backend.timing.drain(&mut backend.tdma);
     let generation = backend.tdma.snapshot().generation;
     for callback in callbacks.into_iter().flatten() {
@@ -103,8 +95,7 @@ async fn service_timing(
         let Some(window) = TxWindow::capture(current, callback, timing_now) else {
             continue; // Reject expired callbacks before any core work/output.
         };
-        #[cfg(feature = "slot-entry-trace")]
-        let mapping = backend.timing.clock_mapping();
+
         backend.tx_window = Some(window);
         match callback {
             ActorCallback::Slot { slot, frame } => {
@@ -120,22 +111,6 @@ async fn service_timing(
             }
         }
         backend.tx_window = None;
-        #[cfg(feature = "slot-entry-trace")]
-        if let (ActorCallback::Slot { slot, .. }, TxWindow::Slot(metadata)) = (callback, window) {
-            use nrf_embassy_firmware::timing_clock::TimingTime;
-            // Preserve the admitted entry sample and mapping across the handler;
-            // conversion and histogram work must not delay its TX launch.
-            if let Ok(physical) = mapping.convert(
-                TimingTime::new(metadata.start_us),
-                TimingTime::new(metadata.deadline_us),
-            ) {
-                timing_backend::record_slot_entry(
-                    slot,
-                    physical_now as u32,
-                    physical.start().value() as u32,
-                );
-            }
-        }
     }
 }
 
@@ -203,8 +178,6 @@ pub(crate) async fn task(mut backend: Backend, mut inbox: transport_mailbox::Act
     runtime.request_status(&mut FullProtocolPlatform(&mut backend));
 
     loop {
-        #[cfg(feature = "slot-entry-trace")]
-        phase(Phase::Commands);
         backend.healthy(); // Also runs stopped, far more often than once/second.
         let requests = inbox.take_requests().expect("actor requests");
         if let Some(command) = requests.command {
@@ -218,16 +191,14 @@ pub(crate) async fn task(mut backend: Backend, mut inbox: transport_mailbox::Act
         }
         // Command events only queue work (including STOP). Its work executes
         // before any due TX is serviced; late service always runs.
-        #[cfg(feature = "slot-entry-trace")]
-        phase(Phase::CommandWork);
+
         runtime
             .command_work_handler_async(&mut FullProtocolPlatform(&mut backend))
             .await;
         service_due_timing(&mut runtime, &mut backend, &mut inbox).await;
 
         // One deadline per timer per pass; Runtime validates fresh tokens again.
-        #[cfg(feature = "slot-entry-trace")]
-        phase(Phase::Timers);
+
         for timer in [Timer::Scan, Timer::Join, Timer::Status] {
             if let Some(token) = runtime.timer(timer)
                 && token.deadline_us <= backend.now_us()
@@ -238,12 +209,9 @@ pub(crate) async fn task(mut backend: Backend, mut inbox: transport_mailbox::Act
             }
         }
 
-        #[cfg(feature = "slot-entry-trace")]
-        phase(Phase::RadioService);
         backend.radio.service();
         // Pool bound eight; no unbounded RX starvation of TDMA/commands.
-        #[cfg(feature = "slot-entry-trace")]
-        phase(Phase::RxDequeue);
+
         for _ in 0..8 {
             if let Some(packet) = backend.radio.dequeue().expect("RF dequeue") {
                 runtime
@@ -257,8 +225,7 @@ pub(crate) async fn task(mut backend: Backend, mut inbox: transport_mailbox::Act
             }
         }
         service_due_timing(&mut runtime, &mut backend, &mut inbox).await;
-        #[cfg(feature = "slot-entry-trace")]
-        phase(Phase::RxWork);
+
         if backend.rf_work {
             backend.rf_work = false;
             backend.rx_outputs = true;
@@ -270,8 +237,7 @@ pub(crate) async fn task(mut backend: Backend, mut inbox: transport_mailbox::Act
         }
 
         service_due_timing(&mut runtime, &mut backend, &mut inbox).await;
-        #[cfg(feature = "slot-entry-trace")]
-        phase(Phase::Ingress);
+
         drain_ingress(&mut runtime, &mut backend, &mut inbox);
         if backend.ingress_work {
             backend.ingress_work = false;
@@ -285,8 +251,7 @@ pub(crate) async fn task(mut backend: Backend, mut inbox: transport_mailbox::Act
             last_publish = now;
             publish(&runtime, &backend, &capability, sequence, now);
         }
-        #[cfg(feature = "slot-entry-trace")]
-        phase(Phase::Wait);
+
         wait(&mut inbox).await;
     }
 }

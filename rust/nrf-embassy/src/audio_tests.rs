@@ -212,7 +212,6 @@ fn queue(r: &mut Runtime, io: &mut Io, seq: u16, history: usize) {
 }
 
 fn accounting(r: &Runtime, expected: (u32, u32, u32)) {
-    #[cfg(feature = "audio-accounting-trace")]
     {
         let c = r.audio_state.counters;
         assert_eq!(
@@ -224,24 +223,10 @@ fn accounting(r: &Runtime, expected: (u32, u32, u32)) {
             expected
         );
     }
-    #[cfg(not(feature = "audio-accounting-trace"))]
+
     let _ = (r, expected);
 }
 
-#[test]
-fn accounting_layout_is_opt_in() {
-    assert_eq!(
-        core::mem::size_of::<AudioCounters>(),
-        172 + if cfg!(feature = "audio-accounting-trace") {
-            12
-        } else {
-            0
-        }
-    );
-}
-
-// The same packet, queue and original-counter expectations run with trace OFF/ON.
-// The C differential corpus independently retains its original projection.
 #[test]
 fn ordinary_prefit_boundary_preserves_original_packet_queue_and_counters() {
     for remaining in [532, 533] {
@@ -276,7 +261,7 @@ fn ordinary_prefit_boundary_preserves_original_packet_queue_and_counters() {
             expected.rf_tx_frames += 1;
             accounting(&r, (0, 0, 1));
         }
-        #[cfg(feature = "audio-accounting-trace")]
+
         {
             actual.local_prefit_no_time = 0;
             actual.local_prefit_consumed = 0;
@@ -466,7 +451,6 @@ fn pause_purge_and_overwrite_remain_separate_from_consumption() {
     accounting(&r, (0, 0, 0));
 }
 
-#[cfg(feature = "audio-accounting-trace")]
 #[test]
 fn accounting_counters_wrap_without_changing_the_prefit_result() {
     let mut r = active();

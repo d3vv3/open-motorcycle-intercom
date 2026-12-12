@@ -15,10 +15,6 @@ use nrf_embassy_firmware::actor_policy::{
     slot_remaining_physical_us,
 };
 use nrf_embassy_firmware::bridge_rpc::{Error, Request};
-#[cfg(feature = "sync-trace")]
-use nrf_embassy_firmware::sync_trace::{ClockSample, SendResult, Tracker};
-#[cfg(feature = "sync-trace")]
-use nrf_embassy_firmware::tx_diagnostics::{LastAdmissionRejection, Stage, Stats, classify};
 
 use crate::{
     bridge_rpc_mailbox, radio_receiver::RadioOwner, shared_clock::SharedClock,
@@ -35,10 +31,6 @@ pub(crate) struct Backend {
     pub(crate) rf_work: bool,
     pub(crate) rx_outputs: bool,
     pub(crate) tx_window: Option<TxWindow>,
-    #[cfg(feature = "sync-trace")]
-    pub(crate) sync_trace: Tracker,
-    #[cfg(feature = "sync-trace")]
-    pub(crate) tx_diagnostics: Stats,
 }
 
 fn rpc_errno(error: Error) -> i32 {
@@ -58,11 +50,7 @@ impl Backend {
             return self.rpc.apply_rx(request);
         }
         match request {
-            Ok(request) => {
-                #[cfg(feature = "slot-entry-trace")]
-                let _trace = nrf_embassy_firmware::slot_entry_trace::RpcGuard::new(request.kind());
-                self.rpc.call(request).await.unwrap_or_else(rpc_errno)
-            }
+            Ok(request) => self.rpc.call(request).await.unwrap_or_else(rpc_errno),
             Err(error) => error,
         }
     }
@@ -222,30 +210,7 @@ impl AdaptivePlatform for Backend {
     }
     fn clock_snapshot(&mut self) -> Option<ClockSnapshot> {
         let snapshot = self.tdma.clock_snapshot(&mut self.timing);
-        #[cfg(feature = "sync-trace")]
-        {
-            let tdma = self.tdma.snapshot();
-            let reading = self.timing.core_clock_reading();
-            let timing_profile = self.timing.clock_mapping().profile();
-            self.sync_trace
-                .clock_snapshot(snapshot.as_ref().ok().and_then(|sample| {
-                    let (frame, phase_us) = (*sample)?;
-                    let reading = reading?;
-                    if tdma.frame_start_us.checked_add(i64::from(phase_us))?
-                        != reading.timing.value()
-                    {
-                        return None;
-                    }
-                    Some(ClockSample {
-                        frame,
-                        phase_us,
-                        generation: tdma.generation,
-                        frame_start_us: tdma.frame_start_us,
-                        physical_sample_us: i64::try_from(reading.physical.value()).ok()?,
-                        timing_profile,
-                    })
-                }));
-        }
+
         let snapshot = snapshot.expect("TDMA clock snapshot");
         self.healthy();
         snapshot.map(|(frame, phase_us)| ClockSnapshot { frame, phase_us })
@@ -257,64 +222,8 @@ impl AdaptivePlatform for Backend {
         self.radio_send_classified_async(packet).await.code
     }
     async fn radio_send_classified_async(&mut self, packet: RadioSend<'_>) -> RadioSendResult {
-        // Decide admission before trace parsing/counter publication.
-        // Preserve the captured snapshot and sample for rejection witnesses.
-        let admission = self.tx_window.map(|window| {
-            let snapshot = self.tdma.snapshot();
-            let physical_now = self.now_us();
-            let mapping = self.timing.clock_mapping();
-            let evaluation =
-                window.evaluate_for_clock(snapshot, physical_now, packet.bytes.len(), mapping);
-            (snapshot, physical_now, mapping, evaluation)
-        });
-        #[cfg(feature = "sync-trace")]
-        let class = classify(packet.bytes);
-        #[cfg(feature = "sync-trace")]
-        self.tx_diagnostics.record(class, Stage::Requests);
-        #[cfg(feature = "sync-trace")]
-        let mut trace = {
-            // Same five-byte, zero-padded wire identity as the protocol adapter.
-            let mut identity = openhelmet_wire::mesh::Identity {
-                address_len: 5,
-                address: [0; 6],
-            };
-            identity.address[..5].copy_from_slice(&self.radio.identity());
-            let trace = self
-                .sync_trace
-                .send_boundary(
-                    packet.bytes,
-                    identity,
-                    self.tdma.snapshot().generation,
-                    None,
-                )
-                .ok()
-                .flatten();
-            crate::sync_trace_runtime::observe(None, self.sync_trace.counters());
-            trace
-        };
         let deadline = if let Some(window) = self.tx_window {
-            let (snapshot, physical_now, mapping, evaluation) = admission.expect("captured window");
-            #[cfg(not(feature = "sync-trace"))]
-            let _ = (snapshot, physical_now, mapping, window);
-            let Ok(deadline) = evaluation.result else {
-                #[cfg(feature = "sync-trace")]
-                {
-                    let witness = LastAdmissionRejection::from_evaluation(
-                        window,
-                        snapshot,
-                        physical_now,
-                        packet.bytes.len(),
-                        mapping,
-                        evaluation,
-                    )
-                    .expect("rejected admission evaluation");
-                    self.tx_diagnostics
-                        .record_backend_window_rejection(class, witness);
-                    if let Some(record) = trace.as_mut() {
-                        record.result = SendResult::BackendWindowRejected;
-                    }
-                    crate::sync_trace_runtime::observe(trace, self.sync_trace.counters());
-                }
+            let Some(deadline) = self.tx_deadline(window, packet.bytes.len()) else {
                 return RadioSendResult {
                     code: -11,
                     disposition: SubmissionDisposition::NotSubmitted,
@@ -324,22 +233,7 @@ impl AdaptivePlatform for Backend {
         } else {
             None // Source JOIN/LEAVE outside TDMA retain the default deadline.
         };
-        #[cfg(feature = "sync-trace")]
-        {
-            let rc = self
-                .radio
-                .send_classified(
-                    packet,
-                    deadline,
-                    trace.as_mut(),
-                    &mut self.tx_diagnostics,
-                    class,
-                )
-                .await;
-            crate::sync_trace_runtime::observe(trace, self.sync_trace.counters());
-            rc
-        }
-        #[cfg(not(feature = "sync-trace"))]
+
         self.radio.send_classified(packet, deadline).await
     }
 }

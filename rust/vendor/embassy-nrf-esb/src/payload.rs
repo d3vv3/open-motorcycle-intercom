@@ -25,17 +25,6 @@ use crate::rx_metadata::{MetadataSlot, RxMetadata};
 /// Maximum ESB payload length.
 pub const MAX_PAYLOAD: usize = 252;
 
-/// Wrapping branch/attempt counters, not estimates of lost packets.
-#[cfg(feature = "rx-blocking-trace")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RxDiagnostics {
-    pub bad_crc: u32,
-    pub duplicate: u32,
-    pub start_alloc_failed: u32,
-    pub post_delivery_starved: u32,
-    pub queue_rejected: u32,
-}
-
 /// Packet buffer states (atomic state machine).
 mod state {
     pub const FREE: u8 = 0;
@@ -134,11 +123,6 @@ pub struct PacketPool<const N: usize, const SIZE: usize> {
     state: [AtomicU8; N],
     metadata: [MetadataSlot; N],
     rx_queue: Channel<CriticalSectionRawMutex, usize, N>,
-    #[cfg(feature = "rx-blocking-trace")]
-    rx_diagnostics: embassy_sync::blocking_mutex::Mutex<
-        CriticalSectionRawMutex,
-        core::cell::RefCell<RxDiagnostics>,
-    >,
 }
 
 // SAFETY: PacketPool is thread-safe because all access is mediated by the
@@ -164,16 +148,6 @@ impl<const N: usize, const SIZE: usize> PacketPool<N, SIZE> {
             state: [NEW; N],
             metadata: [const { MetadataSlot::new() }; N],
             rx_queue: Channel::new(),
-            #[cfg(feature = "rx-blocking-trace")]
-            rx_diagnostics: embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(
-                RxDiagnostics {
-                    bad_crc: 0,
-                    duplicate: 0,
-                    start_alloc_failed: 0,
-                    post_delivery_starved: 0,
-                    queue_rejected: 0,
-                },
-            )),
         }
     }
 
@@ -335,8 +309,6 @@ impl<const N: usize, const SIZE: usize> PacketPool<N, SIZE> {
         self.metadata[index].write(metadata);
         self.state[index].store(state::RX_QUEUED, Ordering::Release);
         if self.rx_queue.try_send(index).is_err() {
-            #[cfg(feature = "rx-blocking-trace")]
-            self.record_rx(|c| c.queue_rejected = c.queue_rejected.wrapping_add(1));
             self.release_rx(index);
         }
     }
@@ -345,16 +317,6 @@ impl<const N: usize, const SIZE: usize> PacketPool<N, SIZE> {
         let slot_state = self.state[index].load(Ordering::Acquire);
         debug_assert_eq!(slot_state, state::RX_QUEUED);
         self.metadata[index].read()
-    }
-
-    #[cfg(feature = "rx-blocking-trace")]
-    pub(crate) fn record_rx(&self, update: impl FnOnce(&mut RxDiagnostics)) {
-        self.rx_diagnostics.lock(|c| update(&mut c.borrow_mut()));
-    }
-
-    #[cfg(feature = "rx-blocking-trace")]
-    pub(crate) fn rx_diagnostics(&self) -> RxDiagnostics {
-        self.rx_diagnostics.lock(|c| *c.borrow())
     }
 
     /// Receive the next RX packet (async, called from app context).
@@ -674,8 +636,7 @@ mod tests {
         context.prepare_session(Channel(7), true).unwrap();
         assert!(pool.rx_to_dma(0));
         publish_new_rx(&pool, 0, context.snapshot());
-        #[cfg(feature = "rx-blocking-trace")]
-        assert_eq!(pool.rx_diagnostics().queue_rejected, 1);
+
         assert_eq!(
             pool.state[0].load(core::sync::atomic::Ordering::Acquire),
             state::FREE
@@ -687,17 +648,5 @@ mod tests {
         assert_eq!(held.metadata(), None);
         drop(held);
         assert!(pool.rx_to_dma(0));
-    }
-
-    #[cfg(feature = "rx-blocking-trace")]
-    #[test]
-    fn diagnostics_wrap_and_are_owned_by_pool_not_role() {
-        let pool = PacketPool::<1, 16>::new();
-        pool.record_rx(|c| c.bad_crc = u32::MAX);
-        pool.record_rx(|c| c.bad_crc = c.bad_crc.wrapping_add(1));
-        pool.record_rx(|c| c.duplicate = 17);
-        assert_eq!(pool.discard_received(), 0);
-        assert_eq!(pool.rx_diagnostics().bad_crc, 0);
-        assert_eq!(pool.rx_diagnostics().duplicate, 17);
     }
 }

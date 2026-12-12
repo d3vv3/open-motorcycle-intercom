@@ -63,14 +63,6 @@ impl<E: Copy + Eq> State<E> {
                 .is_some_and(|arm| arm.epoch == epoch && (io.event(0) || !io.group_enabled()))
     }
 
-    /// Copy only the matching active cutoff; no register or clock access.
-    #[cfg(feature = "sync-trace")]
-    pub fn raw_cutoff(&self, epoch: E) -> Option<u32> {
-        self.active
-            .filter(|arm| arm.epoch == epoch)
-            .map(|arm| arm.raw)
-    }
-
     pub fn disarm(&mut self, io: &mut impl Registers) {
         // Gate first, retaining a cutoff that was latched before event clearing.
         io.group_off();
@@ -167,22 +159,6 @@ impl<E: Copy + Eq> State<E> {
     pub fn launch(&mut self, io: &mut impl Registers, epoch: E) -> Result<(), Error> {
         self.try_launch(io, epoch)
             .map_err(|error| self.fail(io, error))
-    }
-
-    /// The coordinator must perform error cleanup before diagnostic freeze,
-    /// with both completed before facade RX restoration.
-    #[cfg(feature = "sync-trace")]
-    pub fn launch_before_cleanup(
-        &mut self,
-        io: &mut impl Registers,
-        epoch: E,
-    ) -> Result<(), Error> {
-        self.try_launch(io, epoch)
-    }
-
-    #[cfg(feature = "sync-trace")]
-    pub fn cleanup_launch_error(&mut self, io: &mut impl Registers, error: Error) -> Error {
-        self.fail(io, error)
     }
 
     fn try_launch(&mut self, io: &mut impl Registers, epoch: E) -> Result<(), Error> {
@@ -353,65 +329,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "sync-trace")]
-    #[test]
-    fn cutoff_copy_is_epoch_qualified_and_needs_no_register_access() {
-        let mut io = Fake::new();
-        let mut state = State::new();
-        assert_eq!(state.raw_cutoff(1), None);
-        state.arm(&mut io, 1, 1100).unwrap();
-        // Getter takes no Registers argument, even with an unavailable clock.
-        io.clock = false;
-        assert_eq!(state.raw_cutoff(1), Some(200));
-        assert_eq!(state.raw_cutoff(2), None);
-        state.disarm(&mut io);
-        assert_eq!(state.raw_cutoff(1), None);
-        io.clock = true;
-        state.arm(&mut io, 2, 1200).unwrap();
-        assert_eq!(state.raw_cutoff(1), None);
-        assert_eq!(state.raw_cutoff(2), Some(300));
-        state.disarm(&mut io);
-        assert_eq!(state.raw_cutoff(2), None);
-        assert_eq!(state.arm(&mut io, 3, 1000), Err(Error::Expired));
-        assert_eq!(state.raw_cutoff(3), None);
-    }
-
-    #[cfg(feature = "sync-trace")]
-    #[test]
-    fn diagnostic_launch_boundary_preserves_error_and_cleanup_outcome() {
-        for failure in 0..5 {
-            let mut io = Fake::new();
-            let mut state = State::new();
-            state.arm(&mut io, 1, 1100).unwrap();
-            match failure {
-                0 => io.clock = false,
-                1 => {}
-                2 => state.launch(&mut io, 1).unwrap(),
-                3 => io.bad_readback = true,
-                _ => io.jump_on_write = Some((1, 20)),
-            }
-            let expected = match failure {
-                0 => Error::Unavailable,
-                1..=3 => Error::HardwareFault,
-                _ => Error::Expired,
-            };
-            let error = state
-                .launch_before_cleanup(&mut io, if failure == 1 { 2 } else { 1 })
-                .unwrap_err();
-            assert_eq!(error, expected);
-            // Original guard cleanup has priority over diagnostic freeze.
-            assert_eq!(state.raw_cutoff(1), Some(200));
-            io.cc[2] = 175;
-            assert_eq!(state.cleanup_launch_error(&mut io, error), expected);
-            assert_eq!(io.cc[2], 175); // Diagnostic sample survives State::fail.
-            assert_eq!(state.raw_cutoff(1), None);
-            io.assert_off();
-            assert_eq!(io.enables, 1);
-            assert_eq!(io.tx, u32::from(failure == 4));
-            assert_eq!(state.expired(&mut io, 1), failure == 4);
-        }
-    }
-
     #[test]
     fn disarm_preserves_capture_value_and_latched_expiry_for_later_diagnostics() {
         let mut io = Fake::new();
@@ -426,99 +343,6 @@ mod tests {
         assert!(io.events.iter().all(|event| !event));
         assert!(state.expired(&mut io, 1));
         assert!(!state.expired(&mut io, 2));
-    }
-
-    #[test]
-    fn capture_source_keeps_unique_feature_gated_lease_and_address_only_radio_access() {
-        let guard = include_str!("deadline_guard.rs");
-        let root = include_str!("main.rs");
-        let receiver = include_str!("radio_receiver.rs");
-        assert!(root.contains("#[cfg(feature = \"sync-trace\")]\n            ch5: p.PPI_CH5,"));
-        assert!(guard.contains(
-            "#[cfg(feature = \"sync-trace\")]\n    pub(crate) ch5: Peri<'static, peripherals::PPI_CH5>"
-        ));
-        assert!(receiver.contains("deadline_resources: crate::deadline_guard::Resources"));
-        assert!(receiver.contains("crate::deadline_guard::initialize(&radio, deadline_resources)"));
-        assert!(guard.contains("radio: &Peri<'static, peripherals::RADIO>"));
-        assert_eq!(guard.matches("pac::RADIO.events_end()").count(), 1);
-        assert!(guard.contains("pac::RADIO.events_end().as_ptr()"));
-        assert!(!guard.contains("steal("));
-        assert!(!guard.contains("clone_unchecked("));
-        assert!(guard.contains("Ppi::new_one_to_one(ch5, end, timer.cc(2).task_capture())"));
-        assert_eq!(guard.matches("group.add_channel(").count(), 1);
-        assert!(guard.contains("group.add_channel(&start)"));
-        assert!(guard.contains("pac::PPI.fork(5).tep().write_value(0)"));
-        assert!(guard.contains("pac::PPI.chg(group).read().ch(5)"));
-        assert!(!guard.contains("chg(group).modify"));
-        let prepare = guard
-            .split("fn prepare_capture(")
-            .nth(1)
-            .unwrap()
-            .split("fn arm_capture(")
-            .next()
-            .unwrap();
-        assert!(prepare.contains("self.hardware.latest_pair"));
-        assert!(!prepare.contains(".pair()"));
-        assert!(!prepare.contains("SharedClock::read_static"));
-        let freeze = guard.split("fn freeze_capture(").nth(1).unwrap();
-        let reject = freeze.find("return self.capture.frozen()").unwrap();
-        let disable = freeze.find("self.capture_off()").unwrap();
-        let sample = freeze.find("self.hardware.timer.cc(2).read()").unwrap();
-        let observation = freeze.find("self.hardware.pair()").unwrap();
-        assert!(reject < disable && disable < sample && sample < observation);
-        assert!(freeze.contains("now.checked_sub(anchor_now)?"));
-        let arm = guard.split("fn arm(&self,").nth(1).unwrap();
-        assert!(
-            arm.find("owner.retire_current_capture()").unwrap()
-                < arm.find("owner.state.arm(").unwrap()
-        );
-        let disarm = guard.split("fn disarm(&self)").nth(1).unwrap();
-        assert!(
-            disarm.find("owner.state.disarm(").unwrap()
-                < disarm.find("owner.retire_current_capture()").unwrap()
-        );
-        let drop = guard.split("impl Drop for Owner").nth(1).unwrap();
-        assert!(
-            drop.find("self.state.disarm(").unwrap() < drop.find("self.capture_off()").unwrap()
-        );
-        let launch = guard.split("fn launch(&self,").nth(1).unwrap();
-        assert!(
-            launch.find("owner.arm_capture(epoch)").unwrap()
-                < launch.find(".launch_before_cleanup").unwrap()
-        );
-        assert!(
-            launch.find("owner.state.cleanup_launch_error").unwrap()
-                < launch
-                    .find("owner.freeze_capture(epoch.value(), false)")
-                    .unwrap()
-        );
-        let query = guard
-            .split("fn capture_end(&self,")
-            .nth(1)
-            .unwrap()
-            .split("fn expired(&self,")
-            .next()
-            .unwrap();
-        let query: std::string::String = query.chars().filter(|c| !c.is_whitespace()).collect();
-        assert!(
-            query.contains("owner.capture.frozen().filter(|f|f.snapshot.epoch==epoch.value())")
-        );
-        assert!(query.contains(".map(Frozen::with_completion_evidence)"));
-        for forbidden in [
-            "freeze_capture(",
-            "capture_off(",
-            ".pair()",
-            "SharedClock::",
-            "pac::",
-            ".timer",
-        ] {
-            assert!(!query.contains(forbidden));
-        }
-        let loan = guard.split("fn with_owner<R>").nth(1).unwrap();
-        assert!(
-            loan.find("Exception::NonMaskableInt").unwrap()
-                < loan.find("critical_section::with").unwrap()
-        );
     }
 
     #[test]

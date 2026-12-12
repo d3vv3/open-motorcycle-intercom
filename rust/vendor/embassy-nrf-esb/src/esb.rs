@@ -987,15 +987,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         })
     }
 
-    /// Task-only coherent pool counters; retained across PRX/PTX reconstruction.
-    #[cfg(feature = "rx-blocking-trace")]
-    pub fn rx_diagnostics(&self) -> Result<crate::payload::RxDiagnostics, TxFault> {
-        task_access(|| {
-            let _guard = IrqMask::<T>::new();
-            self.pool.rx_diagnostics()
-        })
-    }
-
     /// Starts hardware TX, not merely an enqueue. The default absolute deadline
     /// is `now_us + 1450`, using a caller-supplied nonwrapping monotonic clock.
     /// Allowed after IRQ activation even when RX is explicitly stopped. Completion

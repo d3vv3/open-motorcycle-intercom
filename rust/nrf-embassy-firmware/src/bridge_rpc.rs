@@ -57,18 +57,6 @@ pub enum Request {
 }
 
 impl Request {
-    #[cfg(feature = "slot-entry-trace")]
-    pub fn kind(&self) -> RequestKind {
-        match self {
-            Self::Status(_) => RequestKind::Status,
-            Self::Ack { .. } => RequestKind::Ack,
-            Self::Event(_) => RequestKind::Event,
-            Self::Log(_) => RequestKind::Log,
-            Self::AudioBundle(_) => RequestKind::AudioBundle,
-            Self::DiscardAudio => RequestKind::DiscardAudio,
-            Self::Delivery(_) => RequestKind::Delivery,
-        }
-    }
     pub fn event(event: u8, data: &[u8]) -> Result<Self, i32> {
         if data.len() > MAX_PAYLOAD - 1 {
             return Err(EMSGSIZE);
@@ -131,20 +119,6 @@ impl Request {
         };
         result.err().unwrap_or(0)
     }
-}
-
-/// Trace marker values; zero is reserved for no in-flight request.
-#[cfg(feature = "slot-entry-trace")]
-#[derive(Clone, Copy, Debug)]
-#[repr(u8)]
-pub enum RequestKind {
-    Status = 1,
-    Ack = 2,
-    Event = 3,
-    Log = 4,
-    AudioBundle = 5,
-    DiscardAudio = 6,
-    Delivery = 7,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

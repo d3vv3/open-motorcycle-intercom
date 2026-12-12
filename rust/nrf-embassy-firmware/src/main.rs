@@ -24,8 +24,7 @@ mod protocol_backend;
 mod radio_receiver;
 mod reset_diagnostics_runtime;
 mod shared_clock;
-#[cfg(feature = "sync-trace")]
-mod sync_trace_runtime;
+
 mod timing_backend;
 mod transport_mailbox;
 mod usb_diagnostics;
@@ -223,8 +222,7 @@ async fn main(spawner: Spawner) {
     reset_diagnostics_runtime::capture_boot();
     let (timing, clock) =
         timing_backend::initialize(p.TIMER0, p.TIMER1, p.GPIOTE_CH1, p.PPI_CH2, p.P0_02);
-    #[cfg(feature = "rx-blocking-trace")]
-    nrf_embassy_firmware::rx_blocking_trace::install_clock(|| SharedClock::read_static().ok());
+
     let receiver = radio_receiver::initialize(
         p.RADIO,
         p.TIMER2,
@@ -233,8 +231,6 @@ async fn main(spawner: Spawner) {
             ch3: p.PPI_CH3,
             ch4: p.PPI_CH4,
             group0: p.PPI_GROUP0,
-            #[cfg(feature = "sync-trace")]
-            ch5: p.PPI_CH5,
         },
         Irqs,
     );
@@ -295,10 +291,6 @@ async fn main(spawner: Spawner) {
                 rf_work: false,
                 rx_outputs: false,
                 tx_window: None,
-                #[cfg(feature = "sync-trace")]
-                sync_trace: nrf_embassy_firmware::sync_trace::Tracker::new(),
-                #[cfg(feature = "sync-trace")]
-                tx_diagnostics: nrf_embassy_firmware::tx_diagnostics::Stats::default(),
             },
             inbox,
         )
@@ -391,13 +383,12 @@ async fn spi_task(
             heartbeat = now;
             // Prepared is consumed and RPC execution has returned; no bridge
             // borrow or asynchronous operation spans this publication capture.
-            #[cfg(feature = "pipeline-trace")]
+
             let bridge_snapshot = bridge.snapshot();
-            #[cfg(feature = "pipeline-trace")]
+
             let bridge_clock_us = clock_or_halt(clock.now_us()) as u64;
             let timing = timing_backend::latest();
-            #[cfg(feature = "sync-trace")]
-            usb_diagnostics::publish_trace(sync_trace_runtime::drain());
+
             usb_diagnostics::publish(DiagnosticSnapshot {
                 clock_us: now as u64,
                 polls,
@@ -415,9 +406,9 @@ async fn spi_task(
                 drops: 0,
                 receiver: radio_receiver::latest(),
                 ingress: producer.snapshot().ok(),
-                #[cfg(feature = "pipeline-trace")]
+
                 bridge: bridge_snapshot,
-                #[cfg(feature = "pipeline-trace")]
+
                 bridge_clock_us,
                 ..DiagnosticSnapshot::default()
             });

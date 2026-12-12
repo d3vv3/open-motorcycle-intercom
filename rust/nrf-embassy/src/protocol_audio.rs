@@ -81,11 +81,11 @@ pub struct AudioCounters {
     pub rf_rx_gap_fr: u32,
     pub rf_rx_reset_evt: u32,
     pub spi_out_frames: u32,
-    #[cfg(feature = "audio-accounting-trace")]
+
     pub local_prefit_no_time: u32,
-    #[cfg(feature = "audio-accounting-trace")]
+
     pub local_prefit_consumed: u32,
-    #[cfg(feature = "audio-accounting-trace")]
+
     pub local_entries_consumed: u32,
 }
 fn inc(x: &mut u32) {
@@ -461,18 +461,13 @@ impl<P: AudioPlatform> AdaptivePlatform for FullAudioPlatform<'_, P> {
 enum LocalOutcome {
     Success,
     Failed,
-    #[cfg(feature = "audio-accounting-trace")]
+
     NoTimeBeforeAttempt,
     FallbackOriginal,
 }
 impl LocalOutcome {
     fn failed(self) -> bool {
-        match self {
-            Self::Failed => true,
-            #[cfg(feature = "audio-accounting-trace")]
-            Self::NoTimeBeforeAttempt => true,
-            _ => false,
-        }
+        matches!(self, Self::Failed | Self::NoTimeBeforeAttempt)
     }
 }
 
@@ -987,7 +982,6 @@ impl Runtime {
         Ok(true)
     }
     fn consume_local_audio_entries(&mut self, count: u8, success: bool) {
-        #[cfg(feature = "audio-accounting-trace")]
         {
             // Observe entries present before the existing tail advance; do not
             // change its policy even for test probes requesting past empty.
@@ -1005,7 +999,6 @@ impl Runtime {
         }
     }
     fn consume_ordinary_local_entry(&mut self, outcome: LocalOutcome) {
-        #[cfg(feature = "audio-accounting-trace")]
         if outcome == LocalOutcome::NoTimeBeforeAttempt {
             let actual = 1.min(self.audio_state.tx_depth());
             self.audio_state.counters.local_prefit_consumed = self
@@ -1161,13 +1154,8 @@ impl Runtime {
                 let active = bundle.flags & b::CURRENT_ACTIVE;
                 let remaining = p.audio_effect(AudioEffect::SlotRemainingUs) as u32;
                 if remaining < reserve.wrapping_add(CURRENT_ONLY_AIRTIME_US) {
-                    #[cfg(feature = "audio-accounting-trace")]
-                    {
-                        inc(&mut self.audio_state.counters.local_prefit_no_time);
-                        return LocalOutcome::NoTimeBeforeAttempt;
-                    }
-                    #[cfg(not(feature = "audio-accounting-trace"))]
-                    return LocalOutcome::Failed;
+                    inc(&mut self.audio_state.counters.local_prefit_no_time);
+                    return LocalOutcome::NoTimeBeforeAttempt;
                 }
                 let (strips, count) =
                     fit_candidates(9 + len, prev1, prev2, remaining.wrapping_sub(reserve));
@@ -1662,7 +1650,7 @@ impl Runtime {
             {
                 LocalOutcome::Success => 0,
                 LocalOutcome::Failed => 1,
-                #[cfg(feature = "audio-accounting-trace")]
+
                 LocalOutcome::NoTimeBeforeAttempt => 1,
                 LocalOutcome::FallbackOriginal => 2,
             };

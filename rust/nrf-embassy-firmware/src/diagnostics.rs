@@ -33,7 +33,6 @@ const fn configured_identity() -> [u8; IDENTITY_SIZE] {
 }
 pub const ACTOR_PERIOD_US: u64 = 1_000_000;
 
-#[cfg(feature = "pipeline-trace")]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AudioDiagnostic {
     pub counters: nrf_embassy::protocol_audio::AudioCounters,
@@ -41,7 +40,6 @@ pub struct AudioDiagnostic {
     pub ingress_depth: u8,
 }
 
-#[cfg(feature = "pipeline-trace")]
 impl AudioDiagnostic {
     pub fn capture(runtime: &nrf_embassy::runtime::Runtime) -> Self {
         let audio = runtime.audio_state();
@@ -53,29 +51,16 @@ impl AudioDiagnostic {
     }
 }
 
-#[cfg(feature = "pipeline-trace")]
 #[derive(Clone, Copy, Debug)]
 pub enum PipelineRow {
     AudioIn,
     AudioTx,
     AudioRx,
     Bridge,
-    #[cfg(feature = "slot-entry-trace")]
-    SlotEntry,
-    #[cfg(feature = "slot-entry-trace")]
-    FrameEntry,
 }
 
-#[cfg(feature = "pipeline-trace")]
 impl PipelineRow {
-    pub const ALL: [Self; 6] = [
-        Self::AudioIn,
-        Self::AudioTx,
-        Self::AudioRx,
-        Self::Bridge,
-        Self::SlotEntry,
-        Self::FrameEntry,
-    ];
+    pub const ALL: [Self; 4] = [Self::AudioIn, Self::AudioTx, Self::AudioRx, Self::Bridge];
 
     fn name(self) -> &'static str {
         match self {
@@ -83,10 +68,6 @@ impl PipelineRow {
             Self::AudioTx => "PIPE_AUDIO_TX",
             Self::AudioRx => "PIPE_AUDIO_RX",
             Self::Bridge => "PIPE_BRIDGE",
-            #[cfg(feature = "slot-entry-trace")]
-            Self::SlotEntry => "PIPE_SLOT_ENTRY",
-            #[cfg(feature = "slot-entry-trace")]
-            Self::FrameEntry => "PIPE_FRAME_ENTRY",
         }
     }
 }
@@ -109,12 +90,8 @@ pub struct ActorSnapshot {
     pub capability: (bool, bool, bool),
     pub admission: nrf_embassy::protocol_audio::IngressAdmissionGate,
     pub radio: RadioSnapshot,
-    #[cfg(feature = "slot-entry-trace")]
-    pub slot_entry: crate::slot_entry_trace::Stats,
-    #[cfg(feature = "pipeline-trace")]
+
     pub audio_diagnostic: AudioDiagnostic,
-    #[cfg(feature = "sync-trace")]
-    pub tx_diagnostics: crate::tx_diagnostics::Stats,
 }
 
 impl ActorSnapshot {
@@ -199,28 +176,13 @@ pub struct DiagnosticSnapshot {
     pub software_capability: bool,
     pub ingress: Option<crate::transport::SharedInboxSnapshot>,
     pub rpc: Option<crate::bridge_rpc::Snapshot>,
-    #[cfg(feature = "rx-blocking-trace")]
-    pub rx_blocking: crate::rx_blocking_trace::Publication,
-    #[cfg(feature = "pipeline-trace")]
+
     pub bridge: nrf_embassy::bridge::Snapshot,
-    #[cfg(feature = "pipeline-trace")]
+
     pub bridge_clock_us: u64,
 }
 
 struct Optional<T>(Option<T>);
-
-#[cfg(feature = "sync-trace")]
-struct OptionalScalar<T>(Option<T>);
-
-#[cfg(feature = "sync-trace")]
-impl<T: fmt::Display> fmt::Display for OptionalScalar<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.0 {
-            Some(value) => value.fmt(f),
-            None => f.write_str("NA"),
-        }
-    }
-}
 
 impl<T: fmt::Display> fmt::Display for Optional<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -264,78 +226,7 @@ impl DiagnosticLine {
         Ok(line)
     }
 
-    #[cfg(feature = "rx-blocking-trace")]
-    pub fn bridge_cs(
-        s: crate::rx_blocking_trace::Publication,
-        op: crate::rx_blocking_trace::Operation,
-    ) -> Result<Self, fmt::Error> {
-        let mut line = Self {
-            bytes: [0; LINE_SIZE],
-            len: 0,
-        };
-        write!(
-            line,
-            "PIPE_BRIDGE_OP v=1 seq={} clock_us={} available={} op={}",
-            s.sequence,
-            Optional(s.clock_us),
-            s.bridge_available,
-            op as usize
-        )?;
-        write!(line, " irq_masked=0")?;
-        if s.bridge_available {
-            let h = s.bridge[op as usize];
-            write!(line, " hist=")?;
-            for (i, count) in h.bins.into_iter().enumerate() {
-                if i != 0 {
-                    write!(line, ",")?;
-                }
-                write!(line, "{count}")?;
-            }
-            write!(
-                line,
-                " count={} max_us={} errors={}",
-                h.count, h.max_us, h.errors
-            )?;
-        }
-        writeln!(line)?;
-        Ok(line)
-    }
-
-    #[cfg(feature = "rx-blocking-trace")]
-    pub fn radio_rx(s: crate::rx_blocking_trace::Publication) -> Result<Self, fmt::Error> {
-        let mut line = Self {
-            bytes: [0; LINE_SIZE],
-            len: 0,
-        };
-        write!(
-            line,
-            "PIPE_RADIO_RX v=1 seq={} clock_us={} radio_clock_us={} available={}",
-            s.sequence,
-            Optional(s.clock_us),
-            Optional(s.radio_clock_us),
-            s.radio.is_some()
-        )?;
-        if let Some(
-            [
-                bad_crc,
-                duplicate,
-                start_alloc_failed,
-                post_delivery_starved,
-                queue_rejected,
-            ],
-        ) = s.radio
-        {
-            write!(
-                line,
-                " bad_crc={bad_crc} duplicate={duplicate} start_alloc_failed={start_alloc_failed} post_delivery_starved={post_delivery_starved} queue_rejected={queue_rejected}"
-            )?;
-        }
-        writeln!(line)?;
-        Ok(line)
-    }
-
     /// Owned publications only: the USB writer never loans actor/bridge state.
-    #[cfg(feature = "pipeline-trace")]
     pub fn pipeline(s: DiagnosticSnapshot, row: PipelineRow) -> Result<Self, fmt::Error> {
         let mut line = Self {
             bytes: [0; LINE_SIZE],
@@ -441,7 +332,7 @@ impl DiagnosticLine {
                     c.local_deferred_recovery,
                     c.rf_tx_frames
                 )?;
-                #[cfg(feature = "pipeline-trace")]
+
                 write!(
                     line,
                     " local_prefit_no_time={} local_prefit_consumed={} local_entries_consumed={}",
@@ -471,37 +362,6 @@ impl DiagnosticLine {
                 c.spi_out_frames
             )?,
             PipelineRow::Bridge => unreachable!(),
-            #[cfg(feature = "slot-entry-trace")]
-            PipelineRow::SlotEntry => {
-                use crate::slot_entry_trace::Csv;
-                let t = a.slot_entry;
-                writeln!(
-                    line,
-                    " slot_phase={} frame_phase={} slot_rpc={} frame_rpc={} entry0={} entryn={} irq_service={}",
-                    Csv(&t.slot_alarm_phase),
-                    Csv(&t.frame_alarm_phase),
-                    Csv(&t.slot_alarm_rpc),
-                    Csv(&t.frame_alarm_rpc),
-                    t.entry0,
-                    t.entryn,
-                    t.irq_service
-                )?;
-            }
-            #[cfg(feature = "slot-entry-trace")]
-            PipelineRow::FrameEntry => {
-                let t = a.slot_entry;
-                use crate::slot_entry_trace::Csv;
-                writeln!(
-                    line,
-                    " frame_dispatch={} frame_drain={} late_phase={} late_rpc={} budget_short={} budget_len={}",
-                    t.frame_dispatch,
-                    t.frame_drain,
-                    Csv(&t.late_alarm_phase),
-                    Csv(&t.late_alarm_rpc),
-                    t.budget_short,
-                    Csv(&t.budget_reject_len)
-                )?;
-            }
         }
         Ok(line)
     }
@@ -633,118 +493,8 @@ impl DiagnosticLine {
         Ok(line)
     }
 
-    #[cfg(feature = "sync-trace")]
-    pub fn tx_class_status(
-        a: ActorSnapshot,
-        class: crate::tx_diagnostics::WireClass,
-    ) -> Result<Self, fmt::Error> {
-        let mut line = Self {
-            bytes: [0; LINE_SIZE],
-            len: 0,
-        };
-        let row = a.tx_diagnostics.rows[class as usize];
-        writeln!(
-            line,
-            "TXclass={} actor_seq={} actor_clock_us={} counter_saturated={} requests={} backend_window_rejected={} validation_rejected={} budget_rejected={} submission_rejected={} accepted_tickets={} complete={} guard_deadline={} software_timed_out={} cancelled={} other={}",
-            class.name(),
-            a.sequence,
-            a.clock_us,
-            a.tx_diagnostics.counter_saturated,
-            row.requests,
-            row.backend_window_rejected,
-            row.validation_rejected,
-            row.budget_rejected,
-            row.submission_rejected,
-            row.accepted_tickets,
-            row.complete,
-            row.guard_deadline,
-            row.software_timed_out,
-            row.cancelled,
-            row.other,
-        )?;
-        Ok(line)
-    }
-
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
-    }
-
-    #[cfg(feature = "sync-trace")]
-    pub fn tx_admission_status(
-        a: ActorSnapshot,
-        class: crate::tx_diagnostics::WireClass,
-    ) -> Result<Self, fmt::Error> {
-        let mut line = Self {
-            bytes: [0; LINE_SIZE],
-            len: 0,
-        };
-        write!(
-            line,
-            "TXADMIT={} actor_seq={} actor_clock_us={} counter_saturated={} backend_window_rejected={}",
-            class.name(),
-            a.sequence,
-            a.clock_us,
-            a.tx_diagnostics.counter_saturated,
-            a.tx_diagnostics.rows[class as usize].backend_window_rejected,
-        )?;
-        // r0..r33 use AdmissionRejection::index; Display on TXWINDOW is the legend.
-        for (index, count) in a.tx_diagnostics.admission_reasons[class as usize]
-            .iter()
-            .enumerate()
-        {
-            write!(line, " r{index}={count}")?;
-        }
-        writeln!(line)?;
-        Ok(line)
-    }
-
-    #[cfg(feature = "sync-trace")]
-    pub fn tx_window_status(
-        a: ActorSnapshot,
-        class: crate::tx_diagnostics::WireClass,
-    ) -> Result<Option<Self>, fmt::Error> {
-        let Some(w) = a.tx_diagnostics.last_admission_rejection[class as usize] else {
-            return Ok(None);
-        };
-        let mut line = Self {
-            bytes: [0; LINE_SIZE],
-            len: 0,
-        };
-        // actor_seq describes publication; ordinal/physical_now describe rejection.
-        writeln!(
-            line,
-            "TXWINDOW={} actor_seq={} ordinal={} r={} reason={} kind={:?} len={} profile={:?} anchor_p={} anchor_t={} physical_now={} timing_now={} window_start={} window_end={} budget={} saved_generation={} current_generation={} snapshot_generation={} saved_frame={} current_work_frame={} snapshot_frame={} saved_start={} saved_deadline={} current_start={} current_deadline={} frame_start={} running={} synchronized={} slot={}",
-            class.name(),
-            a.sequence,
-            w.ordinal,
-            w.reason.index(),
-            w.reason,
-            w.kind,
-            w.packet_len,
-            w.mapping.profile(),
-            w.mapping.physical_anchor().value(),
-            w.mapping.timing_anchor().value(),
-            w.physical_now,
-            OptionalScalar(w.timing_now),
-            OptionalScalar(w.physical_window_start),
-            OptionalScalar(w.physical_window_deadline),
-            OptionalScalar(w.budget_us),
-            w.saved.generation,
-            w.current.generation,
-            w.snapshot.generation,
-            w.saved.frame,
-            w.current.frame,
-            w.snapshot.frame,
-            w.saved.start_us,
-            w.saved.deadline_us,
-            w.current.start_us,
-            w.current.deadline_us,
-            w.snapshot.frame_start,
-            w.snapshot.running,
-            w.snapshot.synchronized,
-            w.snapshot.slot_index,
-        )?;
-        Ok(Some(line))
     }
 }
 
@@ -773,62 +523,6 @@ mod tests {
 
     use super::*;
 
-    #[cfg(feature = "rx-blocking-trace")]
-    #[test]
-    fn rx_blocking_distinct_fields_unavailable_and_maximum_rows() {
-        use crate::rx_blocking_trace::{Histogram, Operation, Publication};
-        let mut s = Publication {
-            sequence: u32::MAX,
-            clock_us: Some(i64::MAX),
-            radio_clock_us: Some(17),
-            bridge_available: true,
-            bridge: core::array::from_fn(|i| Histogram {
-                bins: core::array::from_fn(|b| (100 * i + b) as u32),
-                count: 81,
-                max_us: 82,
-                errors: 83,
-            }),
-            radio: Some([11, 12, 13, 14, 15]),
-        };
-        for op in Operation::ALL {
-            let line = DiagnosticLine::bridge_cs(s, op).unwrap();
-            let text = core::str::from_utf8(line.as_bytes()).unwrap();
-            assert!(text.starts_with("PIPE_BRIDGE_OP v=1 "));
-            assert!(text.contains(&std::format!(
-                "op={} irq_masked=0 hist={}",
-                op as usize,
-                op as usize * 100
-            )));
-            assert!(text.ends_with(" count=81 max_us=82 errors=83\n"));
-        }
-        let line = DiagnosticLine::radio_rx(s).unwrap();
-        let text = core::str::from_utf8(line.as_bytes()).unwrap();
-        assert!(text.contains("radio_clock_us=17 available=true bad_crc=11 duplicate=12 start_alloc_failed=13 post_delivery_starved=14 queue_rejected=15"));
-        s.radio = Some([u32::MAX; 5]);
-        s.radio_clock_us = Some(i64::MAX);
-        s.bridge.fill(Histogram {
-            bins: [u32::MAX; 8],
-            count: u32::MAX,
-            max_us: u64::MAX,
-            errors: u32::MAX,
-        });
-        for op in Operation::ALL {
-            assert!(DiagnosticLine::bridge_cs(s, op).unwrap().as_bytes().len() <= 896);
-        }
-        assert!(DiagnosticLine::radio_rx(s).unwrap().as_bytes().len() <= 896);
-        s.bridge_available = false;
-        s.radio = None;
-        s.clock_us = None;
-        for line in [
-            DiagnosticLine::bridge_cs(s, Operation::Begin).unwrap(),
-            DiagnosticLine::radio_rx(s).unwrap(),
-        ] {
-            let text = core::str::from_utf8(line.as_bytes()).unwrap();
-            assert!(text.contains("clock_us=none") && text.contains("available=false"));
-            assert!(!text.contains("hist=") && !text.contains("bad_crc="));
-        }
-    }
-
     #[test]
     fn bridge_and_admission_metadata_rows_are_each_present_once() {
         let metadata = include_str!(concat!(env!("OUT_DIR"), "/integration-metadata.txt"));
@@ -841,7 +535,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "pipeline-trace")]
     fn pipeline_fixture(maximum: bool) -> DiagnosticSnapshot {
         use nrf_embassy::protocol_audio::AudioCounters;
         let value = |n| if maximum { u32::MAX } else { n };
@@ -914,30 +607,6 @@ mod tests {
                 channel: 0,
                 tx: crate::actor_policy::TxCounters::default(),
             },
-            tx_diagnostics: crate::tx_diagnostics::Stats::default(),
-            slot_entry: {
-                let h = |start| crate::slot_entry_trace::Histogram {
-                    bins: core::array::from_fn(|i| value(start + i as u32)),
-                    max: value(start + 7),
-                    count: value(start + 8),
-                    sum: value(start + 9),
-                };
-                crate::slot_entry_trace::Stats {
-                    slot_alarm_phase: core::array::from_fn(|i| value(201 + i as u32)),
-                    frame_alarm_phase: core::array::from_fn(|i| value(210 + i as u32)),
-                    slot_alarm_rpc: core::array::from_fn(|i| value(219 + i as u32)),
-                    frame_alarm_rpc: core::array::from_fn(|i| value(224 + i as u32)),
-                    entry0: h(229),
-                    entryn: h(239),
-                    irq_service: h(249),
-                    frame_dispatch: h(259),
-                    frame_drain: h(269),
-                    late_alarm_phase: core::array::from_fn(|i| value(279 + i as u32)),
-                    late_alarm_rpc: core::array::from_fn(|i| value(288 + i as u32)),
-                    budget_short: h(293),
-                    budget_reject_len: core::array::from_fn(|i| value(303 + i as u32)),
-                }
-            },
             audio_diagnostic: AudioDiagnostic {
                 counters,
                 local_tx_depth: u8::MAX,
@@ -982,7 +651,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "pipeline-trace")]
     #[test]
     fn pipeline_production_rows_map_every_audio_and_bridge_field_once() {
         // Distinct source sentinels detect swapped fields and accidental reuse.
@@ -1146,89 +814,6 @@ mod tests {
         assert!(audio.contains("local_epoch=4294967295 role=2 stored_peers=255"));
     }
 
-    #[cfg(feature = "pipeline-trace")]
-    #[test]
-    fn slot_entry_keys_csv_maxima_and_row_count() {
-        assert_eq!(PipelineRow::ALL.len(), 6);
-        let frame =
-            DiagnosticLine::pipeline(pipeline_fixture(false), PipelineRow::FrameEntry).unwrap();
-        let frame = core::str::from_utf8(frame.as_bytes()).unwrap();
-        assert!(frame.starts_with("PIPE_FRAME_ENTRY v=1 "));
-        assert!(frame.ends_with(
-            " frame_dispatch=259,260,261,262,263,264,265,266,267,268 frame_drain=269,270,271,272,273,274,275,276,277,278 late_phase=279,280,281,282,283,284,285,286,287 late_rpc=288,289,290,291,292 budget_short=293,294,295,296,297,298,299,300,301,302 budget_len=303,304,305\n"
-        ));
-        let distinct =
-            DiagnosticLine::pipeline(pipeline_fixture(false), PipelineRow::SlotEntry).unwrap();
-        let distinct = core::str::from_utf8(distinct.as_bytes()).unwrap();
-        assert_eq!(
-            distinct.split_whitespace().collect::<std::vec::Vec<_>>(),
-            [
-                "PIPE_SLOT_ENTRY",
-                "v=1",
-                "spi_poll_id=4294967295",
-                "spi_clock_us=18446744073709551615",
-                "actor_seq=4294967295",
-                "actor_clock_us=7",
-                "actor_age_us=18446744073709551608",
-                "actor_stale=true",
-                "slot_phase=201,202,203,204,205,206,207,208,209",
-                "frame_phase=210,211,212,213,214,215,216,217,218",
-                "slot_rpc=219,220,221,222,223",
-                "frame_rpc=224,225,226,227,228",
-                "entry0=229,230,231,232,233,234,235,236,237,238",
-                "entryn=239,240,241,242,243,244,245,246,247,248",
-                "irq_service=249,250,251,252,253,254,255,256,257,258",
-            ]
-        );
-        let mut s = pipeline_fixture(true);
-        s.actor.as_mut().unwrap().clock_us = 0;
-        let line = DiagnosticLine::pipeline(s, PipelineRow::SlotEntry).unwrap();
-        let text = core::str::from_utf8(line.as_bytes()).unwrap();
-        let fields: std::vec::Vec<_> = text.split_whitespace().collect();
-        assert_eq!(fields[0], "PIPE_SLOT_ENTRY");
-        let keys: std::vec::Vec<_> = fields[1..]
-            .iter()
-            .map(|f| f.split_once('=').unwrap().0)
-            .collect();
-        assert_eq!(
-            keys,
-            [
-                "v",
-                "spi_poll_id",
-                "spi_clock_us",
-                "actor_seq",
-                "actor_clock_us",
-                "actor_age_us",
-                "actor_stale",
-                "slot_phase",
-                "frame_phase",
-                "slot_rpc",
-                "frame_rpc",
-                "entry0",
-                "entryn",
-                "irq_service"
-            ]
-        );
-        for (field, count) in fields[8..].iter().zip([9, 9, 5, 5, 10, 10, 10]) {
-            let values: std::vec::Vec<_> = field.split_once('=').unwrap().1.split(',').collect();
-            assert_eq!(values.len(), count);
-            assert!(values.iter().all(|v| *v == "4294967295"));
-        }
-        // Header/scalar bound + CSV keys/separators + 58 u32s + 51 commas + LF.
-        const WORST_CASE: usize = 185 + 75 + 58 * 10 + 51 + 1;
-        assert_eq!(WORST_CASE, 892);
-        assert!(text.len() <= WORST_CASE && WORST_CASE <= LINE_SIZE);
-        DiagnosticLine::pipeline(s, PipelineRow::FrameEntry).expect("max frame row fits");
-        s.actor = None;
-        let line = DiagnosticLine::pipeline(s, PipelineRow::SlotEntry).unwrap();
-        assert!(
-            core::str::from_utf8(line.as_bytes())
-                .unwrap()
-                .ends_with(" actor=unavailable\n")
-        );
-    }
-
-    #[cfg(feature = "pipeline-trace")]
     #[test]
     fn pipeline_maxima_fit_with_independent_clocks_and_stale_or_missing_actor() {
         let mut snapshot = pipeline_fixture(true);
@@ -1253,10 +838,8 @@ mod tests {
                 } else {
                     let expected_maxima = match row {
                         PipelineRow::AudioIn => 12, // 8 counters + poll/actor IDs + 2 epochs.
-                        // pipeline-trace forwards the three local accounting counters.
                         PipelineRow::AudioTx => 23,
                         PipelineRow::AudioRx => 19, // 17 counters + poll/actor IDs.
-                        PipelineRow::SlotEntry | PipelineRow::FrameEntry => 2, // poll/actor IDs; counters are CSV fields.
                         PipelineRow::Bridge => unreachable!(),
                     };
                     assert_eq!(
@@ -1302,7 +885,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "pipeline-trace")]
     #[test]
     fn pipeline_capture_owns_existing_getters_and_ascii_rejection_preserves_row() {
         let mut runtime = nrf_embassy::runtime::Runtime::default();
@@ -1328,66 +910,6 @@ mod tests {
     }
 
     #[test]
-    fn backend_admission_uses_one_ordered_sample_and_preserves_observer_boundary() {
-        let source = include_str!("protocol_backend.rs");
-        let sampling = [
-            "self.tdma.snapshot()",
-            "self.now_us()",
-            "self.timing.clock_mapping()",
-            "window.evaluate_for_clock(",
-        ];
-        let sample = source
-            .split_once("let admission = self.tx_window.map(|window| {")
-            .unwrap()
-            .1
-            .split_once("});")
-            .unwrap()
-            .0;
-        for operation in sampling {
-            assert_eq!(sample.matches(operation).count(), 1);
-        }
-        let snapshot = sample.find("self.tdma.snapshot()").unwrap();
-        let clock = sample.find("self.now_us()").unwrap();
-        let mapping = sample.find("self.timing.clock_mapping()").unwrap();
-        let evaluation = sample.find("window.evaluate_for_clock(").unwrap();
-        assert!(snapshot < clock && clock < mapping && mapping < evaluation);
-        let admission = source
-            .split_once("let deadline = if let Some(window) = self.tx_window {")
-            .unwrap()
-            .1
-            .split_once("None // Source JOIN/LEAVE")
-            .unwrap()
-            .0;
-        // The rejection path reuses the captured sample and never takes another.
-        for operation in sampling {
-            assert!(!admission.contains(operation));
-        }
-        for operation in [
-            ".record_backend_window_rejection(class, witness)",
-            "sync_trace_runtime::observe(",
-            "return RadioSendResult {",
-        ] {
-            assert_eq!(admission.matches(operation).count(), 1);
-        }
-        let record = admission.find(".record_backend_window_rejection(").unwrap();
-        let observe = admission.find("sync_trace_runtime::observe(").unwrap();
-        let reject = admission.find("return RadioSendResult {").unwrap();
-        let rejection = admission[reject..].split_once("};").unwrap().0;
-        assert_eq!(
-            rejection
-                .split_whitespace()
-                .collect::<std::string::String>(),
-            "returnRadioSendResult{code:-11,disposition:SubmissionDisposition::NotSubmitted,"
-        );
-        assert!(record < observe && observe < reject);
-        assert!(!admission.contains("Stage::BackendWindowRejected"));
-        let probe = source.split_once("fn tx_window_valid(&self)").unwrap().1;
-        let probe = probe.split_once("fn apply(").unwrap().0;
-        assert!(probe.contains("self.tx_deadline(window, 0).is_some()"));
-        assert!(!probe.contains("record"));
-    }
-
-    #[test]
     fn radio_driver_errors_remain_unknown_and_terminal_receiver_unavailable_keeps_errno() {
         // The hardware owner is ARM-only. Check its actual conversion boundaries,
         // without fabricating a driver launch or a physical completion report.
@@ -1396,7 +918,7 @@ mod tests {
             .split_once("let ticket = match result {")
             .unwrap()
             .1
-            .split_once("diagnostics.record(class, Stage::AcceptedTickets)")
+            .split_once("let (terminal, rc) = match report.outcome")
             .unwrap()
             .0;
         assert_eq!(submission.matches("return RadioSendResult {").count(), 1);
@@ -1532,140 +1054,10 @@ mod tests {
                     fault: u32::MAX,
                 },
             },
-            #[cfg(feature = "sync-trace")]
-            tx_diagnostics: crate::tx_diagnostics::Stats::default(),
-            #[cfg(feature = "pipeline-trace")]
+
             audio_diagnostic: AudioDiagnostic::default(),
-            #[cfg(feature = "slot-entry-trace")]
-            slot_entry: crate::slot_entry_trace::Stats::ZERO,
         };
-        #[cfg(feature = "sync-trace")]
-        {
-            use crate::tx_diagnostics::{Row, Stats, WireClass};
-            let row = Row {
-                requests: u32::MAX,
-                backend_window_rejected: u32::MAX,
-                validation_rejected: u32::MAX,
-                budget_rejected: u32::MAX,
-                submission_rejected: u32::MAX,
-                accepted_tickets: u32::MAX,
-                complete: u32::MAX,
-                guard_deadline: u32::MAX,
-                software_timed_out: u32::MAX,
-                cancelled: u32::MAX,
-                other: u32::MAX,
-            };
-            let captured = ActorSnapshot {
-                tx_diagnostics: Stats {
-                    rows: [row; 6],
-                    counter_saturated: true,
-                    ..Stats::default()
-                },
-                ..actor
-            };
-            for class in WireClass::ALL {
-                let line = DiagnosticLine::tx_class_status(captured, class).unwrap();
-                let text = core::str::from_utf8(line.as_bytes()).unwrap();
-                assert!(text.is_ascii() && text.len() <= LINE_SIZE);
-                assert!(text.starts_with("TXclass="));
-                assert!(text.contains(class.name()));
-                assert!(text.contains("actor_seq=4294967295"));
-                assert!(text.contains("actor_clock_us=18446744073709551615"));
-                assert!(text.contains("counter_saturated=true"));
-                assert_eq!(text.matches("=4294967295").count(), 12);
-                assert!(text.ends_with("other=4294967295\n"));
-            }
-            for class in WireClass::ALL {
-                assert!(
-                    DiagnosticLine::tx_window_status(captured, class)
-                        .unwrap()
-                        .is_none()
-                );
-                let zero = DiagnosticLine::tx_admission_status(captured, class).unwrap();
-                let zero = core::str::from_utf8(zero.as_bytes()).unwrap();
-                assert!(zero.contains(" r0=0 "));
-                assert!(zero.ends_with(" r33=0\n"));
-                for reason in crate::tx_diagnostics::all_reasons() {
-                    let mut captured = captured;
-                    captured.tx_diagnostics.admission_reasons =
-                        [[u32::MAX; crate::actor_policy::AdmissionRejection::COUNT]; 6];
-                    let mut witness = crate::tx_diagnostics::test_witness(reason);
-                    witness.ordinal = u32::MAX;
-                    captured.tx_diagnostics.last_admission_rejection[class as usize] =
-                        Some(witness);
-                    let counts = DiagnosticLine::tx_admission_status(captured, class).unwrap();
-                    let counts = core::str::from_utf8(counts.as_bytes()).unwrap();
-                    assert!(counts.is_ascii() && counts.len() <= LINE_SIZE);
-                    for index in 0..crate::actor_policy::AdmissionRejection::COUNT {
-                        assert!(counts.contains(&std::format!(" r{index}=4294967295")));
-                    }
-                    assert!(!counts.contains(" r34="));
-                    for absent in [false, true] {
-                        let mut witness = witness;
-                        if absent {
-                            witness.kind = crate::tx_diagnostics::WindowKind::Slot;
-                            witness.snapshot.running = true;
-                            witness.snapshot.synchronized = true;
-                            witness.timing_now = None;
-                            witness.physical_window_start = None;
-                            witness.physical_window_deadline = None;
-                            witness.budget_us = None;
-                        }
-                        captured.tx_diagnostics.last_admission_rejection[class as usize] =
-                            Some(witness);
-                        let line = DiagnosticLine::tx_window_status(captured, class)
-                            .unwrap()
-                            .unwrap();
-                        let text = core::str::from_utf8(line.as_bytes()).unwrap();
-                        assert!(text.is_ascii() && text.len() <= LINE_SIZE);
-                        assert!(text.starts_with("TXWINDOW="));
-                        assert!(text.contains("actor_seq=4294967295 ordinal=4294967295"));
-                        assert!(
-                            text.contains(&std::format!("r={} reason={reason}", reason.index()))
-                        );
-                        assert!(text.contains("profile=LegacyNrfRtc10000"));
-                        assert!(text.contains(
-                            "anchor_p=18446744073709551615 anchor_t=-9223372036854775808"
-                        ));
-                        assert!(text.contains("physical_now=-9223372036854775808"));
-                        assert!(text.contains("saved_frame=4294967295 current_work_frame=4294967295 snapshot_frame=4294967295"));
-                        if absent {
-                            assert!(text.contains("kind=Slot"));
-                            assert!(text.contains("running=true synchronized=true slot=-128"));
-                            assert!(
-                                text.contains(
-                                    "timing_now=NA window_start=NA window_end=NA budget=NA"
-                                )
-                            );
-                        } else {
-                            assert!(text.contains("kind=Control"));
-                            assert!(text.contains("running=false synchronized=false slot=-128"));
-                            assert!(text.contains("timing_now=-9223372036854775808 window_start=18446744073709551615 window_end=18446744073709551615 budget=-9223372036854775808"));
-                        }
-                    }
-                }
-                let mut zero_witness = crate::tx_diagnostics::test_witness(
-                    crate::actor_policy::AdmissionRejection::BudgetTooShort,
-                );
-                zero_witness.physical_now = 0;
-                zero_witness.timing_now = Some(0);
-                zero_witness.physical_window_start = Some(0);
-                zero_witness.physical_window_deadline = Some(0);
-                zero_witness.budget_us = Some(0);
-                let mut zero_actor = captured;
-                zero_actor.tx_diagnostics.last_admission_rejection[class as usize] =
-                    Some(zero_witness);
-                let zero = DiagnosticLine::tx_window_status(zero_actor, class)
-                    .unwrap()
-                    .unwrap();
-                let zero = core::str::from_utf8(zero.as_bytes()).unwrap();
-                assert!(
-                    zero.contains(
-                        "physical_now=0 timing_now=0 window_start=0 window_end=0 budget=0"
-                    )
-                );
-            }
-        }
+
         let mut inbox = crate::transport::TransportState::inactive().snapshot();
         inbox.queued = usize::MAX;
         inbox.gate.epoch = u32::MAX;

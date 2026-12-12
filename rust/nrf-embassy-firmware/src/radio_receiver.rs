@@ -18,10 +18,7 @@ use nrf_embassy_firmware::diagnostics::RadioSnapshot;
 use nrf_embassy_firmware::receiver::{
     ReceiverMetadata, ReceiverRecord, ReceiverSnapshot, device_identity,
 };
-#[cfg(feature = "sync-trace")]
-use nrf_embassy_firmware::sync_trace::{SendRecord, SendResult};
-#[cfg(feature = "sync-trace")]
-use nrf_embassy_firmware::tx_diagnostics::{Stage, Stats, Terminal, WireClass};
+
 use static_cell::StaticCell;
 
 use crate::shared_clock::SharedClock;
@@ -45,18 +42,6 @@ static CLOCK_ERRORS: AtomicU32 = AtomicU32::new(0);
 fn driver() -> Option<&'static Facade> {
     // End both the RefCell loan and CS before calling the facade/clock hook.
     critical_section::with(|cs| *DRIVER.borrow(cs).borrow())
-}
-
-#[cfg(feature = "rx-blocking-trace")]
-pub(crate) fn rx_diagnostics() -> Option<[u32; 5]> {
-    let c = driver()?.rx_diagnostics().ok()?;
-    Some([
-        c.bad_crc,
-        c.duplicate,
-        c.start_alloc_failed,
-        c.post_delivery_starved,
-        c.queue_rejected,
-    ])
 }
 
 pub struct RadioHandler;
@@ -295,27 +280,15 @@ impl RadioOwner {
         &mut self,
         packet: RadioSend<'_>,
         deadline: Option<u64>,
-        #[cfg(feature = "sync-trace")] mut trace: Option<&mut SendRecord>,
-        #[cfg(feature = "sync-trace")] diagnostics: &mut Stats,
-        #[cfg(feature = "sync-trace")] class: WireClass,
     ) -> RadioSendResult {
         if packet.pipe != 0 || packet.address != [0xe7; 5] {
-            #[cfg(feature = "sync-trace")]
-            diagnostics.record(class, Stage::ValidationRejected);
-            #[cfg(feature = "sync-trace")]
-            if let Some(record) = trace.as_deref_mut() {
-                record.result = SendResult::ValidationRejected;
-            }
             return RadioSendResult {
                 code: EINVAL,
                 disposition: SubmissionDisposition::NotSubmitted,
             };
         }
         let now_us = now();
-        #[cfg(feature = "sync-trace")]
-        if let Some(record) = trace.as_deref_mut() {
-            record.submit_us = Some(now_us as i64);
-        }
+
         let result = match deadline {
             Some(until) => {
                 if let Err(result) =
@@ -325,20 +298,6 @@ impl RadioOwner {
                         packet.bytes.len(),
                     )
                 {
-                    #[cfg(feature = "slot-entry-trace")]
-                    crate::timing_backend::record_budget_reject(
-                        // Same airtime model as evaluate_budget.
-                        (now_us as i64 + 129 + 4 * (packet.bytes.len() as i64 + 11) + 100
-                            - until as i64)
-                            .clamp(0, i64::from(u32::MAX)) as u32,
-                        packet.bytes.len(),
-                    );
-                    #[cfg(feature = "sync-trace")]
-                    diagnostics.record(class, Stage::BudgetRejected);
-                    #[cfg(feature = "sync-trace")]
-                    if let Some(record) = trace.as_deref_mut() {
-                        record.result = SendResult::DeadlineRejected;
-                    }
                     return result;
                 }
                 self.driver
@@ -349,12 +308,6 @@ impl RadioOwner {
         let ticket = match result {
             Ok(ticket) => ticket,
             Err(error) => {
-                #[cfg(feature = "sync-trace")]
-                diagnostics.record(class, Stage::SubmissionRejected);
-                #[cfg(feature = "sync-trace")]
-                if let Some(record) = trace.as_deref_mut() {
-                    record.result = SendResult::SubmissionRejected;
-                }
                 // A failed launch may already have touched hardware, even
                 // though the driver did not return a ticket.
                 return RadioSendResult {
@@ -363,123 +316,9 @@ impl RadioOwner {
                 };
             }
         };
-        #[cfg(feature = "sync-trace")]
-        diagnostics.record(class, Stage::AcceptedTickets);
-        #[cfg(feature = "sync-trace")]
-        let epoch = ticket.epoch();
-        #[cfg(feature = "sync-trace")]
-        if let Some(record) = trace.as_deref_mut() {
-            record.accepted_ticket = true;
-        }
-        #[cfg(feature = "sync-trace")]
-        let mut last_poll_sample = None;
-        #[cfg(feature = "sync-trace")]
-        let report = ticket
-            .wait_with_clock(|| {
-                let sample = now();
-                last_poll_sample = Some(sample);
-                sample
-            })
-            .await;
-        #[cfg(not(feature = "sync-trace"))]
+
         let report = ticket.wait(now).await;
-        #[cfg(feature = "sync-trace")]
-        {
-            use embassy_nrf_esb::{TxCompletionOrigin, TxEndCaptureReason};
-            use nrf_embassy_firmware::tx_failure_trace::{
-                CompletionOrigin, EndCapture, EndCaptureReason, Observations, Record,
-                Terminal as RawTerminal,
-            };
-            let terminal = match report.outcome {
-                TxOutcome::PhysicalComplete => RawTerminal::PhysicalComplete,
-                TxOutcome::Pending => RawTerminal::Pending,
-                TxOutcome::Fault(fault) => match fault {
-                    TxFault::WrongContext => RawTerminal::WrongContext,
-                    TxFault::Busy => RawTerminal::Busy,
-                    TxFault::NotReady => RawTerminal::NotReady,
-                    TxFault::TimedOut => RawTerminal::TimedOut,
-                    TxFault::Deadline => RawTerminal::Deadline,
-                    TxFault::DeadlineGuardFault => RawTerminal::DeadlineGuardFault,
-                    TxFault::Cancelled => RawTerminal::Cancelled,
-                    TxFault::PowerCycled => RawTerminal::PowerCycled,
-                    TxFault::ClockRegressed => RawTerminal::ClockRegressed,
-                    TxFault::ReceiverUnavailable => RawTerminal::ReceiverUnavailable,
-                    TxFault::StaleEpoch => RawTerminal::StaleEpoch,
-                    TxFault::RxEpochOverflow => RawTerminal::RxEpochOverflow,
-                },
-            };
-            let observations = report.observations.map(|o| Observations {
-                completion: o.completion.map(|origin| match origin {
-                    TxCompletionOrigin::RadioIrq => CompletionOrigin::RadioIrq,
-                    TxCompletionOrigin::TaskService => CompletionOrigin::TaskService,
-                }),
-                provider_expiry_observed: o.provider_expiry_observed,
-                end_capture: o.end_capture.map(|capture| EndCapture {
-                    epoch: capture.epoch.value(),
-                    epoch_match: capture.epoch == epoch,
-                    anchor_raw: capture.anchor_raw,
-                    cutoff_raw: capture.cutoff_raw,
-                    sampled_cc: capture.sampled_cc,
-                    observation_raw: capture.observation_raw,
-                    elapsed_us: capture.elapsed_us,
-                    horizon_us: capture.horizon_us,
-                    reason: match capture.reason {
-                        TxEndCaptureReason::Missing => EndCaptureReason::Missing,
-                        TxEndCaptureReason::Unstable => EndCaptureReason::Unstable,
-                        TxEndCaptureReason::NoCompletionEvidence => {
-                            EndCaptureReason::NoCompletionEvidence
-                        }
-                        TxEndCaptureReason::OutsideEpochRange => {
-                            EndCaptureReason::OutsideEpochRange
-                        }
-                        TxEndCaptureReason::ObservationOutsideHorizon => {
-                            EndCaptureReason::ObservationOutsideHorizon
-                        }
-                        TxEndCaptureReason::NotArmed => EndCaptureReason::NotArmed,
-                        TxEndCaptureReason::Candidate => EndCaptureReason::Candidate,
-                    },
-                    cutoff_delta_us: capture.cutoff_delta_us,
-                }),
-            });
-            // Wait and all facade loans have ended. Parse outside recorder CS;
-            // capture performs only a bounded copy, without clock/log/await work.
-            if terminal != RawTerminal::PhysicalComplete
-                && let Some(record) = Record::failure(
-                    packet.bytes,
-                    (epoch.value(), report.epoch.value(), epoch == report.epoch),
-                    now_us,
-                    deadline,
-                    last_poll_sample,
-                    (terminal, observations),
-                )
-            {
-                crate::sync_trace_runtime::observe_failure(record);
-            }
-        }
-        #[cfg(feature = "sync-trace")]
-        diagnostics.record_terminal(
-            class,
-            match report.outcome {
-                TxOutcome::PhysicalComplete => Terminal::PhysicalComplete,
-                TxOutcome::Fault(TxFault::Deadline) => Terminal::Deadline,
-                TxOutcome::Fault(TxFault::TimedOut) => Terminal::TimedOut,
-                TxOutcome::Fault(TxFault::Cancelled) => Terminal::Cancelled,
-                TxOutcome::Pending => Terminal::Pending,
-                TxOutcome::Fault(_) => Terminal::OtherFault,
-            },
-        );
-        #[cfg(feature = "sync-trace")]
-        if let Some(record) = trace {
-            let terminal_return_us = SharedClock::read_static().ok();
-            let result = match report.outcome {
-                TxOutcome::PhysicalComplete => SendResult::PhysicalComplete,
-                TxOutcome::Pending => SendResult::UnexpectedPending,
-                TxOutcome::Fault(TxFault::Deadline) => SendResult::DeadlineRejected,
-                TxOutcome::Fault(TxFault::TimedOut) => SendResult::TimedOut,
-                TxOutcome::Fault(_) => SendResult::OtherFault,
-            };
-            record.finish_terminal(result, epoch == report.epoch, terminal_return_us);
-        }
+
         let (terminal, rc) = match report.outcome {
             TxOutcome::PhysicalComplete => (TxTerminal::PhysicalComplete, 0),
             TxOutcome::Pending => (TxTerminal::Pending, -5),

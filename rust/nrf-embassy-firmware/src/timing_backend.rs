@@ -25,15 +25,14 @@ pub(crate) use nrf_embassy_firmware::actor_policy::ActorCallback;
 use nrf_embassy_firmware::actor_policy::CallbackBuffer;
 use nrf_embassy_firmware::clock::ClockFault;
 use nrf_embassy_firmware::diagnostics::TimingSnapshot;
-#[cfg(feature = "slot-entry-trace")]
-use nrf_embassy_firmware::slot_entry_trace::{PHASES, RPC_BUCKETS, phase_bucket, rpc_bucket};
+
 use nrf_embassy_firmware::timing::{
     AbsoluteArmRegisters, AlarmRecord, ArmResult, CompareRegisters, Expiry, Programmed,
     TIMER_KINDS, WorkFifo, arm_absolute_with, classify_expiry, deadline, drain_pending_alarms,
     mapped_absolute_deadline, next_epoch, program_compare, timer_index,
 };
 use nrf_embassy_firmware::timing_clock::{
-    ClockMapping, ClockReading, PhysicalTime, TdmaClock, TimingTime, boot_mapping,
+    ClockMapping, PhysicalTime, TdmaClock, TimingTime, boot_mapping,
 };
 
 // No AtomicU64 on ARMv7-M. Every split-word access requires a CS token, including
@@ -83,13 +82,6 @@ impl AtomicRecord {
 }
 
 struct Sidecar {
-    #[cfg(feature = "slot-entry-trace")]
-    irq_stamp: AtomicU32,
-    #[cfg(feature = "slot-entry-trace")]
-    irq_epoch: AtomicWords,
-    /// Actor phase / RPC active at IRQ time (packed phase | rpc << 8).
-    #[cfg(feature = "slot-entry-trace")]
-    irq_context: AtomicU32,
     armed: AtomicBool,
     pending: AtomicBool,
     active_record: AtomicRecord,
@@ -98,12 +90,6 @@ struct Sidecar {
 impl Sidecar {
     const fn new() -> Self {
         Self {
-            #[cfg(feature = "slot-entry-trace")]
-            irq_stamp: AtomicU32::new(0),
-            #[cfg(feature = "slot-entry-trace")]
-            irq_epoch: AtomicWords::new(),
-            #[cfg(feature = "slot-entry-trace")]
-            irq_context: AtomicU32::new(0),
             armed: AtomicBool::new(false),
             pending: AtomicBool::new(false),
             active_record: AtomicRecord::new(),
@@ -127,48 +113,9 @@ static ALIVE: AtomicBool = AtomicBool::new(false);
 static EPOCH: AtomicWords = AtomicWords::new(); // Never reset or reused, even across Drop.
 static ALARMS: [Sidecar; 3] = [const { Sidecar::new() }; 3];
 static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-#[cfg(feature = "slot-entry-trace")]
-static SLOT_ENTRY: Mutex<
-    CriticalSectionRawMutex,
-    RefCell<nrf_embassy_firmware::slot_entry_trace::Stats>,
-> = Mutex::new(RefCell::new(
-    nrf_embassy_firmware::slot_entry_trace::Stats::ZERO,
-));
+
 // Independent wrapping counters: slot at index 0, frame at index 1.
-#[cfg(feature = "slot-entry-trace")]
-static ALARM_PHASE: [[AtomicU32; PHASES]; 2] = [const { [const { AtomicU32::new(0) }; PHASES] }; 2];
-#[cfg(feature = "slot-entry-trace")]
-static ALARM_RPC: [[AtomicU32; RPC_BUCKETS]; 2] =
-    [const { [const { AtomicU32::new(0) }; RPC_BUCKETS] }; 2];
 
-#[cfg(feature = "slot-entry-trace")]
-pub(crate) fn record_budget_reject(shortfall_us: u32, packet_len: usize) {
-    SLOT_ENTRY.lock(|s| s.borrow_mut().budget_reject(shortfall_us, packet_len));
-}
-#[cfg(feature = "slot-entry-trace")]
-pub(crate) fn slot_entry_snapshot() -> nrf_embassy_firmware::slot_entry_trace::Stats {
-    let mut snapshot = SLOT_ENTRY.lock(|s| *s.borrow());
-    // Counters are independent observations, not a simultaneous IRQ snapshot.
-    snapshot.slot_alarm_phase = core::array::from_fn(|i| ALARM_PHASE[0][i].load(Ordering::Relaxed));
-    snapshot.frame_alarm_phase =
-        core::array::from_fn(|i| ALARM_PHASE[1][i].load(Ordering::Relaxed));
-    snapshot.slot_alarm_rpc = core::array::from_fn(|i| ALARM_RPC[0][i].load(Ordering::Relaxed));
-    snapshot.frame_alarm_rpc = core::array::from_fn(|i| ALARM_RPC[1][i].load(Ordering::Relaxed));
-    snapshot
-}
-
-#[cfg(feature = "slot-entry-trace")]
-pub(crate) fn record_slot_entry(slot: u8, now: u32, start: u32) {
-    SLOT_ENTRY.lock(|s| {
-        let mut s = s.borrow_mut();
-        let h = if slot == 0 {
-            &mut s.entry0
-        } else {
-            &mut s.entryn
-        };
-        h.elapsed(now, start);
-    });
-}
 static LATEST: Mutex<CriticalSectionRawMutex, RefCell<Option<TimingSnapshot>>> =
     Mutex::new(RefCell::new(None));
 
@@ -187,36 +134,11 @@ impl Handler<TIMER0> for AlarmHandler {
     // Safety: bind_interrupts invokes this only for TIMER0. No engine pointer,
     // borrowed peripheral owner or mutable task state is accessible here.
     unsafe fn on_interrupt() {
-        #[cfg(feature = "slot-entry-trace")]
-        let mut samples = [None; 3];
         critical_section::with(|cs| {
             for (index, sidecar) in ALARMS.iter().enumerate() {
                 if pac::TIMER0.events_compare(index).read() != 0 {
                     mask_clear(index);
                     if ALIVE.load(Ordering::Relaxed) {
-                        #[cfg(feature = "slot-entry-trace")]
-                        if (index == timer_index(TimerKind::Frame)
-                            || index == timer_index(TimerKind::Slot))
-                            && sidecar.armed.load(Ordering::Relaxed)
-                        {
-                            use nrf_embassy_firmware::slot_entry_trace::{
-                                ACTOR_PHASE, RPC_IN_FLIGHT,
-                            };
-                            let phase = ACTOR_PHASE.load(Ordering::Relaxed);
-                            let rpc = RPC_IN_FLIGHT.load(Ordering::Relaxed);
-                            // CC3 is the existing shared physical clock capture register.
-                            pac::TIMER0.tasks_capture(3).write_value(1);
-                            sidecar
-                                .irq_stamp
-                                .store(pac::TIMER0.cc(3).read(), Ordering::Relaxed);
-                            sidecar
-                                .irq_epoch
-                                .write(cs, sidecar.active_record.read(cs).epoch);
-                            sidecar
-                                .irq_context
-                                .store(u32::from(phase) | (u32::from(rpc) << 8), Ordering::Relaxed);
-                            samples[index] = Some((phase, rpc));
-                        }
                         sidecar.publish(cs);
                     }
                 }
@@ -224,14 +146,6 @@ impl Handler<TIMER0> for AlarmHandler {
         });
         // Trace CC3 capture and split-word epoch pairing need the IRQ CS.
         // Independent counters use atomic wrapping increments after unmasking.
-        #[cfg(feature = "slot-entry-trace")]
-        for (index, sample) in samples.into_iter().enumerate() {
-            if let Some((phase, rpc)) = sample {
-                let frame = usize::from(index == timer_index(TimerKind::Frame));
-                ALARM_PHASE[frame][phase_bucket(phase)].fetch_add(1, Ordering::Relaxed);
-                ALARM_RPC[frame][rpc_bucket(rpc)].fetch_add(1, Ordering::Relaxed);
-            }
-        }
     }
 }
 
@@ -409,11 +323,6 @@ impl TimingPlatform {
         self.tdma_clock.mapping()
     }
 
-    #[cfg_attr(not(feature = "sync-trace"), allow(dead_code))] // Trace-only observation.
-    pub(crate) fn core_clock_reading(&self) -> Option<ClockReading> {
-        self.tdma_clock.last_reading()
-    }
-
     pub(crate) fn timing_at_physical(&self, physical_us: i64) -> Option<i64> {
         let physical = PhysicalTime::new(u64::try_from(physical_us).ok()?);
         self.clock_mapping()
@@ -454,21 +363,6 @@ impl TimingPlatform {
                     false
                 }
                 Expiry::Due => {
-                    #[cfg(feature = "slot-entry-trace")]
-                    if (index == timer_index(TimerKind::Frame)
-                        || index == timer_index(TimerKind::Slot))
-                        && sidecar.irq_epoch.read(cs) == record.epoch
-                    {
-                        let elapsed =
-                            (now as u32).wrapping_sub(sidecar.irq_stamp.load(Ordering::Relaxed));
-                        let context = sidecar.irq_context.load(Ordering::Relaxed);
-                        SLOT_ENTRY.lock(|s| {
-                            let mut s = s.borrow_mut();
-                            s.irq_service.record(elapsed);
-                            s.late_service(elapsed, context as u8, (context >> 8) as u8);
-                        });
-                        sidecar.irq_epoch.write(cs, 0);
-                    }
                     sidecar.armed.store(false, Ordering::Relaxed);
                     true
                 }
@@ -656,23 +550,17 @@ impl TimingPlatform {
     pub(crate) fn drain(&mut self, engine: &mut Tdma) -> [Option<ActorCallback>; 3] {
         self.assert_healthy();
         // Probe: physical clock at Frame accept, and after its timer_expired.
-        #[cfg(feature = "slot-entry-trace")]
-        let mut frame_probe: Option<(u32, u32)> = None;
+
         drain_pending_alarms(
             &mut (&mut *self, &mut *engine),
             |(platform, _)| platform.take_pending(),
             |(platform, engine), index, record| {
                 if platform.accept(index, record) {
                     // Timer arms overwrite last_now; preserve the acceptance sample.
-                    #[cfg(feature = "slot-entry-trace")]
-                    let accepted = platform.last_now as u32;
+
                     engine
                         .timer_expired(TIMER_KINDS[index], *platform)
                         .expect("TDMA alarm arithmetic");
-                    #[cfg(feature = "slot-entry-trace")]
-                    if index == timer_index(TimerKind::Frame) {
-                        frame_probe = Some((accepted, platform.physical_now()));
-                    }
                 }
                 platform.assert_healthy();
             },
@@ -685,21 +573,8 @@ impl TimingPlatform {
         }
         self.publish_snapshot(engine);
         self.assert_healthy();
-        #[cfg(feature = "slot-entry-trace")]
-        if let Some((accepted, dispatched)) = frame_probe {
-            let end = self.physical_now();
-            SLOT_ENTRY.lock(|s| {
-                let mut s = s.borrow_mut();
-                s.frame_dispatch.elapsed(dispatched, accepted);
-                s.frame_drain.elapsed(end, accepted);
-            });
-        }
-        self.callbacks.take()
-    }
 
-    #[cfg(feature = "slot-entry-trace")]
-    fn physical_now(&mut self) -> u32 {
-        critical_section::with(|cs| self.read_clock(cs)) as u32
+        self.callbacks.take()
     }
 }
 

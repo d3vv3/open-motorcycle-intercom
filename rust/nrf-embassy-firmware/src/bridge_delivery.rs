@@ -3,8 +3,7 @@
 //! thread-mode execution; IRQ handlers must never enter Bridge.
 //! Host tests use safe CS storage and do not execute ARM ownership checks.
 use crate::bridge_rpc::{Error, Request, State};
-#[cfg(feature = "rx-blocking-trace")]
-use crate::rx_blocking_trace::{self as trace, Operation};
+
 use core::cell::RefCell;
 #[cfg(not(target_arch = "arm"))]
 use critical_section::Mutex;
@@ -69,21 +68,11 @@ impl Coordinator {
         critical_section::with(|cs| op(self.bridge.borrow(cs)))
     }
 
-    fn with<T>(
-        &self,
-        #[cfg(feature = "rx-blocking-trace")] kind: Operation,
-        op: impl FnOnce(&mut Bridge) -> T,
-    ) -> T {
+    fn with<T>(&self, op: impl FnOnce(&mut Bridge) -> T) -> T {
         self.with_cell(|cell| {
-            #[cfg(feature = "rx-blocking-trace")]
-            let start = trace::now();
             let result = op(cell.borrow_mut().as_mut().expect("Bridge initialized"));
             // The temporary Bridge RefMut above has ended before the clock call.
-            #[cfg(feature = "rx-blocking-trace")]
-            {
-                let end = trace::now();
-                trace::record(kind, start, end);
-            }
+
             result
         })
     }
@@ -92,19 +81,7 @@ impl Coordinator {
     pub fn apply(&self, request: Result<Request, i32>) -> i32 {
         self.check_context();
         match request {
-            Ok(request) => self.with(
-                #[cfg(feature = "rx-blocking-trace")]
-                match request {
-                    Request::AudioBundle(_) => Operation::ApplyAudio,
-                    Request::Status(_) => Operation::ApplyStatus,
-                    Request::Event(_) => Operation::ApplyEvent,
-                    Request::Ack { .. } => Operation::ApplyAck,
-                    Request::Log(_) => Operation::ApplyLog,
-                    Request::DiscardAudio => Operation::Discard,
-                    Request::Delivery(_) => Operation::Delivery,
-                },
-                |bridge| request.apply(bridge),
-            ),
+            Ok(request) => self.with(|bridge| request.apply(bridge)),
             Err(error) => error,
         }
     }
@@ -121,20 +98,11 @@ impl Coordinator {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.with(
-            #[cfg(feature = "rx-blocking-trace")]
-            Operation::Snapshot,
-            |bridge| bridge.snapshot(),
-        )
+        self.with(|bridge| bridge.snapshot())
     }
 
     pub fn begin(&self) -> Option<Transfer<'_>> {
-        self.with(
-            #[cfg(feature = "rx-blocking-trace")]
-            Operation::Begin,
-            Bridge::begin_detached,
-        )
-        .map(|bytes| Transfer {
+        self.with(Bridge::begin_detached).map(|bytes| Transfer {
             owner: self,
             bytes,
             active: true,
@@ -161,11 +129,8 @@ impl Transfer<'_> {
         &mut self.bytes
     }
     pub fn finish(mut self, ok: bool, rx: &[u8; TRANSFER_SIZE], consumer: &mut impl Consumer) {
-        self.owner.with(
-            #[cfg(feature = "rx-blocking-trace")]
-            Operation::Finish,
-            |bridge| bridge.finish_detached(ok, rx, consumer),
-        );
+        self.owner
+            .with(|bridge| bridge.finish_detached(ok, rx, consumer));
         self.active = false;
     }
 }
@@ -174,11 +139,7 @@ impl Drop for Transfer<'_> {
     fn drop(&mut self) {
         self.owner.check_context();
         if self.active {
-            self.owner.with(
-                #[cfg(feature = "rx-blocking-trace")]
-                Operation::Cancel,
-                Bridge::cancel_detached,
-            );
+            self.owner.with(Bridge::cancel_detached);
         }
     }
 }
@@ -195,17 +156,13 @@ mod tests {
         let owner = coordinator();
         for initialize in [false, true] {
             let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                owner.with(
-                    #[cfg(feature = "rx-blocking-trace")]
-                    Operation::Snapshot,
-                    |_| {
-                        if initialize {
-                            owner.initialize();
-                        } else {
-                            owner.snapshot();
-                        }
-                    },
-                );
+                owner.with(|_| {
+                    if initialize {
+                        owner.initialize();
+                    } else {
+                        owner.snapshot();
+                    }
+                });
             }));
             let panic = rejected.expect_err("nested Bridge access must reject its RefCell loan");
             let message = panic
@@ -330,37 +287,6 @@ mod tests {
         assert!(!execute.contains("DELIVERY.execute(state)"));
         assert_eq!(execute.matches("access(").count(), 2);
         assert!(!execute.contains(".await"));
-    }
-
-    #[cfg(feature = "rx-blocking-trace")]
-    #[test]
-    fn nested_callbacks_and_clock_calls_hold_no_statistics_loan() {
-        std::thread_local! {
-            static TICK: core::cell::Cell<i64> = const { core::cell::Cell::new(0) };
-        }
-        // Clock may use independent diagnostic state; it never reenters Bridge.
-        fn clock() -> Option<i64> {
-            trace::record(Operation::Snapshot, Some(0), Some(3));
-            Some(TICK.with(|tick| {
-                let now = tick.get();
-                tick.set(now + 10);
-                now
-            }))
-        }
-        trace::install_clock(clock);
-        let outer = coordinator();
-        let inner = coordinator();
-        let result = outer.with(Operation::Finish, |_| {
-            // Model an existing finish callback entering a distinct owner.
-            inner.apply(Ok(Request::Delivery(false)))
-        });
-        assert_eq!(result, 0);
-        let captured = trace::capture(0);
-        // Inner 10us and outer 30us overlap, and belong to distinct operations.
-        // Other parallel tests may add observations, so assert lower bounds.
-        assert!(captured.bridge[Operation::Delivery as usize].bins[1] >= 1);
-        assert!(captured.bridge[Operation::Finish as usize].bins[2] >= 1);
-        assert!(!inner.snapshot().delivery_enabled);
     }
 
     struct Sink;
