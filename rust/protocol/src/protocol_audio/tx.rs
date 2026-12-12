@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol_tx::SubmissionDisposition;
 
 impl Runtime {
     pub(super) fn consume_local_audio_entries(&mut self, count: u8, success: bool) {
@@ -249,6 +250,14 @@ impl Runtime {
                             p,
                         )
                         .await;
+                    // The slot can close between prefit and the driver's final
+                    // budget check. Only retry a proven non-submission.
+                    if result.code == EAGAIN
+                        && result.disposition == SubmissionDisposition::NotSubmitted
+                    {
+                        inc(&mut self.audio_state.counters.local_prefit_no_time);
+                        return LocalOutcome::NoTimeBeforeAttempt;
+                    }
                     ret = result.code;
                 }
                 if ret == 0 {
