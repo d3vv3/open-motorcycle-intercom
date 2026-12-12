@@ -36,10 +36,10 @@
 #define MESH_KEEPALIVE_INTERVAL_MS      500  /* KEEPALIVE cadence */
 #define MESH_PROTOCOL_VERSION           0x05
 #define MESH_CONTROL_MAX_PACKET_SIZE    209U
-#define MESH_MAX_OPUS_BYTES             64
+#define MESH_MAX_ENCODED_FRAME_BYTES             64
 #define MESH_LC3_FRAME_BYTES            48
 #define MESH_E2E_SEQUENCE_BYTES         2
-#define MESH_MAX_AUDIO_PAYLOAD          (MESH_MAX_OPUS_BYTES + MESH_E2E_SEQUENCE_BYTES)
+#define MESH_MAX_AUDIO_PAYLOAD          (MESH_MAX_ENCODED_FRAME_BYTES + MESH_E2E_SEQUENCE_BYTES)
 #define MESH_AUDIO_V2_CODEC_OPUS        0x01
 #define MESH_AUDIO_V2_CODEC_LC3         0x02
 #define MESH_AUDIO_CODEC_OPUS            0x01
@@ -148,7 +148,7 @@ typedef struct __attribute__((packed)) {
     uint8_t frame_ms;                     /* Frame duration (20) */
     uint8_t stream_id;                    /* Stream identifier */
     uint8_t audio_flags;                  /* Audio activity flags */
-    uint8_t data[MESH_MAX_AUDIO_PAYLOAD]; /* Opus encoded data */
+    uint8_t data[MESH_MAX_AUDIO_PAYLOAD]; /* Encoded audio data */
 } mesh_audio_payload_t;
 
 typedef struct __attribute__((packed)) {
@@ -316,7 +316,7 @@ MESH_STATIC_ASSERT(sizeof(mesh_speaker_release_payload_t) == 3,
                    "mesh_speaker_release_payload_t wire size changed");
 MESH_STATIC_ASSERT(MESH_AUDIO_V2_FIXED_HEADER_SIZE == 8, "audio v2 fixed header size changed");
 MESH_STATIC_ASSERT(MESH_AUDIO_V2_FRAME_MS == MESH_FRAME_MS, "audio v2 frame duration changed");
-MESH_STATIC_ASSERT(MESH_AUDIO_V2_MAX_FRAME_BYTES == MESH_MAX_OPUS_BYTES,
+MESH_STATIC_ASSERT(MESH_AUDIO_V2_MAX_FRAME_BYTES == MESH_MAX_ENCODED_FRAME_BYTES,
                    "audio v2 frame limit changed");
 MESH_STATIC_ASSERT(MESH_AUDIO_V2_MAX_BUNDLE_SIZE == 200, "audio v2 bundle limit changed");
 MESH_STATIC_ASSERT(MESH_AUDIO_V2_MAX_PACKET_SIZE == 209, "audio v2 mesh packet limit changed");
@@ -334,7 +334,7 @@ static inline int mesh_audio_wire_payload_valid(uint8_t codec, uint8_t frame_ms,
         return data_len == MESH_LC3_FRAME_BYTES;
     }
     if (codec == MESH_AUDIO_CODEC_OPUS) {
-        return data_len > 0 && data_len <= MESH_MAX_OPUS_BYTES;
+        return data_len > 0 && data_len <= MESH_MAX_ENCODED_FRAME_BYTES;
     }
     return 0;
 }

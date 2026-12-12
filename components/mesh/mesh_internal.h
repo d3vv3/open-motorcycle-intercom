@@ -53,7 +53,7 @@ _Static_assert(MESH_JITTER_BUFFER_DEPTH == MESH_JITTER_CAPACITY, "jitter capacit
 #define ESPNOW_SYNC_RX_LATENCY_US 500
 
 typedef struct {
-    uint8_t data[MESH_MAX_OPUS_BYTES];
+    uint8_t data[MESH_MAX_ENCODED_FRAME_BYTES];
     uint16_t len;
     uint8_t audio_flags;
     int64_t timestamp_us;

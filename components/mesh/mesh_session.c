@@ -201,7 +201,7 @@ static void mesh_task_drain_active_rx_and_deliver_audio(void)
     }
 
     if (s_state == MESH_STATE_ACTIVE && s_audio_cb) {
-        uint8_t audio_data[MESH_MAX_OPUS_BYTES];
+        uint8_t audio_data[MESH_MAX_ENCODED_FRAME_BYTES];
         uint16_t audio_len;
         uint8_t src_id;
         uint8_t audio_flags;
