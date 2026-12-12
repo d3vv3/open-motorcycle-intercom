@@ -225,7 +225,6 @@ fn run_audio(
             r.audio_reset_all_rf_trackers();
             None
         }
-        82 => Some(r.audio_send_legacy(data, x[1])),
         83 => {
             let mut entry = AudioEntry {
                 len: x[7],
@@ -459,7 +458,6 @@ fn audio_fixtures() -> Vec<JointOp> {
     // real-audio replay. Legacy checks of scripted grant replies are not reused.
     let mut ops: Vec<_> = fixtures().into_iter().map(|x| x.0).collect();
     audio_setup(&mut ops, 2, 100);
-    ops.push(audio_op(82, &[1, 2, 3], 100));
     for invalid in [&[][..], &[0; 8][..], &[0; 200][..]] {
         ops.push(audio_op(64, invalid, 100));
     }

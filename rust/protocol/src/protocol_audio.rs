@@ -1481,9 +1481,6 @@ impl Runtime {
         p.audio_effect(AudioEffect::SubmitWork);
         0
     }
-    pub fn audio_send_legacy(&mut self, _data: &[u8], _flags: u8) -> i32 {
-        ENOTSUP
-    }
     pub fn audio_send_v2(&mut self, data: &[u8], p: &mut impl AdaptivePlatform) -> i32 {
         if rejects_nonstrict_hardware(p) {
             return ENOTSUP;

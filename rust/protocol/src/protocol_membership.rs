@@ -74,11 +74,6 @@ impl ProtocolState {
         &self.adaptive
     }
 
-    /// Borrow the existing shared value, not a second owner.
-    pub fn adaptive_mut(&mut self) -> &mut Adaptive {
-        &mut self.adaptive
-    }
-
     /// Limited simulation reset model. This is NOT mesh_protocol_adaptive_reset:
     /// direct-link estimators, voice, priority TX and wrapper sequence resets
     /// are intentionally absent from the standalone boundary model.
