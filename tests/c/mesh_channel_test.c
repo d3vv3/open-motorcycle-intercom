@@ -54,34 +54,6 @@ static void test_bridge_commands(void)
     assert(sizeof(bridge_command_payload_t) == 3);
     assert(!bridge_audio_supports_lc3(BRIDGE_PROTOCOL_VERSION_V3,
                                       MESH_AUDIO_V2_CODEC_LC3, MESH_FRAME_MS));
-    for (uint8_t group = 1; group <= MESH_CHANNEL_COUNT; ++group) {
-        bridge_command_payload_t start = {
-            .command = BRIDGE_COMMAND_MESH_START, .generation = 73, .talk_channel = group,
-        };
-        uint8_t wire[3];
-        memcpy(wire, &start, sizeof(wire));
-        assert(wire[0] == BRIDGE_COMMAND_MESH_START && wire[1] == 73 && wire[2] == group);
-        assert(bridge_mesh_command_valid(&start, sizeof(start)));
-        start.talk_channel = 0;
-        assert(!bridge_mesh_command_valid(&start, sizeof(start)));
-        start.talk_channel = 4;
-        assert(!bridge_mesh_command_valid(&start, sizeof(start)));
-    }
-    bridge_command_payload_t stop = {.command = BRIDGE_COMMAND_MESH_STOP, .talk_channel = 0};
-    assert(bridge_mesh_command_valid(&stop, sizeof(stop)));
-    assert(!bridge_mesh_command_valid(&stop, 2));
-    assert(!bridge_mesh_command_valid(&stop, 4));
-    assert(!bridge_mesh_command_valid(NULL, sizeof(stop)));
-    stop.command = BRIDGE_COMMAND_STATUS;
-    assert(!bridge_mesh_command_valid(&stop, sizeof(stop)));
-
-    uint32_t first = bridge_mesh_request_pack(BRIDGE_COMMAND_MESH_START, 255, 2);
-    bridge_command_payload_t pending = bridge_mesh_request_unpack(first);
-    assert(pending.command == BRIDGE_COMMAND_MESH_START);
-    assert(pending.generation == 255 && pending.talk_channel == 2);
-    pending = bridge_mesh_request_unpack(bridge_mesh_request_pack(BRIDGE_COMMAND_MESH_STOP, 0, 0));
-    assert(pending.command == BRIDGE_COMMAND_MESH_STOP);
-    assert(pending.generation == 0 && pending.talk_channel == 0);
 }
 
 static void test_rf_mapping_and_recovery(void)

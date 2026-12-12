@@ -52,39 +52,6 @@ typedef struct __attribute__((packed)) {
     uint8_t talk_channel; /* START group; STOP/PAUSE/RESUME ignore this byte. */
 } bridge_command_payload_t;
 
-static inline int bridge_mesh_command_valid(const bridge_command_payload_t *payload, size_t len)
-{
-    return payload != NULL && len == sizeof(*payload) &&
-           (payload->command == BRIDGE_COMMAND_MESH_STOP ||
-            payload->command == BRIDGE_COMMAND_AUDIO_PAUSE ||
-            payload->command == BRIDGE_COMMAND_AUDIO_RESUME ||
-            (payload->command == BRIDGE_COMMAND_MESH_START &&
-             mesh_channel_valid(payload->talk_channel)));
-}
-
-/* A producer that started before a pause/resume boundary cannot enqueue afterward. */
-static inline int bridge_audio_epoch_accept(uint32_t arrival_epoch, uint32_t current_epoch,
-                                            int local_audio_enabled)
-{
-    return local_audio_enabled && arrival_epoch == current_epoch;
-}
-
-/* One atomic word carries a coherent request; zero means no pending command. */
-static inline uint32_t bridge_mesh_request_pack(uint8_t command, uint8_t generation,
-                                                uint8_t talk_channel)
-{
-    return (uint32_t)command | ((uint32_t)generation << 8) | ((uint32_t)talk_channel << 16);
-}
-
-static inline bridge_command_payload_t bridge_mesh_request_unpack(uint32_t request)
-{
-    return (bridge_command_payload_t){
-        .command = (uint8_t)request,
-        .generation = (uint8_t)(request >> 8),
-        .talk_channel = (uint8_t)(request >> 16),
-    };
-}
-
 typedef struct __attribute__((packed)) {
     uint8_t command;
     uint8_t generation;

@@ -135,32 +135,3 @@ bool audio_bundle_parse(const uint8_t *data, size_t data_len, audio_bundle_view_
     *bundle = parsed;
     return true;
 }
-
-bool audio_bundle_strip_oldest(uint8_t *data, size_t *data_len)
-{
-    audio_bundle_view_t bundle;
-    size_t retained_len;
-
-    if (data_len == NULL || !audio_bundle_parse(data, *data_len, &bundle)) {
-        return false;
-    }
-
-    if (bundle.previous2_len != 0u) {
-        retained_len = bundle.previous1_len + bundle.current_len;
-        memmove(data + MESH_AUDIO_V2_FIXED_HEADER_SIZE, bundle.previous1_data, retained_len);
-        data[AUDIO_BUNDLE_FLAGS_OFFSET] &=
-            (uint8_t) ~(AUDIO_BUNDLE_FLAG_PREVIOUS2_PRESENT | AUDIO_BUNDLE_FLAG_PREVIOUS2_ACTIVE);
-        *data_len -= bundle.previous2_len;
-        return true;
-    }
-    if (bundle.previous1_len != 0u) {
-        memmove(data + MESH_AUDIO_V2_FIXED_HEADER_SIZE, bundle.current_data, bundle.current_len);
-        data[AUDIO_BUNDLE_FLAGS_OFFSET] &=
-            (uint8_t) ~(AUDIO_BUNDLE_FLAG_PREVIOUS1_PRESENT | AUDIO_BUNDLE_FLAG_PREVIOUS1_ACTIVE);
-        data[AUDIO_BUNDLE_PREVIOUS1_LEN_OFFSET] = 0u;
-        *data_len = MESH_AUDIO_V2_FIXED_HEADER_SIZE + bundle.current_len;
-        return true;
-    }
-
-    return false;
-}
