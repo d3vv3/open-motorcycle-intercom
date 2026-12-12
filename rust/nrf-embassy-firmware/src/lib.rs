@@ -32,9 +32,7 @@ pub mod tx_end_capture;
 #[cfg(feature = "sync-trace")]
 pub mod tx_failure_trace;
 
-use nrf_embassy::bridge::{Bridge, MAX_PAYLOAD, TRANSFER_SIZE};
-use nrf_embassy::platform::{Effect, Integration, Platform, Reply};
-use nrf_embassy::runtime::ENOTSUP;
+use nrf_embassy::bridge::{MAX_PAYLOAD, TRANSFER_SIZE};
 use openhelmet_wire::bridge as frame;
 
 /// Preserve framing, sequence, v6 membership and padding, but do not advertise
@@ -61,75 +59,9 @@ pub fn unsupported_status_tx(input: &[u8; TRANSFER_SIZE]) -> [u8; TRANSFER_SIZE]
     output
 }
 
-/// Requests only publish Runtime-owned work. This backend cannot touch Bridge
-/// while a Prepared token holds its exclusive borrow.
-pub struct SubmitOnlyBackend;
-
-impl Platform for SubmitOnlyBackend {
-    fn integration(&self) -> Integration {
-        Integration::NotIntegrated
-    }
-
-    fn now_us(&self) -> i64 {
-        0
-    }
-
-    fn apply(&mut self, effect: Effect) -> Reply {
-        match effect {
-            Effect::SubmitCommand => Reply::None,
-            _ => Reply::Value(ENOTSUP),
-        }
-    }
-}
-
-/// Synchronous post-transfer effects only. No RF, membership or audio admission
-/// is simulated; unsupported queries and adapter operations fail closed.
-pub struct HardwareBackend<'a> {
-    pub bridge: &'a mut Bridge,
-    pub now_us: i64,
-}
-
-impl Platform for HardwareBackend<'_> {
-    fn integration(&self) -> Integration {
-        Integration::NotIntegrated
-    }
-
-    fn now_us(&self) -> i64 {
-        self.now_us
-    }
-
-    fn apply(&mut self, effect: Effect) -> Reply {
-        let result = match effect {
-            Effect::Status(status) => self.bridge.send_status(
-                status.state as u8,
-                status.role as u8,
-                status.peer_count,
-                status.node_id,
-                status.slot_index,
-                status.coordinator_id,
-            ),
-            Effect::Ack { command, result } => {
-                self.bridge
-                    .send_command_ack(command.kind as u8, command.generation, result)
-            }
-            Effect::DiscardBridgeAudio | Effect::PurgeTx => {
-                self.bridge.discard_pending_audio();
-                Ok(())
-            }
-            Effect::BridgeDelivery(enabled) => {
-                self.bridge.set_audio_delivery_enabled(enabled);
-                Ok(())
-            }
-            _ => return Reply::Value(ENOTSUP),
-        };
-        Reply::Value(result.err().unwrap_or(0))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nrf_embassy::runtime::{Event, Runtime};
 
     #[test]
     fn unsupported_status_crc_valid_and_other_fields_preserved() {
@@ -160,72 +92,5 @@ mod tests {
         assert_eq!(unsupported_status_tx(&input), input);
         input[len - 1] ^= 1;
         assert_eq!(unsupported_status_tx(&input), input);
-    }
-
-    #[test]
-    fn initial_and_start_failure_status_never_advertise_ready() {
-        let mut bridge = Bridge::new();
-        let initial = unsupported_status_tx(bridge.prepare().bytes());
-        let status = frame::decode(&initial, MAX_PAYLOAD).unwrap();
-        assert_eq!(status.payload, &[0, 0, 0, 6, 0, 255, 0, 0, 0, 0]);
-
-        let mut runtime = Runtime::default();
-        let mut backend = HardwareBackend {
-            bridge: &mut bridge,
-            now_us: 0,
-        };
-        assert_eq!(runtime.init(&mut backend), ENOTSUP);
-        runtime.request_start(93, 2, &mut SubmitOnlyBackend);
-        runtime.handle(Event::DispatchCommands, &mut backend);
-        let entries = backend.bridge.control_storage();
-        let ack = frame::decode(&entries[1].bytes, MAX_PAYLOAD).unwrap();
-        assert_eq!(ack.frame_type, 3);
-        assert_eq!(ack.payload, &[7, 1, 93, 255]);
-        let output = unsupported_status_tx(&entries[2].bytes);
-        let status = frame::decode(&output, MAX_PAYLOAD).unwrap();
-        assert_eq!(status.payload[4], 0);
-        assert_eq!(&status.payload[7..10], &[0, 0, 0]);
-        assert_eq!(backend.integration(), Integration::NotIntegrated);
-    }
-
-    #[test]
-    fn passive_rx_diagnostics_do_not_touch_protocol_or_bridge_fifo() {
-        use crate::receiver::{ReceiverMetadata, ReceiverRecord, ReceiverSnapshot, drain};
-        let mut bridge = Bridge::new();
-        let mut runtime = Runtime::default();
-        let mut backend = HardwareBackend {
-            bridge: &mut bridge,
-            now_us: 1234,
-        };
-        assert_eq!(runtime.init(&mut backend), ENOTSUP);
-        let before = *backend.bridge.prepare().bytes();
-        let mut received = ReceiverSnapshot::default();
-        drain(&mut received, || {
-            Some(ReceiverRecord {
-                bytes: 252,
-                metadata: Some(ReceiverMetadata {
-                    channel: 40,
-                    epoch: 1,
-                    timestamp_us: Some(1234),
-                }),
-            })
-        });
-        assert_eq!(received.received_packets, 8);
-        assert_eq!(*backend.bridge.prepare().bytes(), before);
-        assert_eq!(backend.integration(), Integration::NotIntegrated);
-        let output = unsupported_status_tx(&before);
-        assert_eq!(
-            &frame::decode(&output, MAX_PAYLOAD).unwrap().payload[7..10],
-            &[0, 0, 0]
-        );
-        runtime.request_start(93, 1, &mut SubmitOnlyBackend);
-        runtime.handle(Event::DispatchCommands, &mut backend);
-        let entries = backend.bridge.control_storage();
-        assert_eq!(
-            frame::decode(&entries[1].bytes, MAX_PAYLOAD)
-                .unwrap()
-                .payload,
-            &[7, 1, 93, 255]
-        );
     }
 }
