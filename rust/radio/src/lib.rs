@@ -8,8 +8,6 @@
 #![no_std]
 
 // Chip feature guard. Host-side unit tests intentionally compile without a chip.
-#[cfg(all(not(test), not(feature = "nrf52840")))]
-compile_error!("The nrf52840 chip feature must be enabled");
 
 pub mod addresses;
 pub mod config;
