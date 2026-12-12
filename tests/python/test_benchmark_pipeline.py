@@ -129,7 +129,7 @@ class PipelineLogTest(unittest.TestCase):
         reader = PortReader("test", 115200, None, "unused", stats)
         base = (
             "PIPE v=1 dev=esp stage=audio capture_ok={ok} capture_short=0 "
-            "capture_timeout=0 capture_err=0 encode_ok={ok} encode_err=0 "
+            "capture_err=0 encode_ok={ok} encode_err=0 "
             "rx_q_drop=0 rx_lock_drop={lock} rx_src_drop=0 "
             "decode_ok={ok} decode_err=0 plc=0 conceal={conceal} "
             "seq_gap={gap} seq_reset=0 seq_stale=0 glitch=0 play_ok={ok} i2s_err=0 "

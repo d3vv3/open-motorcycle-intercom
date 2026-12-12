@@ -275,8 +275,7 @@ typedef struct {
     bool vox_active;                       /**< Current VOX state */
     uint32_t capture_frames_ok;            /**< Complete codec capture frames */
     uint32_t capture_short_reads;         /**< Partial codec capture frames */
-    uint32_t capture_timeouts;             /**< Codec capture reads that reached their timeout */
-    uint32_t capture_errors;               /**< Codec capture hard errors */
+    uint32_t capture_errors;               /**< Capture failures, including I2S read timeouts */
     uint32_t adc_overruns;                 /**< Legacy capture overrun counter */
     uint16_t capture_peak_abs;              /**< Maximum absolute conditioned PCM amplitude since audio start/reset */
     uint32_t bluetooth_music_overflows;     /**< Rejected music input frames (queue or call cap) */

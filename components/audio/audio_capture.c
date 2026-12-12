@@ -259,10 +259,10 @@ static bool read_codec_frame(uint32_t *consecutive_hard_errors, int64_t *last_er
                              int64_t *converter_retry_after_us, bool *emit_silence)
 {
     *emit_silence = false;
-    /* beta5 may block inside this call until its internal read timeout; stop waits for that
-     * read to return before it can close the record device. */
+    /* Stop waits for the I2S read to return before closing the duplex device.
+     * The driver reports timeouts as generic read errors. */
     int64_t read_start_us = esp_timer_get_time();
-    int ret = esp_codec_dev_read(g_audio.record_dev, (uint8_t *)g_audio.capture_hw_frame,
+    int ret = esp_codec_dev_read(g_audio.codec_dev, (uint8_t *)g_audio.capture_hw_frame,
                                  sizeof(g_audio.capture_hw_frame));
     record_capture_timing(CAPTURE_READ_TIMING, esp_timer_get_time() - read_start_us);
     if (!atomic_load_explicit(&g_audio.running, memory_order_acquire)) {
@@ -322,15 +322,6 @@ static bool read_codec_frame(uint32_t *consecutive_hard_errors, int64_t *last_er
         AUDIO_STATS_UNLOCK();
         *consecutive_hard_errors = 0;
         return true;
-    }
-    if (ret == ESP_CODEC_DEV_TIMEOUT) {
-        (void)audio_rate_converter_reset(g_audio.capture_rate_converter);
-        reset_capture_fifo_with_loss(0u);
-        AUDIO_STATS_LOCK();
-        g_audio.stats.capture_timeouts++;
-        AUDIO_STATS_UNLOCK();
-        vTaskDelay(pdMS_TO_TICKS(5));
-        return false;
     }
 
     AUDIO_STATS_LOCK();

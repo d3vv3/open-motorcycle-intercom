@@ -154,15 +154,12 @@ typedef struct {
     i2s_chan_handle_t tx_chan;
     i2s_chan_handle_t rx_chan;
     i2c_master_bus_handle_t i2c_bus;
-    const audio_codec_data_if_t *tx_data_if;
-    const audio_codec_data_if_t *rx_data_if;
+    const audio_codec_data_if_t *data_if;
     const audio_codec_ctrl_if_t *ctrl_if;
     const audio_codec_gpio_if_t *gpio_if;
     const audio_codec_if_t *codec_if;
-    esp_codec_dev_handle_t play_dev;
-    esp_codec_dev_handle_t record_dev;
-    bool play_open;
-    bool record_open;
+    esp_codec_dev_handle_t codec_dev;
+    bool codec_open;
     bool ws_sync_connected;
 
     /* Tasks and handshakes */

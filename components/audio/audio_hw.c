@@ -17,7 +17,7 @@ static bool periodic_readback_enabled = true;
 
 static void audio_hw_codec_snapshot(const char *phase)
 {
-    static const uint8_t regs[] = {0x00, 0x01, 0x02, 0x09, 0x0D, 0x0E, 0x12, 0x31, 0x32, 0x37};
+    static const uint8_t regs[] = {0x00, 0x01, 0x02, 0x09, 0x0D, 0x0E, 0x12, 0x31, 0x32, 0x37, 0x44};
     char dump[128];
     size_t used = 0;
 
@@ -212,54 +212,36 @@ esp_err_t audio_hw_codec_init(const audio_config_t *config)
     if (ret != ESP_OK) {
         goto fail;
     }
-    audio_codec_i2s_cfg_t tx_data_cfg = {
+    audio_codec_i2s_cfg_t data_cfg = {
         .port = I2S_NUM_0,
         .tx_handle = g_audio.tx_chan,
-    };
-    g_audio.tx_data_if = audio_codec_new_i2s_data(&tx_data_cfg);
-    if (g_audio.tx_data_if == NULL) {
-        ret = ESP_ERR_NO_MEM;
-        goto fail;
-    }
-    audio_codec_i2s_cfg_t rx_data_cfg = {
-        .port = I2S_NUM_0,
         .rx_handle = g_audio.rx_chan,
     };
-    g_audio.rx_data_if = audio_codec_new_i2s_data(&rx_data_cfg);
-    if (g_audio.rx_data_if == NULL) {
+    g_audio.data_if = audio_codec_new_i2s_data(&data_cfg);
+    if (g_audio.data_if == NULL) {
         ret = ESP_ERR_NO_MEM;
         goto fail;
     }
     es8311_codec_cfg_t es8311_cfg = {
         .ctrl_if = g_audio.ctrl_if,
         .gpio_if = g_audio.gpio_if,
-        .sys_cfg = {.is_master = false, .no_mclk = false},
-        .adc_cfg = {.digital_mic = false, .label = "FC"},
-        /* The board owns GPIO57 across both opens of the shared codec. */
-        .pa_cfg = {.pa_pin = -1},
+        .codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH,
+        .use_mclk = true,
+        .no_dac_ref = true, /* Mono mic capture does not use a playback reference. */
+        .pa_pin = -1, /* The board owns GPIO57. */
     };
     g_audio.codec_if = es8311_codec_new(&es8311_cfg);
     if (g_audio.codec_if == NULL) {
         ret = ESP_ERR_NO_MEM;
         goto fail;
     }
-    esp_codec_dev_cfg_t play_cfg = {
-        .dev_type = ESP_CODEC_DEV_TYPE_OUT,
+    esp_codec_dev_cfg_t codec_cfg = {
+        .dev_type = ESP_CODEC_DEV_TYPE_IN_OUT,
         .codec_if = g_audio.codec_if,
-        .data_if = g_audio.tx_data_if,
+        .data_if = g_audio.data_if,
     };
-    g_audio.play_dev = esp_codec_dev_new(&play_cfg);
-    if (g_audio.play_dev == NULL) {
-        ret = ESP_ERR_NO_MEM;
-        goto fail;
-    }
-    esp_codec_dev_cfg_t record_cfg = {
-        .dev_type = ESP_CODEC_DEV_TYPE_IN,
-        .codec_if = g_audio.codec_if,
-        .data_if = g_audio.rx_data_if,
-    };
-    g_audio.record_dev = esp_codec_dev_new(&record_cfg);
-    if (g_audio.record_dev == NULL) {
+    g_audio.codec_dev = esp_codec_dev_new(&codec_cfg);
+    if (g_audio.codec_dev == NULL) {
         ret = ESP_ERR_NO_MEM;
         goto fail;
     }
@@ -274,7 +256,7 @@ fail:
 esp_err_t audio_hw_codec_start(const audio_config_t *config)
 {
     int ret;
-    if (g_audio.record_open || g_audio.play_open) {
+    if (g_audio.codec_open) {
         audio_hw_codec_stop();
     }
     esp_codec_dev_sample_info_t sample_info = {
@@ -285,24 +267,18 @@ esp_err_t audio_hw_codec_start(const audio_config_t *config)
         .bits_per_sample = config->bits_per_sample,
         .mclk_multiple = I2S_MCLK_MULTIPLE_256,
     };
-    ret = esp_codec_dev_open(g_audio.record_dev, &sample_info);
+    ret = esp_codec_dev_open(g_audio.codec_dev, &sample_info);
+    if (ret != ESP_CODEC_DEV_OK) {
+        esp_codec_dev_close(g_audio.codec_dev);
+        return ret;
+    }
+    g_audio.codec_open = true;
+    ret = esp_codec_dev_set_out_vol(g_audio.codec_dev, AUDIO_CODEC_OUTPUT_VOLUME);
     if (ret != ESP_CODEC_DEV_OK) {
         audio_hw_codec_stop();
         return ret;
     }
-    g_audio.record_open = true;
-    ret = esp_codec_dev_open(g_audio.play_dev, &sample_info);
-    if (ret != ESP_CODEC_DEV_OK) {
-        audio_hw_codec_stop();
-        return ret;
-    }
-    g_audio.play_open = true;
-    ret = esp_codec_dev_set_out_vol(g_audio.play_dev, AUDIO_CODEC_OUTPUT_VOLUME);
-    if (ret != ESP_CODEC_DEV_OK) {
-        audio_hw_codec_stop();
-        return ret;
-    }
-    ret = esp_codec_dev_set_in_gain(g_audio.record_dev, 30.0f);
+    ret = esp_codec_dev_set_in_gain(g_audio.codec_dev, 30.0f);
     if (ret != ESP_CODEC_DEV_OK) {
         audio_hw_codec_stop();
         return ret;
@@ -319,42 +295,28 @@ esp_err_t audio_hw_codec_start(const audio_config_t *config)
 
 void audio_hw_codec_stop(void)
 {
-    if (g_audio.play_open &&
-        g_audio.gpio_if->set(OMI_BOARD_GPIO_AUDIO_AMP_EN, false) != ESP_CODEC_DEV_OK) {
+    if (!g_audio.codec_open) return;
+    if (g_audio.gpio_if->set(OMI_BOARD_GPIO_AUDIO_AMP_EN, false) != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "Failed to disable speaker amplifier");
     }
-    if (g_audio.record_dev != NULL && g_audio.record_open) {
-        esp_codec_dev_close(g_audio.record_dev);
-        g_audio.record_open = false;
-    }
-    if (g_audio.play_dev != NULL && g_audio.play_open) {
-        esp_codec_dev_close(g_audio.play_dev);
-        g_audio.play_open = false;
-    }
+    esp_codec_dev_close(g_audio.codec_dev);
+    g_audio.codec_open = false;
 }
 
 void audio_hw_codec_deinit(void)
 {
     audio_hw_codec_stop();
-    if (g_audio.record_dev != NULL) {
-        esp_codec_dev_delete(g_audio.record_dev);
-        g_audio.record_dev = NULL;
-    }
-    if (g_audio.play_dev != NULL) {
-        esp_codec_dev_delete(g_audio.play_dev);
-        g_audio.play_dev = NULL;
+    if (g_audio.codec_dev != NULL) {
+        esp_codec_dev_delete(g_audio.codec_dev);
+        g_audio.codec_dev = NULL;
     }
     if (g_audio.codec_if != NULL) {
         audio_codec_delete_codec_if(g_audio.codec_if);
         g_audio.codec_if = NULL;
     }
-    if (g_audio.rx_data_if != NULL) {
-        audio_codec_delete_data_if(g_audio.rx_data_if);
-        g_audio.rx_data_if = NULL;
-    }
-    if (g_audio.tx_data_if != NULL) {
-        audio_codec_delete_data_if(g_audio.tx_data_if);
-        g_audio.tx_data_if = NULL;
+    if (g_audio.data_if != NULL) {
+        audio_codec_delete_data_if(g_audio.data_if);
+        g_audio.data_if = NULL;
     }
     if (g_audio.ctrl_if != NULL) {
         audio_codec_delete_ctrl_if(g_audio.ctrl_if);
