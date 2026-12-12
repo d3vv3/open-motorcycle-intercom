@@ -235,7 +235,8 @@ esp_err_t audio_hw_codec_init(const audio_config_t *config)
         .gpio_if = g_audio.gpio_if,
         .sys_cfg = {.is_master = false, .no_mclk = false},
         .adc_cfg = {.digital_mic = false, .label = "FC"},
-        .pa_cfg = {.pa_pin = OMI_BOARD_GPIO_AUDIO_AMP_EN, .pa_active_low = false},
+        /* The board owns GPIO57 across both opens of the shared codec. */
+        .pa_cfg = {.pa_pin = -1},
     };
     g_audio.codec_if = es8311_codec_new(&es8311_cfg);
     if (g_audio.codec_if == NULL) {
@@ -306,12 +307,22 @@ esp_err_t audio_hw_codec_start(const audio_config_t *config)
         audio_hw_codec_stop();
         return ret;
     }
+    ret = g_audio.gpio_if->set(OMI_BOARD_GPIO_AUDIO_AMP_EN, true);
+    if (ret != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "Failed to enable speaker amplifier: %d", ret);
+        audio_hw_codec_stop();
+        return ESP_FAIL;
+    }
     audio_hw_codec_snapshot("after start");
     return ESP_OK;
 }
 
 void audio_hw_codec_stop(void)
 {
+    if (g_audio.play_open &&
+        g_audio.gpio_if->set(OMI_BOARD_GPIO_AUDIO_AMP_EN, false) != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "Failed to disable speaker amplifier");
+    }
     if (g_audio.record_dev != NULL && g_audio.record_open) {
         esp_codec_dev_close(g_audio.record_dev);
         g_audio.record_open = false;
