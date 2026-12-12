@@ -25,7 +25,6 @@ mod rx_metadata;
 pub use rx_metadata::{RxEpoch, RxMetadata};
 pub(crate) mod radio;
 pub mod state_machine;
-pub mod timer;
 
 // Re-export driver types from isr module
 pub mod isr;

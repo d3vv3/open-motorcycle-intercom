@@ -19,7 +19,6 @@ use crate::payload::PacketPool;
 use crate::radio::StopOutcome;
 use crate::rx_metadata::{ReceiveControl, RxEpoch, SharedReceiverContext};
 use crate::state_machine::ExclusiveSendError;
-use crate::timer::TimerInstance;
 
 /// Caller-serviced send window in monotonic microseconds.
 pub const SEND_DEADLINE_US: u64 = 1450;
@@ -491,14 +490,14 @@ impl Control {
     }
 }
 
-enum Role<T: TimerInstance, const N: usize, const SIZE: usize> {
-    Prx(EsbPrx<T, N, SIZE>),
-    Ptx(EsbPtx<T, N, SIZE>),
+enum Role<const N: usize, const SIZE: usize> {
+    Prx(EsbPrx<N, SIZE>),
+    Ptx(EsbPtx<N, SIZE>),
 }
 
-struct Inner<T: TimerInstance, const N: usize, const SIZE: usize> {
+struct Inner<const N: usize, const SIZE: usize> {
     // None exists only during a masked, synchronous, consuming conversion.
-    role: Option<Role<T, N, SIZE>>,
+    role: Option<Role<N, SIZE>>,
     config: EsbConfig,
     addresses: EsbAddresses,
     next_pid: u8,
@@ -510,7 +509,7 @@ struct Inner<T: TimerInstance, const N: usize, const SIZE: usize> {
     deadline: Option<&'static dyn TxDeadlineGuard>,
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> Inner<T, N, SIZE> {
+impl<const N: usize, const SIZE: usize> Inner<N, SIZE> {
     fn recv_start(&mut self) -> Result<RxEpoch, TxFault> {
         let role = &mut self.role;
         let deadline = self.deadline;
@@ -590,10 +589,10 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Inner<T, N, SIZE> {
         }
     }
 
-    /// Only called after quiesce with RADIO/TIMER + PRIMASK masked. These
+    /// Only called after quiesce with RADIO + PRIMASK masked. These
     /// consuming helpers enforce Idle/no DMA indices and move the real owners;
     /// the temporary empty role is never visible to an IRQ or an await point.
-    fn take_parts(&mut self) -> DriverParts<T, N, SIZE> {
+    fn take_parts(&mut self) -> DriverParts<N, SIZE> {
         match self.role.take().expect("owner must be published") {
             Role::Prx(driver) => driver.into_parts(),
             Role::Ptx(driver) => {
@@ -693,12 +692,12 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Inner<T, N, SIZE> {
     }
 }
 
-/// A single static RADIO/TIMER owner, initially PRX. Inner drivers and their
+/// A single static RADIO owner, initially PRX. Inner drivers and their
 /// addresses are never exposed; IRQs bind to this stable outer address only.
 /// Safe state/control and receive calls reject every exception context, including
 /// NMI, before masking IRQs or borrowing state/pool, even before activation.
-pub struct Esb<T: TimerInstance, const N: usize = 4, const SIZE: usize = 256> {
-    inner: UnsafeCell<Inner<T, N, SIZE>>,
+pub struct Esb<const N: usize = 4, const SIZE: usize = 256> {
+    inner: UnsafeCell<Inner<N, SIZE>>,
     pool: &'static PacketPool<N, SIZE>,
     tx_notifier: AtomicWaker,
 }
@@ -712,21 +711,20 @@ pub struct Esb<T: TimerInstance, const N: usize = 4, const SIZE: usize = 256> {
 // synchronous hook reentry even in ThreadMode and before activation.
 // TX Waker clone/drop/wake always run outside Inner/IrqMask loans. Activation
 // additionally requires deferred polling on this same core's ThreadMode executor.
-unsafe impl<T: TimerInstance, const N: usize, const SIZE: usize> Send for Esb<T, N, SIZE> {}
-unsafe impl<T: TimerInstance, const N: usize, const SIZE: usize> Sync for Esb<T, N, SIZE> {}
+unsafe impl<const N: usize, const SIZE: usize> Send for Esb<N, SIZE> {}
+unsafe impl<const N: usize, const SIZE: usize> Sync for Esb<N, SIZE> {}
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
+impl<const N: usize, const SIZE: usize> Esb<N, SIZE> {
     /// Checks thread mode, then validates the NoAck config and pool before
-    /// RADIO/TIMER MMIO. Leaves IRQs masked; receiving begins only after static
+    /// RADIO MMIO. Leaves IRQs masked; receiving begins only after static
     /// placement and unsafe activation. Exception context returns Busy.
     pub fn new(
-        timer: embassy_nrf::Peri<'static, T>,
         radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
         pool: &'static PacketPool<N, SIZE>,
         config: &EsbConfig,
         addresses: &EsbAddresses,
     ) -> Result<Self, Error> {
-        Self::new_inner(timer, radio, pool, config, addresses, None, None)
+        Self::new_inner(radio, pool, config, addresses, None, None)
     }
 
     /// Like new, with an actor-independent static shared-clock accessor.
@@ -735,21 +733,19 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// None or a negative time means unavailable, not a fabricated zero.
     /// This hook does not timestamp RADIO END or service TX deadlines.
     pub fn new_with_rx_clock(
-        timer: embassy_nrf::Peri<'static, T>,
         radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
         pool: &'static PacketPool<N, SIZE>,
         config: &EsbConfig,
         addresses: &EsbAddresses,
         clock: fn() -> Option<i64>,
     ) -> Result<Self, Error> {
-        Self::new_inner(timer, radio, pool, config, addresses, Some(clock), None)
+        Self::new_inner(radio, pool, config, addresses, Some(clock), None)
     }
 
     /// Like new_with_rx_clock, with a static unsafe-implemented deadline owner.
-    /// No TIMER4/PPI driver is supplied here. The existing RADIO/TIMER tokens
+    /// No TIMER4/PPI driver is supplied here. The existing RADIO tokens
     /// are consumed unchanged; no additional peripheral token is fabricated.
     pub fn new_with_rx_clock_and_deadline(
-        timer: embassy_nrf::Peri<'static, T>,
         radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
         pool: &'static PacketPool<N, SIZE>,
         config: &EsbConfig,
@@ -757,19 +753,10 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         clock: fn() -> Option<i64>,
         deadline: &'static dyn TxDeadlineGuard,
     ) -> Result<Self, Error> {
-        Self::new_inner(
-            timer,
-            radio,
-            pool,
-            config,
-            addresses,
-            Some(clock),
-            Some(deadline),
-        )
+        Self::new_inner(radio, pool, config, addresses, Some(clock), Some(deadline))
     }
 
     fn new_inner(
-        timer: embassy_nrf::Peri<'static, T>,
         radio: embassy_nrf::Peri<'static, embassy_nrf::peripherals::RADIO>,
         pool: &'static PacketPool<N, SIZE>,
         config: &EsbConfig,
@@ -778,8 +765,8 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         deadline: Option<&'static dyn TxDeadlineGuard>,
     ) -> Result<Self, Error> {
         task_access(|| {
-            let mut driver = EsbPrx::new(timer, radio, pool, config, addresses)?;
-            let _guard = IrqMask::<T>::new();
+            let mut driver = EsbPrx::new(radio, pool, config, addresses)?;
+            let _guard = IrqMask::new();
             if let Some(deadline) = deadline {
                 deadline.disarm();
             }
@@ -811,7 +798,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// # Safety
     /// On a single Cortex-M core, both vectors must dispatch exclusively to this
     /// exact static owner. Configure clocks and equal preemption priorities so
-    /// RADIO/TIMER never nest/reenter. No raw peripheral/state borrows or other
+    /// RADIO never nest/reenter. No raw peripheral/state borrows or other
     /// owners may coexist. Waker clone/drop/wake must NEVER synchronously poll
     /// tasks or reenter facade/driver/actor state, and must schedule only this
     /// same core's ThreadMode executor. NMI/fault handlers must not access it.
@@ -821,7 +808,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// An installed RX clock must be single-core/ISR-safe and must not reenter
     /// the facade, any driver, Runtime or TDMA actor, or poll tasks synchronously.
     /// It may access only independent clock state, never aliased owner state.
-    /// An installed deadline IRQ must also never nest RADIO/protocol TIMER;
+    /// An installed deadline IRQ must also never nest RADIO;
     /// its provider controls setup/enabling. Activation never unmasks TIMER4.
     pub unsafe fn activate(&'static self) -> Result<(), Error> {
         unsafe { self.activate_with_receive(true) }
@@ -831,19 +818,19 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// Call `recv_start` in ThreadMode to request the first receive session.
     ///
     /// # Safety
-    /// All static placement, single-core, non-nesting RADIO/protocol TIMER/deadline
+    /// All static placement, single-core, non-nesting RADIO/deadline
     /// vector, independent-clock and deferred-waker obligations of `activate` apply.
     pub unsafe fn activate_stopped(&'static self) -> Result<(), Error> {
         unsafe { self.activate_with_receive(false) }
     }
 
     unsafe fn activate_with_receive(&'static self, request_rx: bool) -> Result<(), Error> {
-        let mut guard = IrqMask::<T>::new();
+        let mut guard = IrqMask::new();
         let inner = unsafe { &mut *self.inner.get() };
         if inner.activated {
             return Err(Error::Busy);
         }
-        unpend_irqs::<T>();
+        unpend_irqs();
         if let Some(deadline) = inner.deadline {
             deadline.disarm();
         }
@@ -878,7 +865,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// sticky and fail-closed, requiring a new owner. No clock callback is invoked.
     pub fn recv_start(&self) -> Result<RxEpoch, TxFault> {
         task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             unsafe { &mut *self.inner.get() }.recv_start()
         })?
     }
@@ -889,7 +876,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// Safe in ThreadMode even before activation; repeated stops are idempotent.
     pub fn recv_stop(&self) -> Result<(), TxFault> {
         task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             unsafe { &mut *self.inner.get() }.recv_stop()
         })?
     }
@@ -902,7 +889,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// advances it without invalidating older queued/held records.
     pub fn receiver_epoch(&self) -> Result<Option<RxEpoch>, TxFault> {
         task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             let inner = unsafe { &*self.inner.get() };
             inner.receive_control.epoch(&inner.receiver)
         })
@@ -919,7 +906,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         pipe: u8,
         payload: &[u8],
         now_us: u64,
-    ) -> Result<SendTicket<'_, T, N, SIZE>, Error> {
+    ) -> Result<SendTicket<'_, N, SIZE>, Error> {
         let until_us = now_us.saturating_add(SEND_DEADLINE_US);
         self.begin_send_no_ack_to_until(pipe, payload, now_us, until_us)
     }
@@ -932,7 +919,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         payload: &[u8],
         now_us: u64,
         until_us: u64,
-    ) -> Result<SendTicket<'_, T, N, SIZE>, Error> {
+    ) -> Result<SendTicket<'_, N, SIZE>, Error> {
         task_access(|| {
             let maximum = now_us
                 .checked_add(SEND_DEADLINE_US)
@@ -940,7 +927,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
             if until_us <= now_us || until_us > maximum {
                 return Err(Error::InvalidParam);
             }
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             let inner = unsafe { &mut *self.inner.get() };
             if !inner.activated || inner.receiver.overflowed() {
                 return Err(Error::NotReady);
@@ -1028,7 +1015,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// Exception-context calls return None without servicing or accessing state.
     pub fn service(&self, now_us: u64) -> Option<TxReport> {
         let report = task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             unsafe { &mut *self.inner.get() }.service(now_us)
         })
         .unwrap_or(None);
@@ -1040,7 +1027,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
 
     fn poll_epoch(&self, epoch: OperationEpoch, now_us: u64) -> TxReport {
         let (report, published) = task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             let inner = unsafe { &mut *self.inner.get() };
             // Keep the generation check and service in one critical section. A
             // retained stale ticket must not service/timeout a newer operation.
@@ -1067,7 +1054,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// WrongContext rejects this call only; it does not terminate the operation.
     pub fn check_tx_outcome(&self, epoch: OperationEpoch) -> TxOutcome {
         task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             unsafe { &*self.inner.get() }.control.outcome(epoch)
         })
         .unwrap_or_else(TxOutcome::Fault)
@@ -1077,7 +1064,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// WrongContext leaves the operation pending and must be retried in task context.
     pub fn cancel(&self, epoch: OperationEpoch) -> TxOutcome {
         let outcome = task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             let inner = unsafe { &mut *self.inner.get() };
             let current = inner.control.matches(epoch);
             let expired = current
@@ -1131,7 +1118,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
             if channel.0 > Channel::MAX {
                 return Err(Error::InvalidParam);
             }
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             let inner = unsafe { &mut *self.inner.get() };
             if inner.control.active.is_some() {
                 return Err(Error::Busy);
@@ -1172,7 +1159,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     /// In exception context returns Some(WrongContext) without reading/changing it.
     pub fn last_fault(&self) -> Option<TxFault> {
         task_access(|| {
-            let _guard = IrqMask::<T>::new();
+            let _guard = IrqMask::new();
             unsafe { &*self.inner.get() }.last_fault
         })
         .unwrap_or(Some(TxFault::WrongContext))
@@ -1206,7 +1193,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     }
 
     /// # Safety
-    /// Only the bound RADIO IRQ may call this after activation. RADIO/TIMER
+    /// Only the bound RADIO IRQ may call this after activation. RADIO
     /// must not nest or overlap any facade/driver/peripheral state borrow.
     /// Never call from NMI/fault handlers. This intentionally has no task gate.
     /// The RX clock hook must obey the single-core, independent-clock and no
@@ -1236,28 +1223,6 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
         self.tx_notifier.wake();
     }
 
-    /// # Safety
-    /// Only the bound TIMER IRQ may call this after activation, without nesting,
-    /// reentrancy or overlapping RADIO/TIMER/facade state borrows.
-    /// Never call from NMI/fault handlers. This intentionally has no task gate.
-    pub unsafe fn on_timer_interrupt(&self) {
-        {
-            let inner = unsafe { &mut *self.inner.get() };
-            match inner
-                .role
-                .as_mut()
-                .expect("role moves only with IRQs masked")
-            {
-                Role::Prx(driver) if inner.receive_control.wanted(inner.activated) => {
-                    driver.exclusive_timer_event()
-                }
-                Role::Prx(_) => {}
-                Role::Ptx(driver) => driver.exclusive_timer_event(),
-            }
-        }
-        self.tx_notifier.wake();
-    }
-
     /// Dispatch to the provider if present, then notify the waiter outside state
     /// loans. Task service still publishes TX reports. No provider means only a
     /// spurious notification. This hook alone does not enforce a hard deadline:
@@ -1265,7 +1230,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
     ///
     /// # Safety
     /// Bind the deadline vector to this exact static outer owner on one core.
-    /// RADIO, protocol TIMER (e.g. TIMER2) and deadline TIMER (e.g. TIMER4) must
+    /// RADIO and deadline TIMER (e.g. TIMER4) must
     /// have equal preemption priorities and never nest/reenter or overlap ANY
     /// facade/driver/Runtime/TDMA borrow. No NMI/fault calls. Complete provider
     /// setup before enabling its IRQ; activate does not unmask the deadline IRQ.
@@ -1286,29 +1251,29 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> Esb<T, N, SIZE> {
 /// Neither Send nor Sync: keep the ticket in its creating task, not IRQ handlers.
 ///
 /// ```compile_fail
-/// use embassy_nrf_esb::{SendTicket, timer::TimerInstance};
-/// fn require_send<T: TimerInstance>() {
+/// use embassy_nrf_esb::SendTicket;
+/// fn require_send() {
 ///     fn assert_send<S: Send>() {}
-///     assert_send::<SendTicket<'static, T, 4, 256>>();
+///     assert_send::<SendTicket<'static, 4, 256>>();
 /// }
 /// ```
 ///
 /// ```compile_fail
-/// use embassy_nrf_esb::{SendTicket, timer::TimerInstance};
-/// fn require_sync<T: TimerInstance>() {
+/// use embassy_nrf_esb::SendTicket;
+/// fn require_sync() {
 ///     fn assert_sync<S: Sync>() {}
-///     assert_sync::<SendTicket<'static, T, 4, 256>>();
+///     assert_sync::<SendTicket<'static, 4, 256>>();
 /// }
 /// ```
 #[must_use = "poll/service the send deadline or drop the ticket to cancel"]
-pub struct SendTicket<'a, T: TimerInstance, const N: usize, const SIZE: usize> {
-    esb: &'a Esb<T, N, SIZE>,
+pub struct SendTicket<'a, const N: usize, const SIZE: usize> {
+    esb: &'a Esb<N, SIZE>,
     epoch: OperationEpoch,
     finished: bool,
     _thread_owner: PhantomData<*mut ()>,
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> SendTicket<'_, T, N, SIZE> {
+impl<const N: usize, const SIZE: usize> SendTicket<'_, N, SIZE> {
     pub fn epoch(&self) -> OperationEpoch {
         self.epoch
     }
@@ -1340,16 +1305,16 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> SendTicket<'_, T, N, S
     /// hard deadline guarantee. Notifications may be spurious; poll checks epochs.
     ///
     /// ```compile_fail
-    /// use embassy_nrf_esb::{SendTicket, timer::TimerInstance};
-    /// fn require_send<T: TimerInstance>(ticket: SendTicket<'_, T, 4, 256>) {
+    /// use embassy_nrf_esb::SendTicket;
+    /// fn require_send(ticket: SendTicket<'_, 4, 256>) {
     ///     fn assert_send<S: Send>(_: S) {}
     ///     assert_send(ticket.wait(|| 0));
     /// }
     /// ```
     ///
     /// ```compile_fail
-    /// use embassy_nrf_esb::{SendTicket, timer::TimerInstance};
-    /// fn require_sync<T: TimerInstance>(ticket: SendTicket<'_, T, 4, 256>) {
+    /// use embassy_nrf_esb::SendTicket;
+    /// fn require_sync(ticket: SendTicket<'_, 4, 256>) {
     ///     fn assert_sync<S: Sync>(_: S) {}
     ///     assert_sync(ticket.wait(|| 0));
     /// }
@@ -1367,9 +1332,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> SendTicket<'_, T, N, S
     }
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> WaitEndpoint
-    for SendTicket<'_, T, N, SIZE>
-{
+impl<const N: usize, const SIZE: usize> WaitEndpoint for SendTicket<'_, N, SIZE> {
     fn epoch(&self) -> OperationEpoch {
         self.epoch
     }
@@ -1389,7 +1352,7 @@ impl<T: TimerInstance, const N: usize, const SIZE: usize> WaitEndpoint
     }
 }
 
-impl<T: TimerInstance, const N: usize, const SIZE: usize> Drop for SendTicket<'_, T, N, SIZE> {
+impl<const N: usize, const SIZE: usize> Drop for SendTicket<'_, N, SIZE> {
     fn drop(&mut self) {
         if !self.finished {
             self.esb.cancel(self.epoch);
@@ -2974,13 +2937,9 @@ mod tests {
         assert!(source.contains("deadline: Option<&'static dyn TxDeadlineGuard>"));
         assert!(source.contains("deadline: &'static dyn TxDeadlineGuard"));
         assert!(source.contains("pub unsafe fn on_deadline_interrupt(&'static self)"));
+        assert!(source.contains("Self::new_inner(radio, pool, config, addresses, None, None)"));
         assert!(
-            source.contains("Self::new_inner(timer, radio, pool, config, addresses, None, None)")
-        );
-        assert!(
-            source.contains(
-                "Self::new_inner(timer, radio, pool, config, addresses, Some(clock), None)"
-            )
+            source.contains("Self::new_inner(radio, pool, config, addresses, Some(clock), None)")
         );
         let begin = source
             .split("pub fn begin_send_no_ack_to_until")
@@ -2989,7 +2948,7 @@ mod tests {
             .split("pub fn service")
             .next()
             .unwrap();
-        let mask = begin.find("let _guard = IrqMask::<T>::new()").unwrap();
+        let mask = begin.find("let _guard = IrqMask::new()").unwrap();
         assert!(
             begin
                 .find("if until_us <= now_us || until_us > maximum")
@@ -3006,10 +2965,7 @@ mod tests {
             .unwrap();
         assert!(mask < borrow && borrow < prepare && prepare < arm && arm < launch);
         let mask_source = include_str!("isr.rs");
-        let mask_source = mask_source
-            .split("impl<T: TimerInstance> IrqMask<T>")
-            .nth(1)
-            .unwrap();
+        let mask_source = mask_source.split("impl IrqMask").nth(1).unwrap();
         assert!(
             mask_source.find("cortex_m::interrupt::disable()").unwrap()
                 < mask_source.find("NVIC::mask").unwrap()
@@ -3077,12 +3033,10 @@ mod tests {
                 .next()
                 .unwrap();
             assert!(
-                method.find("task_access(||").unwrap()
-                    < method.find("IrqMask::<T>::new()").unwrap()
+                method.find("task_access(||").unwrap() < method.find("IrqMask::new()").unwrap()
             );
             assert!(
-                method.find("IrqMask::<T>::new()").unwrap()
-                    < method.find("self.inner.get()").unwrap()
+                method.find("IrqMask::new()").unwrap() < method.find("self.inner.get()").unwrap()
             );
         }
         assert!(source.contains("pub unsafe fn activate_stopped(&'static self)"));
@@ -3390,7 +3344,7 @@ mod tests {
 
     #[test]
     fn shared_pool_preserves_received_handle_during_software_tx_claim() {
-        // Software pool transitions only: no RADIO/TIMER registers, consuming
+        // Software pool transitions only: no RADIO registers, consuming
         // driver conversions, actual DMA, or ticket Drop are executed here.
         let pool = PacketPool::<2, 16>::new();
         assert!(pool.rx_to_dma(0));

@@ -291,7 +291,7 @@ impl TimingPlatform {
             _not_sync: PhantomData,
         };
         critical_section::with(|_| {
-            TIMER0::set_priority(Priority::P3); // Below RADIO/TIMER2/TIMER4 P2.
+            TIMER0::set_priority(Priority::P3); // Below RADIO/TIMER4 P2.
             TIMER0::unpend();
             ALIVE.store(true, Ordering::Relaxed);
             // Safety: unique TIMER0 token consumed, handler binding checked,

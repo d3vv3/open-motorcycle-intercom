@@ -2,9 +2,8 @@
 //!
 //! Implements the ESB protocol state machines for Primary Transmitter (PTX)
 //! and Primary Receiver (PRX) roles. All state machine logic runs in a single
-//! ISR context (RADIO ISR) - the TIMER ISR only sets a flag and pends the
-//! RADIO ISR (R9). The exclusive owning facade also processes TX events and
-//! quiescent role transitions in task context with both IRQs/PRIMASK masked.
+//! ISR context (RADIO ISR). The owning facade also processes TX events and
+//! quiescent role transitions in task context with interrupts masked.
 //!
 //! The state machines are pure event processors: they receive event flags
 //! rather than owning shared state. This avoids self-referential struct
@@ -16,8 +15,6 @@ use crate::error::Error;
 use crate::header::EsbHeader;
 use crate::payload::PacketPool;
 use crate::radio::{EsbRadio, RxResult, StopOutcome};
-use crate::timer::EsbTimer;
-use crate::timer::TimerInstance;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExclusiveSendError {
@@ -79,14 +76,11 @@ pub enum StatePrx {
 pub(crate) struct IsrEvents {
     /// RADIO EVENTS_DISABLED fired.
     pub disabled: bool,
-    /// TIMER ISR set the flag and pended RADIO ISR.
-    pub timer: bool,
 }
 
 impl IsrEvents {
-    /// Neither disabled nor timer — user-triggered event.
     pub(crate) fn user_event(self) -> bool {
-        !self.disabled && !self.timer
+        !self.disabled
     }
 }
 
@@ -117,13 +111,12 @@ const NO_IDX: usize = usize::MAX;
 
 /// PTX (Primary Transmitter) state machine.
 ///
-/// Holds radio, timer, and protocol state. All methods are called from
+/// Holds radio, and protocol state. All methods are called from
 /// ISR context only (R9).
 ///
 /// Ref: esb-ng `src/irq.rs` lines 191–310.
-pub(crate) struct PtxStateMachine<T: TimerInstance> {
+pub(crate) struct PtxStateMachine {
     pub(crate) radio: EsbRadio,
-    pub(crate) timer: EsbTimer<T>,
     state: StatePtx,
     /// 2-bit packet identifier for duplicate detection (incremented per new packet).
     pid: u8,
@@ -132,12 +125,11 @@ pub(crate) struct PtxStateMachine<T: TimerInstance> {
     no_ack_completion: Option<StopOutcome>,
 }
 
-impl<T: TimerInstance> PtxStateMachine<T> {
+impl PtxStateMachine {
     /// Create a new PTX state machine.
-    pub(crate) fn new(radio: EsbRadio, timer: EsbTimer<T>) -> Self {
+    pub(crate) fn new(radio: EsbRadio) -> Self {
         Self {
             radio,
-            timer,
             state: StatePtx::Idle,
             pid: 0,
             tx_idx: NO_IDX,
@@ -147,30 +139,23 @@ impl<T: TimerInstance> PtxStateMachine<T> {
 
     /// Check and clear ISR event flags.
     ///
-    /// Returns events with disabled flag from radio, timer flag from caller.
-    /// Leave END latched across timer IRQs until quiescence or the next TX handoff.
     /// Ref: esb-ng `src/irq.rs` lines 135–152.
-    pub(crate) fn check_events(&mut self, timer_flag: bool) -> IsrEvents {
+    pub(crate) fn check_events(&mut self) -> IsrEvents {
         let disabled = self.radio.check_disabled_event();
         if disabled {
             self.radio.clear_disabled_event();
         }
-        IsrEvents {
-            disabled,
-            timer: timer_flag,
-        }
+        IsrEvents { disabled }
     }
 
     /// Exclusive facade disarms its autonomous route before stop/claim release.
     pub(crate) fn handle_radio_event_with_completion<const N: usize, const SIZE: usize>(
         &mut self,
         pool: &PacketPool<N, SIZE>,
-        timer_flag: bool,
         before_completion: impl FnOnce(),
     ) -> PtxEvent {
-        let evts = self.check_events(timer_flag);
+        let evts = self.check_events();
 
-        // If neither disabled nor timer, it's a user-triggered event
         // (e.g., new packet enqueued). Only valid in Idle state.
         if evts.user_event() && self.state != StatePtx::Idle {
             return PtxEvent::None;
@@ -212,18 +197,6 @@ impl<T: TimerInstance> PtxStateMachine<T> {
             pool.release_tx(self.tx_idx);
             self.tx_idx = NO_IDX;
         }
-    }
-
-    /// Handle TIMER ISR — clear events, pend RADIO ISR.
-    /// Ref: esb-ng `src/irq.rs` lines 49–66.
-    pub(crate) fn handle_timer_event(&self) {
-        if self.timer.is_retransmit_fired() {
-            self.timer.disarm_retransmit();
-        }
-        if self.timer.is_ack_timeout_fired() {
-            self.timer.disarm_ack_timeout();
-        }
-        pend_radio_isr();
     }
 
     pub(crate) fn start_exclusive_no_ack_with_launch<const N: usize, const SIZE: usize>(
@@ -275,21 +248,20 @@ impl<T: TimerInstance> PtxStateMachine<T> {
             self.advance_pid();
         }
         self.release_tx(pool);
-        self.timer.clear_all_events();
         self.radio.clear_all_events();
         self.state = StatePtx::Idle;
         self.no_ack_completion = None;
         stop
     }
 
-    pub(crate) fn into_parts(self) -> (EsbRadio, EsbTimer<T>, u8) {
+    pub(crate) fn into_parts(self) -> (EsbRadio, u8) {
         assert!(self.state == StatePtx::Idle && self.tx_idx == NO_IDX);
         assert!(self.radio.is_quiescent());
-        (self.radio, self.timer, self.pid)
+        (self.radio, self.pid)
     }
 
-    pub(crate) fn from_parts(radio: EsbRadio, timer: EsbTimer<T>, next_pid: u8) -> Self {
-        let mut sm = Self::new(radio, timer);
+    pub(crate) fn from_parts(radio: EsbRadio, next_pid: u8) -> Self {
+        let mut sm = Self::new(radio);
         sm.pid = next_pid & 3;
         sm
     }
@@ -299,9 +271,8 @@ impl<T: TimerInstance> PtxStateMachine<T> {
 
 /// PRX (Primary Receiver) state machine.
 /// Ref: esb-ng `src/irq.rs` lines 312–425.
-pub(crate) struct PrxStateMachine<T: TimerInstance> {
+pub(crate) struct PrxStateMachine {
     pub(crate) radio: EsbRadio,
-    pub(crate) timer: EsbTimer<T>,
     state: StatePrx,
     /// Enabled pipe bitmask.
     enabled_pipes: u8,
@@ -310,12 +281,11 @@ pub(crate) struct PrxStateMachine<T: TimerInstance> {
     rx_metadata_context: Option<crate::rx_metadata::RxMetadataContext>,
 }
 
-impl<T: TimerInstance> PrxStateMachine<T> {
+impl PrxStateMachine {
     /// Create a new PRX state machine.
-    pub(crate) fn new(radio: EsbRadio, timer: EsbTimer<T>, enabled_pipes: u8) -> Self {
+    pub(crate) fn new(radio: EsbRadio, enabled_pipes: u8) -> Self {
         Self {
             radio,
-            timer,
             state: StatePrx::Idle,
             enabled_pipes,
             rx_idx: NO_IDX,
@@ -338,15 +308,12 @@ impl<T: TimerInstance> PrxStateMachine<T> {
     }
 
     /// Check and clear ISR event flags.
-    pub(crate) fn check_events(&mut self, timer_flag: bool) -> IsrEvents {
+    pub(crate) fn check_events(&mut self) -> IsrEvents {
         let disabled = self.radio.check_disabled_event();
         if disabled {
             self.radio.clear_disabled_event();
         }
-        IsrEvents {
-            disabled,
-            timer: timer_flag,
-        }
+        IsrEvents { disabled }
     }
 
     /// Start receiving on enabled pipes.
@@ -374,9 +341,8 @@ impl<T: TimerInstance> PrxStateMachine<T> {
     pub(crate) fn handle_radio_event<const N: usize, const SIZE: usize>(
         &mut self,
         pool: &PacketPool<N, SIZE>,
-        timer_flag: bool,
     ) -> (PrxEvent, Option<usize>) {
-        let evts = self.check_events(timer_flag);
+        let evts = self.check_events();
 
         if evts.user_event() && self.state != StatePrx::Idle {
             return (PrxEvent::None, None);
@@ -479,19 +445,6 @@ impl<T: TimerInstance> PrxStateMachine<T> {
         self.radio.complete_rx_no_ack(dma_ptr);
     }
 
-    /// Handle TIMER ISR — defensively clear any stale timer events.
-    /// PRX doesn't use timers in normal operation, so we don't pend
-    /// the RADIO ISR (unlike PTX). A stale timer event should not
-    /// trigger state machine processing.
-    pub(crate) fn handle_timer_event(&self) {
-        if self.timer.is_retransmit_fired() {
-            self.timer.disarm_retransmit();
-        }
-        if self.timer.is_ack_timeout_fired() {
-            self.timer.disarm_ack_timeout();
-        }
-    }
-
     /// Stop receiving and go idle.
     /// Ref: esb-ng `src/irq.rs` lines 398–406.
     pub(crate) fn stop_receiving<const N: usize, const SIZE: usize>(
@@ -499,9 +452,7 @@ impl<T: TimerInstance> PrxStateMachine<T> {
         pool: &PacketPool<N, SIZE>,
     ) {
         self.radio.stop();
-        self.timer.disarm_retransmit();
-        self.timer.disarm_ack_timeout();
-        let _ = self.check_events(false);
+        let _ = self.check_events();
 
         if self.rx_idx != NO_IDX {
             // rx_idx is IN_DMA, use release_tx (issue 3).
@@ -518,19 +469,18 @@ impl<T: TimerInstance> PrxStateMachine<T> {
         let stop = self.radio.stop();
         // stop_receiving's second stop is normal on the now-disabled hardware.
         self.stop_receiving(pool);
-        self.timer.clear_all_events();
         self.radio.clear_all_events();
         stop
     }
 
-    pub(crate) fn into_parts(self) -> (EsbRadio, EsbTimer<T>) {
+    pub(crate) fn into_parts(self) -> EsbRadio {
         assert!(self.state == StatePrx::Idle && self.rx_idx == NO_IDX);
         assert!(self.radio.is_quiescent());
-        (self.radio, self.timer)
+        self.radio
     }
 
-    pub(crate) fn from_parts(radio: EsbRadio, timer: EsbTimer<T>, enabled_pipes: u8) -> Self {
-        Self::new(radio, timer, enabled_pipes)
+    pub(crate) fn from_parts(radio: EsbRadio, enabled_pipes: u8) -> Self {
+        Self::new(radio, enabled_pipes)
     }
 }
 
@@ -553,12 +503,6 @@ fn alloc_dma_buffer<const N: usize, const SIZE: usize>(
     (0..N).find(|&i| pool.rx_to_dma(i))
 }
 
-/// Pend the RADIO ISR.
-#[cfg(feature = "nrf52840")]
-fn pend_radio_isr() {
-    cortex_m::peripheral::NVIC::pend(crate::pac::Interrupt::RADIO);
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -572,18 +516,16 @@ mod tests {
     }
 
     #[test]
-    fn no_ack_completion_requires_end_and_disabled_independent_of_timer() {
+    fn no_ack_completion_requires_end_and_disabled() {
         for state in [super::StatePtx::Idle, super::StatePtx::TxNoAck] {
             for disabled in [false, true] {
-                for timer in [false, true] {
-                    for end in [false, true] {
-                        let events = super::IsrEvents { disabled, timer };
-                        assert_eq!(
-                            super::no_ack_tx_completed(state, events, end),
-                            state == super::StatePtx::TxNoAck && end && disabled,
-                            "state={state:?}, end={end}, disabled={disabled}, timer={timer}"
-                        );
-                    }
+                for end in [false, true] {
+                    let events = super::IsrEvents { disabled };
+                    assert_eq!(
+                        super::no_ack_tx_completed(state, events, end),
+                        state == super::StatePtx::TxNoAck && end && disabled,
+                        "state={state:?}, end={end}, disabled={disabled}"
+                    );
                 }
             }
         }
@@ -591,25 +533,17 @@ mod tests {
 
     #[test]
     fn no_ack_disabled_without_end_is_an_abort_not_completion() {
-        for timer in [false, true] {
-            let events = super::IsrEvents {
-                disabled: true,
-                timer,
-            };
-            assert!(!super::no_ack_tx_completed(
-                super::StatePtx::TxNoAck,
-                events,
-                false
-            ));
-        }
+        let events = super::IsrEvents { disabled: true };
+        assert!(!super::no_ack_tx_completed(
+            super::StatePtx::TxNoAck,
+            events,
+            false
+        ));
     }
 
     #[test]
     fn no_ack_normal_end_and_disabled_complete() {
-        let events = super::IsrEvents {
-            disabled: true,
-            timer: false,
-        };
+        let events = super::IsrEvents { disabled: true };
         assert!(super::no_ack_tx_completed(
             super::StatePtx::TxNoAck,
             events,

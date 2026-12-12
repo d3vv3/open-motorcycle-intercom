@@ -4,7 +4,7 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU32, Ordering};
 use critical_section::Mutex;
 use embassy_nrf::interrupt::Priority;
-use embassy_nrf::interrupt::typelevel::{Binding, Handler, Interrupt, RADIO, TIMER2, TIMER4};
+use embassy_nrf::interrupt::typelevel::{Binding, Handler, Interrupt, RADIO, TIMER4};
 use embassy_nrf::{Peri, peripherals};
 use embassy_nrf_esb::addresses::EsbAddresses;
 use embassy_nrf_esb::config::{Bitrate, Channel, CrcConfig, EsbConfig, TxPower};
@@ -23,7 +23,7 @@ use static_cell::StaticCell;
 
 use crate::shared_clock::SharedClock;
 
-type Facade = Esb<peripherals::TIMER2, 8, 256>;
+type Facade = Esb<8, 256>;
 static POOL: PacketPool<8, 256> = PacketPool::new();
 static FACADE: StaticCell<Facade> = StaticCell::new();
 static DRIVER: Mutex<RefCell<Option<&'static Facade>>> = Mutex::new(RefCell::new(None));
@@ -49,18 +49,8 @@ impl Handler<RADIO> for RadioHandler {
     unsafe fn on_interrupt() {
         IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
         if let Some(driver) = driver() {
-            // SAFETY: installed static facade; equal P2 RADIO/TIMER2 never nest.
+            // SAFETY: installed static facade; equal P2 RADIO/TIMER4 never nest.
             unsafe { driver.on_radio_interrupt() };
-        }
-    }
-}
-
-pub struct TimerHandler;
-impl Handler<TIMER2> for TimerHandler {
-    unsafe fn on_interrupt() {
-        if let Some(driver) = driver() {
-            // SAFETY: only the bound TIMER2 vector, same activation contract.
-            unsafe { driver.on_timer_interrupt() };
         }
     }
 }
@@ -97,14 +87,10 @@ pub(crate) struct RadioOwner {
 
 pub(crate) fn initialize(
     radio: Peri<'static, peripherals::RADIO>,
-    timer: Peri<'static, peripherals::TIMER2>,
     deadline_resources: crate::deadline_guard::Resources,
-    _binding: impl Binding<RADIO, RadioHandler>
-    + Binding<TIMER2, TimerHandler>
-    + Binding<TIMER4, DeadlineHandler>,
+    _binding: impl Binding<RADIO, RadioHandler> + Binding<TIMER4, DeadlineHandler>,
 ) -> RadioOwner {
     RADIO::disable();
-    TIMER2::disable();
     let deadline = crate::deadline_guard::initialize(&radio, deadline_resources);
     crate::clock_or_halt(SharedClock::read_static());
     let ficr = embassy_nrf::pac::FICR;
@@ -128,17 +114,14 @@ pub(crate) fn initialize(
         tx_power: TxPower::Pos8dBm,
     };
     let driver: &'static Facade = FACADE.init(
-        Esb::new_with_rx_clock_and_deadline(
-            timer, radio, &POOL, &config, &addresses, rx_clock, deadline,
-        )
-        .expect("passive RX constructor"),
+        Esb::new_with_rx_clock_and_deadline(radio, &POOL, &config, &addresses, rx_clock, deadline)
+            .expect("passive RX constructor"),
     );
     critical_section::with(|cs| *DRIVER.borrow(cs).borrow_mut() = Some(driver));
     RADIO::set_priority(Priority::P2);
-    TIMER2::set_priority(Priority::P2);
     crate::deadline_guard::enable_irq();
     // SAFETY: unique real tokens consumed once, immutable facade/pool static,
-    // all three vectors bound to this facade at nonnesting P2, TIMER0 at P3.
+    // both vectors bound to this facade at nonnesting P2, TIMER0 at P3.
     // Shared clock initialized; hook accesses only independent CS clock state.
     // Embassy thread executor wakers defer polling. No NMI/fault facade access,
     // competing raw RADIO owner or FEM/MPSL exists here. Only the actor can send;

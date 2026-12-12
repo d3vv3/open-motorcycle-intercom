@@ -35,7 +35,6 @@ bind_interrupts!(struct Irqs {
     CLOCK_POWER => usb::vbus_detect::InterruptHandler;
     TIMER0 => timing_backend::AlarmHandler;
     RADIO => radio_receiver::RadioHandler;
-    TIMER2 => radio_receiver::TimerHandler;
     TIMER4 => radio_receiver::DeadlineHandler;
 });
 
@@ -225,7 +224,6 @@ async fn main(spawner: Spawner) {
 
     let receiver = radio_receiver::initialize(
         p.RADIO,
-        p.TIMER2,
         deadline_guard::Resources {
             timer: p.TIMER4,
             ch3: p.PPI_CH3,
