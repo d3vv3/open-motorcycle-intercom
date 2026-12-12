@@ -629,7 +629,6 @@ dependencies = [
  "openhelmet-protocol",
  "openhelmet-mesh",
  "openhelmet-wire",
- "pin-project-lite",
  "static_cell",
 ]
 

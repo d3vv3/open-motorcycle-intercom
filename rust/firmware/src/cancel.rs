@@ -1,9 +1,7 @@
 //! Abort a pending DMA operation before destroying its pinned child future.
 
 use core::future::Future;
-use core::pin::Pin;
-use core::task::{Context, Poll};
-use pin_project_lite::pin_project;
+use core::pin::pin;
 
 /// The implementation must quiesce DMA before returning, or never return or unwind.
 /// It must not release the child's buffers or restart the peripheral.
@@ -11,48 +9,27 @@ pub trait AbortOperations {
     fn abort(&mut self);
 }
 
-pin_project! {
-    pub struct GuardedFuture<'a, F, A: AbortOperations> {
-        #[pin]
-        child: F,
-        abort: &'a mut A,
-        armed: bool,
-    }
+struct AbortGuard<'a, A: AbortOperations> {
+    abort: &'a mut A,
+    armed: bool,
+}
 
-    impl<F, A: AbortOperations> PinnedDrop for GuardedFuture<'_, F, A> {
-        fn drop(this: Pin<&mut Self>) {
-            let this = this.project();
-            if *this.armed {
-                // PinnedDrop runs before any field (including child) is dropped.
-                this.abort.abort();
-            }
+impl<A: AbortOperations> Drop for AbortGuard<'_, A> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.abort.abort();
         }
     }
 }
 
-impl<'a, F, A: AbortOperations> GuardedFuture<'a, F, A> {
-    pub fn new(child: F, abort: &'a mut A) -> Self {
-        Self {
-            child,
-            abort,
-            armed: false,
-        }
-    }
-}
-
-impl<F: Future, A: AbortOperations> Future for GuardedFuture<'_, F, A> {
-    type Output = F::Output;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        // Arm before the child can start DMA, including on its first poll.
-        *this.armed = true;
-        let result = this.child.poll(cx);
-        if result.is_ready() {
-            *this.armed = false;
-        }
-        result
-    }
+pub async fn guarded_transfer<F: Future>(child: F, abort: &mut impl AbortOperations) -> F::Output {
+    // Locals drop in reverse order. Pin the child before arming the guard so
+    // cancellation quiesces DMA while the child still owns its buffers.
+    let child = pin!(child);
+    let mut guard = AbortGuard { abort, armed: true };
+    let result = child.await;
+    guard.armed = false;
+    result
 }
 
 #[cfg(test)]
@@ -61,6 +38,8 @@ mod tests {
 
     use super::*;
     use core::marker::PhantomPinned;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
     use std::boxed::Box;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -79,23 +58,20 @@ mod tests {
         }
     }
 
-    pin_project! {
-        struct Child {
-            buffer: OwnedBuffer,
-            ready: Option<Result<(), ()>>,
-            #[pin]
-            _pinned: PhantomPinned,
-        }
+    struct Child {
+        buffer: OwnedBuffer,
+        ready: Option<Result<(), ()>>,
+        _pinned: PhantomPinned,
     }
 
     impl Future for Child {
         type Output = Result<(), ()>;
 
         fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
-            let this = self.project();
+            let this = self.as_ref().get_ref();
             assert!(this.buffer.alive.get());
             this.buffer.log.borrow_mut().push("child-poll");
-            match *this.ready {
+            match this.ready {
                 Some(result) => Poll::Ready(result),
                 None => Poll::Pending,
             }
@@ -134,7 +110,7 @@ mod tests {
             ready,
             _pinned: PhantomPinned,
         };
-        let mut guarded = Box::pin(GuardedFuture::new(child, &mut abort));
+        let mut guarded = Box::pin(guarded_transfer(child, &mut abort));
         if poll {
             let mut cx = Context::from_waker(Waker::noop());
             assert_eq!(
