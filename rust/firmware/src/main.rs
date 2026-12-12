@@ -9,7 +9,7 @@ use embassy_nrf::ppi::Ppi;
 use embassy_nrf::timer::{Frequency as TimerFrequency, Timer as HardwareTimer};
 use embassy_nrf::{bind_interrupts, peripherals, spim, usb};
 use embassy_time::{Duration, Ticker, Timer, with_timeout};
-use openhelmet_firmware::cancel::{AbortOperations, GuardedFuture};
+use openhelmet_firmware::cancel::{AbortOperations, guarded_transfer};
 use openhelmet_firmware::clock::ClockFault;
 use openhelmet_firmware::diagnostics::DiagnosticSnapshot;
 use openhelmet_protocol::bridge::{Consumer, TRANSFER_SIZE};
@@ -64,9 +64,9 @@ impl<'d> PrivateCancelSafeSpim<'d> {
         rx: &'a mut [u8],
         tx: &'a [u8],
     ) -> impl core::future::Future<Output = Result<(), spim::Error>> + 'a {
-        // Split borrows keep MMIO available to PinnedDrop while the HAL child
+        // Split borrows keep MMIO available to the abort guard while the HAL child
         // still retains the SPI and RAM borrows. Do not wrap a copying transfer.
-        GuardedFuture::new(self.spi.transfer_from_ram(rx, tx), &mut self.mmio)
+        guarded_transfer(self.spi.transfer_from_ram(rx, tx), &mut self.mmio)
     }
 }
 

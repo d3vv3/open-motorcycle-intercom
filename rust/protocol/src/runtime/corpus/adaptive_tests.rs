@@ -1,44 +1,44 @@
 //! Joint membership+adaptive+TX corpus replay with Rust-side effect review. IO implementations below are explicitly
 //! ALGORITHM MOCKS; successful queue replies do not claim actual RF sends.
 use super::*;
-use crate::protocol_adaptive::{
+pub(super) use crate::protocol_adaptive::{
     AdaptiveEffect as A, AdaptiveIo, AdaptivePlatform, AdaptiveReply as R,
     CombinedMembershipPlatform,
 };
-use openhelmet_wire::mesh::Message;
+pub(super) use openhelmet_wire::mesh::Message;
 
-struct Joint {
-    integration: Integration,
-    inner: Simulation,
-    frame: u32,
-    queue_result: i32,
-    priority_result: i32,
-    trackers: [(u16, bool); 256],
-    grant_count: u8,
-    grant_ids: [u8; 2],
-    grant_masks: [u8; 2],
-    effects: Vec<A>,
-    full_tx: bool,
-    clock_available: bool,
-    clock_phase: u16,
-    radio_frames: Vec<Vec<u8>>,
-    full_audio: bool,
-    full_rx: bool,
-    full_protocol: bool,
-    channel_result: i32,
-    start_result: i32,
-    bridge_delivery: bool,
-    bridge_flushes: u32,
-    bridge_gate_calls: u32,
-    rx_pending: bool,
-    rx_submit_result: i32,
-    runtime_effects: Vec<Effect>,
-    slot_remaining: u32,
-    time_to_slot: i32,
-    bridge_result: i32,
+pub(super) struct Joint {
+    pub(super) integration: Integration,
+    pub(super) inner: Simulation,
+    pub(super) frame: u32,
+    pub(super) queue_result: i32,
+    pub(super) priority_result: i32,
+    pub(super) trackers: [(u16, bool); 256],
+    pub(super) grant_count: u8,
+    pub(super) grant_ids: [u8; 2],
+    pub(super) grant_masks: [u8; 2],
+    pub(super) effects: Vec<A>,
+    pub(super) full_tx: bool,
+    pub(super) clock_available: bool,
+    pub(super) clock_phase: u16,
+    pub(super) radio_frames: Vec<Vec<u8>>,
+    pub(super) full_audio: bool,
+    pub(super) full_rx: bool,
+    pub(super) full_protocol: bool,
+    pub(super) channel_result: i32,
+    pub(super) start_result: i32,
+    pub(super) bridge_delivery: bool,
+    pub(super) bridge_flushes: u32,
+    pub(super) bridge_gate_calls: u32,
+    pub(super) rx_pending: bool,
+    pub(super) rx_submit_result: i32,
+    pub(super) runtime_effects: Vec<Effect>,
+    pub(super) slot_remaining: u32,
+    pub(super) time_to_slot: i32,
+    pub(super) bridge_result: i32,
 }
 impl Joint {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             integration: Integration::ActorOracle,
             inner: Simulation {
@@ -77,7 +77,12 @@ impl Joint {
             bridge_result: 0,
         }
     }
-    fn write_entry(io: &mut AdaptiveIo<'_>, entry: &mut RelayEntry, t: u8, payload: &[u8]) {
+    pub(super) fn write_entry(
+        io: &mut AdaptiveIo<'_>,
+        entry: &mut RelayEntry,
+        t: u8,
+        payload: &[u8],
+    ) {
         let h = Header {
             version: 5,
             packet_type: t,
@@ -92,7 +97,13 @@ impl Joint {
         wire::encode(&h, payload, &mut entry.data, 200).unwrap();
         entry.len = (9 + payload.len()) as u8;
     }
-    fn queue(&mut self, mut io: AdaptiveIo<'_>, priority: bool, t: u8, payload: &[u8]) -> i32 {
+    pub(super) fn queue(
+        &mut self,
+        mut io: AdaptiveIo<'_>,
+        priority: bool,
+        t: u8,
+        payload: &[u8],
+    ) -> i32 {
         self.inner.e(40);
         self.inner.bytes.extend([priority as u8, t]);
         self.inner
@@ -157,7 +168,7 @@ impl Joint {
         p32(&mut self.inner.bytes, result as u32);
         result
     }
-    fn update_grants(&mut self, speakers: &mut [u8; 2], masks: &mut [u8; 2]) {
+    pub(super) fn update_grants(&mut self, speakers: &mut [u8; 2], masks: &mut [u8; 2]) {
         self.inner.e(13);
         self.inner.bytes.push(self.grant_count);
         self.inner.bytes.extend(self.grant_ids);
@@ -547,7 +558,7 @@ impl AdaptivePlatform for Joint {
     }
 }
 
-fn wrapper_snapshot(v: &mut Vec<u8>, r: &Runtime, trackers: &[(u16, bool); 256]) {
+pub(super) fn wrapper_snapshot(v: &mut Vec<u8>, r: &Runtime, trackers: &[(u16, bool); 256]) {
     let s = &r.protocol;
     for n in s.direct_seq {
         p32(v, n);
@@ -605,7 +616,7 @@ fn wrapper_snapshot(v: &mut Vec<u8>, r: &Runtime, trackers: &[(u16, bool); 256])
 }
 
 #[derive(Clone, Copy)]
-struct JointOp([u8; 256], ReviewCheck);
+pub(super) struct JointOp(pub(super) [u8; 256], ReviewCheck);
 
 #[derive(Clone, Copy)]
 enum ReviewCheck {
@@ -650,19 +661,19 @@ enum AuthorityObservation {
     Publication,
 }
 impl JointOp {
-    fn new(code: u8, now: i64) -> Self {
+    pub(super) fn new(code: u8, now: i64) -> Self {
         let mut x = [0; 256];
         x[..80].copy_from_slice(&Op::new(code, now).0);
         x[220] = 255;
         x[255] = 1;
         Self(x, ReviewCheck::None)
     }
-    fn old(op: Op) -> Self {
+    pub(super) fn old(op: Op) -> Self {
         let mut x = Self::new(op.0[0], 0);
         x.0[..80].copy_from_slice(&op.0);
         x
     }
-    fn arg(mut self, i: usize, n: u8) -> Self {
+    pub(super) fn arg(mut self, i: usize, n: u8) -> Self {
         self.0[i] = n;
         self
     }
@@ -670,30 +681,30 @@ impl JointOp {
         self.1 = check;
         self
     }
-    fn scalar(mut self, i: usize, n: u32) -> Self {
+    pub(super) fn scalar(mut self, i: usize, n: u32) -> Self {
         self.0[i..i + 4].copy_from_slice(&n.to_le_bytes());
         self
     }
-    fn grant_reply(mut self, count: u8, ids: [u8; 2], masks: [u8; 2]) -> Self {
+    pub(super) fn grant_reply(mut self, count: u8, ids: [u8; 2], masks: [u8; 2]) -> Self {
         self.0[220] = count;
         self.0[221..223].copy_from_slice(&ids);
         self.0[223..225].copy_from_slice(&masks);
         self
     }
-    fn frame(mut self, frame: u32) -> Self {
+    pub(super) fn frame(mut self, frame: u32) -> Self {
         self.0[240..244].copy_from_slice(&frame.to_le_bytes());
         self
     }
-    fn identity(mut self, id: wire::Identity) -> Self {
+    pub(super) fn identity(mut self, id: wire::Identity) -> Self {
         id.encode(&mut self.0[20..27]).unwrap();
         self
     }
-    fn tx_failure(mut self, priority: bool, result: i32) -> Self {
+    pub(super) fn tx_failure(mut self, priority: bool, result: i32) -> Self {
         let i = if priority { 248 } else { 244 };
         self.0[i..i + 4].copy_from_slice(&result.to_le_bytes());
         self
     }
-    fn packet(msg: wire::Message<'_>, src: u8, seq: u8, now: i64) -> Self {
+    pub(super) fn packet(msg: wire::Message<'_>, src: u8, seq: u8, now: i64) -> Self {
         let mut op = Self::new(27, now);
         let len = msg.encode(&mut op.0[36..115]).unwrap();
         op.0[27..36].copy_from_slice(&[5, msg.packet_type(), src, seq, 2, 0, 1, len as u8, 0]);
@@ -702,7 +713,7 @@ impl JointOp {
         op
     }
 }
-fn header(x: &[u8]) -> Header {
+pub(super) fn header(x: &[u8]) -> Header {
     Header {
         version: x[27],
         packet_type: x[28],
@@ -714,7 +725,7 @@ fn header(x: &[u8]) -> Header {
         payload_len: u16::from_le_bytes([x[34], x[35]]),
     }
 }
-fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
+pub(super) fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
     let x = op.0;
     p.inner.now = g64(&x[8..]);
     p.inner.logs = x[255] != 0;
@@ -759,26 +770,28 @@ fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
     let mut result = false;
     match x[0] {
         4 => {
-            r.membership_handle(Input::BindWork, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::BindWork, p)).unwrap();
         }
         5 => {
-            r.membership_handle(Input::ResetSession, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::ResetSession, p)).unwrap();
         }
         6 => {
-            r.membership_handle(
+            crate::test_support::finish(r.membership_handle_async(
                 Input::UpdateLastSeen {
                     node: x[1],
                     rssi: x[2] as i8,
                 },
                 p,
-            )
+            ))
             .unwrap();
         }
         7 => {
-            r.membership_handle(Input::NotePresence(x[1]), p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::NotePresence(x[1]), p))
+                .unwrap();
         }
         8 => {
-            r.membership_handle(Input::Discover(x[1]), p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::Discover(x[1]), p))
+                .unwrap();
         }
         9 | 10 => {
             let id = IdentityValue {
@@ -798,36 +811,43 @@ fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
                     identity: id,
                 }
             };
-            r.membership_handle(input, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(input, p)).unwrap();
         }
         11 => {
             let h = header(&x);
-            result = r
-                .membership_handle(
-                    Input::Packet {
-                        header: h,
-                        payload: &x[36..36 + usize::from(h.payload_len)],
-                    },
-                    p,
-                )
-                .unwrap();
+            result = crate::test_support::finish(r.membership_handle_async(
+                Input::Packet {
+                    header: h,
+                    payload: &x[36..36 + usize::from(h.payload_len)],
+                },
+                p,
+            ))
+            .unwrap();
         }
         12 => {
-            r.membership_handle(Input::ScanWork, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::ScanWork, p)).unwrap();
         }
         13 => {
-            r.membership_handle(Input::JoinWork, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::JoinWork, p)).unwrap();
         }
         14 => {
-            r.membership_handle(Input::CheckPeerTimeouts, p).unwrap();
+            crate::test_support::finish(r.membership_handle_async(Input::CheckPeerTimeouts, p))
+                .unwrap();
         }
-        15 => result = r.membership_handle(Input::CoordinatorTimeout, p).unwrap(),
+        15 => {
+            result =
+                crate::test_support::finish(r.membership_handle_async(Input::CoordinatorTimeout, p))
+                    .unwrap()
+        }
         16 => {
             if let Some(token) = r.timers[usize::from(x[1] % 2)] {
-                r.membership_handle(Input::Timer(token), p).unwrap();
+                crate::test_support::finish(r.membership_handle_async(Input::Timer(token), p))
+                    .unwrap();
             }
         }
-        17 => r.mesh_log(format_args!("fixture {}/{}", 255u8, -7i8), p),
+        17 => crate::test_support::finish(
+            r.mesh_log_impl(format_args!("fixture {}/{}", 255u8, -7i8), p),
+        ),
         20 => r.adaptive_reset(),
         21 => r.adaptive_members_owned(p),
         22 => {
@@ -839,13 +859,18 @@ fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
         }
         23 => result = r.adaptive_control_sequence_accept(x[1], x[2], x[3]),
         24 => r.adaptive_local_voice(x[1] != 0, p),
-        25 => r.adaptive_frame_tick(p.0.frame, p),
+        25 => crate::test_support::finish(r.adaptive_frame_tick_async(p.0.frame, p)),
         26 => r.adaptive_report_tick(p),
         27 => {
             let h = header(&x);
-            result = r
-                .adaptive_control_rx(h, &x[36..115], x[2] as i8, g64(&x[232..]), p)
-                .unwrap();
+            result = crate::test_support::finish(r.adaptive_control_rx_async(
+                h,
+                &x[36..115],
+                x[2] as i8,
+                g64(&x[232..]),
+                p,
+            ))
+            .unwrap();
         }
         28 => result = r.adaptive_publish_membership(p) == 0,
         29 => result = r.adaptive_converging(p.0.inner.now as u32),
@@ -896,7 +921,7 @@ fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
         }
         33 => {
             if p.0.full_tx {
-                r.tx_control_handler(p.0.frame, p);
+                crate::test_support::finish(r.tx_control_handler_async(p.0.frame, p));
                 snapshot_joint(r, p.0, false);
                 return false;
             }
@@ -972,9 +997,7 @@ fn run_joint(r: &mut Runtime, p: &mut Joint, op: JointOp) -> bool {
     result
 }
 
-#[path = "full_tx_tests.rs"]
-mod full_tx_tests;
-fn snapshot_joint(r: &mut Runtime, p: &mut Joint, result: bool) {
+pub(super) fn snapshot_joint(r: &mut Runtime, p: &mut Joint, result: bool) {
     p.inner.bytes.extend([b'R', result as u8]);
     snapshot(&mut p.inner.bytes, r);
     wrapper_snapshot(&mut p.inner.bytes, r, &p.trackers);
@@ -985,7 +1008,7 @@ fn snapshot_joint(r: &mut Runtime, p: &mut Joint, result: bool) {
     r.apply_membership_snapshot(s);
 }
 
-fn setup(ops: &mut Vec<JointOp>, local_id: u8, now: i64) {
+pub(super) fn setup(ops: &mut Vec<JointOp>, local_id: u8, now: i64) {
     ops.push(JointOp::new(0, now));
     let role = if local_id == 1 { 1 } else { 2 };
     ops.push(JointOp::old(
@@ -1005,7 +1028,7 @@ fn setup(ops: &mut Vec<JointOp>, local_id: u8, now: i64) {
         ops.push(JointOp::old(peer(id - 1, id, true, now)));
     }
 }
-fn slot_map() -> wire::SlotMap {
+pub(super) fn slot_map() -> wire::SlotMap {
     wire::SlotMap {
         slot_count: 3,
         slot_ids: [1, 2, 3, 0, 0, 0, 0, 0],
@@ -1014,7 +1037,7 @@ fn slot_map() -> wire::SlotMap {
         relay_masks: [0; 2],
     }
 }
-fn topo(id: u8, seq: u32) -> wire::Topology {
+pub(super) fn topo(id: u8, seq: u32) -> wire::Topology {
     let mut rssi = [0; 8];
     let mut quality = [0; 8];
     for peer in 1..=3 {
@@ -1038,7 +1061,7 @@ fn topo(id: u8, seq: u32) -> wire::Topology {
         slot_map: slot_map(),
     }
 }
-fn map(revision: u32) -> wire::MembershipV3 {
+pub(super) fn map(revision: u32) -> wire::MembershipV3 {
     let mut ids = [wire::Identity {
         address_len: 0,
         address: [0; 6],
@@ -1055,7 +1078,7 @@ fn map(revision: u32) -> wire::MembershipV3 {
     }
 }
 
-fn joint_fixtures() -> Vec<JointOp> {
+pub(super) fn joint_fixtures() -> Vec<JointOp> {
     let mut ops = vec![JointOp::new(0, 0), JointOp::new(4, 0), JointOp::new(17, 0)];
     // Membership scope: discovery/retries, scan, JOIN/ACK/LEAVE, announcement,
     // demote/rejoin, timeout, reset and both private snapshot conversion helpers.
@@ -1408,7 +1431,7 @@ fn sync_payload() -> wire::SyncV3 {
     }
 }
 
-fn rejected(ops: &mut Vec<JointOp>, msg: Message<'_>, source: u8, frame_query: bool) {
+pub(super) fn rejected(ops: &mut Vec<JointOp>, msg: Message<'_>, source: u8, frame_query: bool) {
     // Each payload has its exact original packed length and otherwise-correct
     // flags/TTL/age. Isolate semantic rejection from dedupe and prior mutations.
     setup(ops, 2, 3000);
@@ -2010,7 +2033,7 @@ struct ReviewBefore {
     publish_revision: u32,
 }
 impl ReviewBefore {
-    fn capture(r: &Runtime, p: &Joint) -> Self {
+    pub(super) fn capture(r: &Runtime, p: &Joint) -> Self {
         Self {
             owned: owned_state(r, p),
             effects_start: p.effects.len(),
@@ -2027,7 +2050,7 @@ fn owned_state(r: &Runtime, p: &Joint) -> Vec<u8> {
     wrapper_snapshot(&mut bytes, r, &p.trackers);
     bytes
 }
-fn queued_payload(r: &Runtime, packet_type: u8) -> &[u8] {
+pub(super) fn queued_payload(r: &Runtime, packet_type: u8) -> &[u8] {
     for offset in 0..32 {
         let i = (usize::from(r.session.control_tail) + offset) % 32;
         if i == usize::from(r.session.control_head) {
@@ -2433,12 +2456,18 @@ fn adaptive_checked_errors_and_owned_wrapper_scope() {
     let op = JointOp::packet(msg, 1, 0, 1);
     let h = header(&op.0);
     assert_eq!(
-        r.adaptive_control_rx(h, &op.0[36..115], -60, 1000, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(
+            h,
+            &op.0[36..115],
+            -60,
+            1000,
+            &mut p
+        )),
         Err(crate::protocol_membership::Error::NotIntegrated)
     );
     let mut p = CombinedMembershipPlatform(&mut p);
     assert_eq!(
-        r.adaptive_control_rx(h, &[], -60, 1000, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(h, &[], -60, 1000, &mut p)),
         Err(crate::protocol_membership::Error::ShortPayload)
     );
     // Header length mismatch precedes backing-storage validation, just like C.
@@ -2447,15 +2476,27 @@ fn adaptive_checked_errors_and_owned_wrapper_scope() {
         ..h
     };
     assert_eq!(
-        r.adaptive_control_rx(bad, &[], -60, 1000, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(bad, &[], -60, 1000, &mut p)),
         Ok(false)
     );
     assert_eq!(
-        r.adaptive_control_rx(Header { flags: 4, ..h }, &[], -60, 1000, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(
+            Header { flags: 4, ..h },
+            &[],
+            -60,
+            1000,
+            &mut p
+        )),
         Ok(true)
     );
     assert_eq!(
-        r.adaptive_control_rx(Header { ttl: 0, ..h }, &[], -60, 1000, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(
+            Header { ttl: 0, ..h },
+            &[],
+            -60,
+            1000,
+            &mut p
+        )),
         Ok(true)
     );
     // Defined signed division of MIN by 1000 remains allowed; subtracting phase
@@ -2477,7 +2518,13 @@ fn adaptive_checked_errors_and_owned_wrapper_scope() {
     p.0.inner.now = i64::from((i64::MIN / 1000) as u32);
     r.adaptive_members_owned(&mut p);
     assert_eq!(
-        r.adaptive_control_rx(h, &op.0[36..115], -60, i64::MIN, &mut p),
+        crate::test_support::finish(r.adaptive_control_rx_async(
+            h,
+            &op.0[36..115],
+            -60,
+            i64::MIN,
+            &mut p
+        )),
         Err(crate::protocol_membership::Error::UndefinedArithmetic)
     );
 }

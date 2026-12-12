@@ -31,7 +31,7 @@
 #include "spi_bridge.h"
 
 #define BRIDGE_RX_TASK_STACK_SIZE 4096
-#define BRIDGE_RX_TASK_PRIORITY   5
+#define BRIDGE_RX_TASK_PRIORITY   9
 #define BRIDGE_RX_TASK_CORE       0
 
 #define BRIDGE_TX_AUDIO_QUEUE_SIZE     16
@@ -140,7 +140,6 @@ extern portMUX_TYPE g_bridge_ack_lock;
 /* DMA-facing buffers, defined in spi_bridge.c (word-aligned, internal RAM) */
 extern uint8_t g_bridge_tx_staging[BRIDGE_SPI_MAX_XFER];
 extern uint8_t g_bridge_tx_dma[BRIDGE_SPI_MAX_XFER];
-extern uint8_t g_bridge_rx_dma[BRIDGE_SPI_MAX_XFER];
 
 /* bridge_tx.c */
 void bridge_tx_ack_isr(void *arg);

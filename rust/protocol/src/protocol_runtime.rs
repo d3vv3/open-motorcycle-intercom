@@ -108,23 +108,15 @@ impl<P: RxPlatform> Platform for FullProtocolPlatform<'_, P> {
         {
             return Some(Reply::Value(ENOTSUP));
         }
-        let input = match e {
-            Effect::BindMembershipWork => Some(Input::BindWork),
-            Effect::CheckPeerTimeouts => Some(Input::CheckPeerTimeouts),
-            Effect::CoordinatorTimeout => Some(Input::CoordinatorTimeout),
-            Effect::ResetMembershipSession => Some(Input::ResetSession),
-            Effect::OwnedMembershipTimer(token) => Some(Input::Timer(token)),
-            _ => None,
-        };
-        if let Some(input) = input {
-            let result = r.membership_handle(input, self);
-            return Some(match result {
-                Ok(lost) if e == Effect::CoordinatorTimeout => Reply::Value(i32::from(lost)),
-                Ok(_) => Reply::Value(0),
-                Err(_) => Reply::Value(ENOTSUP),
-            });
-        }
         match e {
+            Effect::BindMembershipWork => {
+                r.me(self, MembershipEffect::BindWork);
+                Some(Reply::Value(0))
+            }
+            Effect::ResetMembershipSession => {
+                r.reset_session_data(true, self);
+                Some(Reply::Value(0))
+            }
             Effect::ScanTimeout => Some(Reply::Value(r.membership_scan_timeout_ms() as i32)),
             Effect::PeerCount(_) => Some(Reply::Value(i32::from(r.membership_bridge_peer_count()))),
             Effect::AdaptiveReset => {
@@ -135,7 +127,10 @@ impl<P: RxPlatform> Platform for FullProtocolPlatform<'_, P> {
                 r.adaptive_report_tick(self);
                 Some(Reply::None)
             }
-            Effect::Leave(address) => Some(Reply::Value(r.tx_send_packet(4, &address, self))),
+            Effect::Leave(_)
+            | Effect::CheckPeerTimeouts
+            | Effect::CoordinatorTimeout
+            | Effect::OwnedMembershipTimer(_) => Some(Reply::Value(ENOTSUP)),
             Effect::MembershipTimer(_) => Some(Reply::Value(ENOTSUP)),
             _ => {
                 let mut rx = FullRxPlatform(self);
